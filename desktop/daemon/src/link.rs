@@ -74,6 +74,18 @@ pub async fn send(daemon: &Daemon, device_id: &str, url: &str) -> Result<()> {
 /// connected device. Returns that device's name.
 pub async fn request(bus: &zbus::Connection, url: &str, prefix: Option<&str>) -> Result<String> {
     validate(url).context("invalid link")?;
+    let (id, name) = pick_device(bus, prefix).await?;
+    let (dest, path, iface) = (Some(dbus::NAME), dbus::PATH, Some(dbus::INTERFACE));
+    bus.call_method(dest, path, iface, "SendLink", &(&id, url))
+        .await
+        .with_context(|| format!("could not send the link to {name}"))?;
+    Ok(name)
+}
+
+/// For the CLI clients: (id, name) of the connected device whose id starts
+/// with `prefix`, or of the only connected device, asking the running daemon
+/// on `bus`.
+pub async fn pick_device(bus: &zbus::Connection, prefix: Option<&str>) -> Result<(String, String)> {
     let (dest, path, iface) = (Some(dbus::NAME), dbus::PATH, Some(dbus::INTERFACE));
     let reply = bus
         .call_method(dest, path, iface, "Devices", &())
@@ -84,8 +96,8 @@ pub async fn request(bus: &zbus::Connection, url: &str, prefix: Option<&str>) ->
         .into_iter()
         .filter(|(id, _, online)| *online && id.starts_with(prefix.unwrap_or_default()))
         .collect();
-    let (id, name) = match connected.as_slice() {
-        [(id, name, _)] => (id, name),
+    match connected.as_slice() {
+        [(id, name, _)] => Ok((id.clone(), name.clone())),
         [] => match prefix {
             Some(prefix) => bail!("no connected device matches {prefix}"),
             None => bail!("no device is connected"),
@@ -100,11 +112,7 @@ pub async fn request(bus: &zbus::Connection, url: &str, prefix: Option<&str>) ->
                 list.join("\n")
             );
         }
-    };
-    bus.call_method(dest, path, iface, "SendLink", &(id, url))
-        .await
-        .with_context(|| format!("could not send the link to {name}"))?;
-    Ok(name.clone())
+    }
 }
 
 #[cfg(test)]

@@ -626,6 +626,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "getrandom 0.4.3",
+ "libc",
  "mdns-sd",
  "olp",
  "rcgen",

@@ -1,0 +1,318 @@
+package dev.omnilink
+
+import android.app.Activity
+import android.app.DownloadManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.os.storage.StorageManager
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.text.format.Formatter
+import android.util.Log
+import android.util.Size
+import dev.omnilink.net.FileSource
+import dev.omnilink.net.Inbox
+import dev.omnilink.net.Link
+import dev.omnilink.net.LinkState
+import dev.omnilink.net.Outcome
+import dev.omnilink.net.Partial
+import dev.omnilink.net.Progress
+import dev.omnilink.net.Transfers
+import dev.omnilink.net.safeName
+import dev.omnilink.protocol.v1.FileOffer
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
+/** Where received files land, as RELATIVE_PATH and as users see it. */
+const val RECEIVED_FOLDER = "Download/OmniLink"
+
+private const val PROGRESS_CHANNEL = "transfers"
+private const val RESULT_CHANNEL = "files"
+private const val TAG = "file"
+
+/** One transfer as the app shows it. */
+data class Shown(val deviceId: String, val computer: String, val progress: Progress)
+
+/**
+ * File transfer (features 2.3 and 2.4, a screenshot being just a file), both ways. Pairing is the permission:
+ * files from a paired computer are accepted automatically into Download/OmniLink, and the user sends files
+ * from the share menu ("Send to computer"), the Send file quick action or the Files plugin page. The protocol
+ * lives in [Transfers], one per link, running in [LinkService]'s scope so a transfer outlives the screen.
+ *
+ * Received files are written straight into a pending MediaStore entry: no second copy at the end (a cache
+ * file would need twice the space and a copy of the whole file), MediaStore picks a free name, and an
+ * entry abandoned by process death expires by itself. A resume reopens the same entry.
+ */
+class Files(private val app: OmniLinkApp) {
+    // ponytail: like Clipboard, entries of unpaired devices stay until the process ends.
+    private val transfers = ConcurrentHashMap<String, Transfers>()
+    /** Transfers in progress, by "<device id>/<transfer id>", oldest first. */
+    val active = MutableStateFlow<Map<String, Shown>>(emptyMap())
+    private val posted = ConcurrentHashMap<String, Long>()
+    private val manager get() = app.getSystemService(NotificationManager::class.java)
+
+    fun attach(deviceId: String, link: Link, scope: CoroutineScope) {
+        transfers[deviceId] = Transfers(link, MediaStoreInbox(app), scope) { update(deviceId, it) }
+    }
+
+    /** Connected computers: where the share menu and the Files page send. */
+    fun connected(): List<String> {
+        val states = app.linkStates.value
+        return app.paired.value.filter { states[it.id] is LinkState.Connected }.map { it.id }
+    }
+
+    /**
+     * Sends [uris] to each of [deviceIds] that is connected. Blocking: it opens the files on the calling
+     * thread, because a share's read grant ends with the activity that received it, while a descriptor
+     * opened before then stays readable. Call it off the main thread.
+     */
+    fun send(uris: List<Uri>, deviceIds: List<String>) {
+        if (uris.isEmpty()) return
+        val connected = connected()
+        val targets = deviceIds.filter { it in connected }.mapNotNull { id -> transfers[id]?.let { id to it } }
+        if (targets.isEmpty()) return app.toast("No computer is connected")
+        var started = 0
+        for (uri in uris) for ((_, transfer) in targets) {
+            try {
+                transfer.send(open(uri))
+                started++
+            } catch (e: Exception) {
+                Log.w("OmniLink", "cannot send $uri", e)
+                app.toast("Cannot read ${uri.lastPathSegment ?: "the file"}: ${e.message}")
+            }
+        }
+        if (started > 0) {
+            val names = targets.map { (id, _) -> name(id) }
+            app.toast("Sending ${if (uris.size == 1) "1 file" else "${uris.size} files"} to ${names.joinToString()}")
+        }
+    }
+
+    fun cancel(deviceId: String, transferId: String) = transfers[deviceId]?.cancel(transferId)
+
+    private fun open(uri: Uri): FileSource {
+        val resolver = app.contentResolver
+        val name = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: "file"
+        val pfd = resolver.openFileDescriptor(uri, "r") ?: throw IOException("the app sharing it gave no file")
+        // ponytail: a pipe (no size) cannot be read twice or from an offset; spool it to the cache if apps do this.
+        if (pfd.statSize < 0) {
+            pfd.close()
+            throw IOException("it is a stream, not a file")
+        }
+        return ContentSource(safeName(name), resolver.getType(uri).orEmpty(), pfd)
+    }
+
+    private fun name(deviceId: String) = app.paired.value.find { it.id == deviceId }?.name ?: "computer"
+
+    private fun update(deviceId: String, p: Progress) {
+        val key = "$deviceId/${p.transferId}"
+        val computer = name(deviceId)
+        val outcome = p.outcome
+        if (outcome == null) {
+            active.update { it + (key to Shown(deviceId, computer, p)) }
+            // At most two updates a second: Android drops a busy app's notification updates.
+            val now = SystemClock.elapsedRealtime()
+            if (now - (posted[key] ?: 0) >= 500) {
+                posted[key] = now
+                manager.notify(TAG, key.hashCode(), progressNotification(key, deviceId, computer, p))
+            }
+            return
+        }
+        active.update { it - key }
+        posted.remove(key)
+        manager.cancel(TAG, key.hashCode())
+        val (title, text) = when (outcome) {
+            Outcome.Cancelled -> return
+            Outcome.Sent -> "Sent ${p.name} to $computer" to "Done"
+            is Outcome.Received -> return received(key, computer, p, Uri.parse(outcome.location))
+            is Outcome.Failed -> (if (p.incoming) "Could not receive ${p.name}" else "Could not send ${p.name}") to outcome.reason
+        }
+        manager.createNotificationChannel(NotificationChannel(RESULT_CHANNEL, "Files", NotificationManager.IMPORTANCE_DEFAULT))
+        manager.notify(
+            TAG, key.hashCode(),
+            Notification.Builder(app, RESULT_CHANNEL)
+                .setSmallIcon(if (p.incoming) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_sys_upload_done)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    private fun progressNotification(key: String, deviceId: String, computer: String, p: Progress): Notification {
+        manager.createNotificationChannel(NotificationChannel(PROGRESS_CHANNEL, "Transfers in progress", NotificationManager.IMPORTANCE_LOW))
+        val cancel = PendingIntent.getBroadcast(
+            app, key.hashCode(),
+            Intent(app, CancelTransferReceiver::class.java).putExtra("device", deviceId).putExtra("transfer", p.transferId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val measured = p.size > 0 || p.bytes > 0 || p.incoming
+        return Notification.Builder(app, PROGRESS_CHANNEL)
+            .setSmallIcon(if (p.incoming) android.R.drawable.stat_sys_download else android.R.drawable.stat_sys_upload)
+            .setContentTitle(if (p.incoming) "Receiving ${p.name} from $computer" else "Sending ${p.name} to $computer")
+            .setContentText(if (measured) progressText(app, p) else "Preparing…")
+            .setProgress(1000, permille(p), !measured)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(app, android.R.drawable.ic_menu_close_clear_cancel), "Cancel", cancel).build())
+            .build()
+    }
+
+    /** "Received <name> from <computer>"; a tap opens the file, an image shows inline. */
+    private fun received(key: String, computer: String, p: Progress, uri: Uri) {
+        val resolver = app.contentResolver
+        val name = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: p.name
+        val type = resolver.getType(uri)
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        manager.createNotificationChannel(NotificationChannel(RESULT_CHANNEL, "Files", NotificationManager.IMPORTANCE_DEFAULT))
+        val builder = Notification.Builder(app, RESULT_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Received $name from $computer")
+            .setContentText("In $RECEIVED_FOLDER · tap to open")
+            .setContentIntent(PendingIntent.getActivity(app, key.hashCode(), view, PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true)
+        if (type?.startsWith("image/") == true) {
+            runCatching { resolver.loadThumbnail(uri, Size(1024, 1024), null) }.getOrNull()?.let {
+                builder.setLargeIcon(it).setStyle(Notification.BigPictureStyle().bigPicture(it).bigLargeIcon(null as Icon?))
+            }
+        }
+        manager.notify(TAG, key.hashCode(), builder.build())
+    }
+
+    /** Opens Download/OmniLink in a file manager, or the system's Downloads view where that is not possible. */
+    fun openFolder(context: Context) {
+        val folder = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$RECEIVED_FOLDER")
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (e: ActivityNotFoundException) {
+            context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+fun permille(p: Progress): Int = if (p.size <= 0) 0 else (p.bytes * 1000 / p.size).toInt()
+
+/** "1.2 MB of 4.5 MB". */
+fun progressText(context: Context, p: Progress) =
+    "${Formatter.formatShortFileSize(context, p.bytes)} of ${Formatter.formatShortFileSize(context, p.size)}"
+
+/** A file another app handed over, held open by [pfd]; each read gets its own descriptor. */
+private class ContentSource(override val name: String, override val mimeType: String, private val pfd: ParcelFileDescriptor) : FileSource {
+    override fun open(offset: Long): InputStream =
+        ParcelFileDescriptor.AutoCloseInputStream(pfd.dup()).also { it.channel.position(offset) }
+
+    override fun close() = pfd.close()
+}
+
+/** Pending entries in the Downloads collection under Download/OmniLink. Needs no permission on Android 10+. */
+private class MediaStoreInbox(private val context: Context) : Inbox {
+    override fun free(): Long = runCatching {
+        context.getSystemService(StorageManager::class.java).getAllocatableBytes(StorageManager.UUID_DEFAULT)
+    }.getOrElse { Environment.getDataDirectory().usableSpace }
+
+    override fun create(offer: FileOffer): Partial {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, safeName(offer.name))
+            if (offer.mimeType.isNotEmpty()) put(MediaStore.MediaColumns.MIME_TYPE, offer.mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, RECEIVED_FOLDER)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("MediaStore refused the file")
+        return MediaStorePartial(context, uri)
+    }
+}
+
+private class MediaStorePartial(context: Context, private val uri: Uri) : Partial {
+    private val resolver = context.contentResolver
+
+    override val length: Long
+        get() = resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0
+
+    override fun read(): InputStream = resolver.openInputStream(uri) ?: throw IOException("cannot read $uri")
+
+    // "rw" neither truncates nor depends on a provider honouring append mode; write after what is there.
+    override fun append(): OutputStream {
+        val pfd = resolver.openFileDescriptor(uri, "rw") ?: throw IOException("cannot write $uri")
+        return ParcelFileDescriptor.AutoCloseOutputStream(pfd).also { it.channel.position(it.channel.size()) }
+    }
+
+    override fun commit(): String {
+        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        return uri.toString()
+    }
+
+    override fun discard() {
+        resolver.delete(uri, null, null)
+    }
+}
+
+/** The Cancel button on a transfer's progress notification. */
+class CancelTransferReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val files = (context.applicationContext as OmniLinkApp).files
+        files.cancel(intent.getStringExtra("device") ?: return, intent.getStringExtra("transfer") ?: return)
+    }
+}
+
+/**
+ * The share-sheet target "Send to computer": shared files go to every connected computer, shared text to
+ * the clipboard of those with clipboard sync on. Translucent rather than invisible, because it must stay
+ * alive (and so keep the read grant) while it opens the files off the main thread.
+ */
+class ShareActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as OmniLinkApp
+        val uris = shared(intent)
+        when {
+            uris.isNotEmpty() -> {
+                thread {
+                    try {
+                        app.files.send(uris, app.files.connected())
+                    } finally {
+                        runOnUiThread { finish() }
+                    }
+                }
+                return
+            }
+            intent.action == Intent.ACTION_SEND ->
+                app.clipboard.send(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), sensitive = false)
+        }
+        finish()
+    }
+
+    @Suppress("DEPRECATION") // The typed getters are API 33.
+    private fun shared(intent: Intent): List<Uri> = when (intent.action) {
+        Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM))
+        Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        else -> emptyList()
+    }
+}

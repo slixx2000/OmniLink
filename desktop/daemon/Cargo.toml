@@ -9,6 +9,7 @@ olp.workspace = true
 anyhow.workspace = true
 futures-util = { version = "0.3", default-features = false }
 getrandom.workspace = true
+libc = "0.2"
 mdns-sd.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

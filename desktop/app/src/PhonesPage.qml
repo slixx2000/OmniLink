@@ -57,8 +57,24 @@ ColumnLayout {
     background: Rectangle {
       color: theme.card
       radius: theme.radius
-      border.width: card.visualFocus ? 2 : 1
-      border.color: card.hovered || card.visualFocus ? theme.dim : theme.line
+      border.width: card.visualFocus || cardDrop.containsDrag ? 2 : 1
+      border.color: cardDrop.containsDrag ? theme.accent
+        : card.hovered || card.visualFocus ? theme.dim : theme.line
+    }
+
+    // A file dropped on a connected phone is sent to it; its page shows how
+    // that goes.
+    DropArea {
+      id: cardDrop
+      anchors.fill: parent
+      enabled: card.modelData.connected
+      onEntered: function(drag) { drag.accepted = drag.hasUrls }
+      onDropped: function(dropped) {
+        if (!dropped.hasUrls) return
+        daemon.sendFile(card.modelData.id, dropped.urls[0])
+        dropped.acceptProposedAction()
+        win.open(card.modelData.id)
+      }
     }
 
     contentItem: RowLayout {

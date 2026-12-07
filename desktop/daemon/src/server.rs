@@ -1,5 +1,5 @@
 use crate::{
-    battery, clipboard, device_info,
+    battery, clipboard, device_info, files,
     identity::{Identity, fingerprint},
     link, notifications,
     pairing::{self, Prompt},
@@ -52,6 +52,21 @@ pub enum Event {
     LinkOpened(String),
     /// Pairing mode turned on or off.
     Pairing(bool),
+    /// Bytes of a file transfer moved so far, either direction, about four
+    /// times a second per transfer and once at the end.
+    TransferProgress {
+        transfer_id: String,
+        device_id: String,
+        done: u64,
+        total: u64,
+    },
+    /// A file transfer ended, either direction; `error` is empty when ok.
+    TransferEnded {
+        transfer_id: String,
+        device_id: String,
+        ok: bool,
+        error: String,
+    },
     /// A pairing request that pairing mode let in has ended: the device
     /// paired, or the code was rejected on either side, the request timed
     /// out or the device hung up.
@@ -90,6 +105,7 @@ pub struct Daemon {
     pub battery: battery::Readings,
     pub clipboard: clipboard::Clipboard,
     pub notifications: notifications::Notifications,
+    pub files: files::Transfers,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -104,10 +120,11 @@ impl Daemon {
             name,
             pairing: Mutex::default(),
             sessions: Mutex::default(),
-            events: broadcast::channel(16).0,
+            events: broadcast::channel(64).0,
             battery: battery::Readings::default(),
             clipboard: clipboard::Clipboard::default(),
             notifications: notifications::Notifications::default(),
+            files: files::Transfers::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -199,6 +216,22 @@ impl Daemon {
     // ponytail: fire-and-forget, no Ack or retry. Add both when a feature
     // needs delivery guarantees (the envelope already has request_id for it).
     pub async fn send_to<M: Message + Name>(&self, device_id: &str, message: &M) -> Result<()> {
+        self.reply_to(device_id, "", message).await
+    }
+
+    /// `send_to` for an answer to the message with id `request_id`.
+    pub async fn reply_to<M: Message + Name>(
+        &self,
+        device_id: &str,
+        request_id: &str,
+        message: &M,
+    ) -> Result<()> {
+        let envelope = wire::pack(&self.identity.device_id, request_id, message);
+        self.queue(device_id, envelope).await
+    }
+
+    /// Queues an envelope already packed (its message id known).
+    pub(crate) async fn queue(&self, device_id: &str, envelope: v1::Envelope) -> Result<()> {
         let outgoing = self
             .sessions
             .lock()
@@ -206,7 +239,6 @@ impl Daemon {
             .get(device_id)
             .map(|session| session.outgoing.clone())
             .context("device is not connected")?;
-        let envelope = wire::pack(&self.identity.device_id, "", message);
         outgoing
             .send(envelope)
             .await
@@ -232,6 +264,7 @@ impl Daemon {
         battery::forget(self, device_id);
         clipboard::forget(self, device_id);
         notifications::forget(self, device_id);
+        files::forget(self, device_id);
         Ok(removed)
     }
 
@@ -310,7 +343,7 @@ fn is_hangup(error: &anyhow::Error) -> bool {
 }
 
 async fn handle(
-    daemon: &Daemon,
+    daemon: &Arc<Daemon>,
     tcp: TcpStream,
     acceptor: TlsAcceptor,
     approver: Approver,
@@ -389,6 +422,18 @@ async fn handle(
         first = timeout(IDLE_TIMEOUT, wire::read(&mut stream)).await??;
     }
 
+    // A data connection of a file transfer (`files`): raw bytes follow, so
+    // anything wrong closes it without a word.
+    if first.message_type == v1::TransferOpen::full_name() {
+        if !daemon.registry.is_trusted(&peer_id) {
+            warn!(peer = %peer_id, "data connection from an unpaired device; closed");
+            return Ok(());
+        }
+        let open: v1::TransferOpen = wire::unpack(&first)?;
+        files::serve(daemon, &peer_id, open, stream).await;
+        return Ok(());
+    }
+
     // Everything below is a device service: paired devices only.
     if !daemon.registry.is_trusted(&peer_id) {
         let code = v1::ErrorCode::Unauthorized;
@@ -446,7 +491,7 @@ fn error(code: v1::ErrorCode, message: &str) -> v1::Error {
 /// Reads and answers messages until the peer goes away, is revoked, or the
 /// session is stopped.
 async fn session(
-    daemon: &Daemon,
+    daemon: &Arc<Daemon>,
     peer_id: &str,
     reader: &mut ReadHalf<TlsStream<TcpStream>>,
     outgoing: &mpsc::Sender<v1::Envelope>,
@@ -503,7 +548,7 @@ async fn session(
 /// Returns false for a type no feature handles. A handler answers with
 /// `daemon.send_to(peer_id, ..)`; an error is reported to the peer as
 /// `Error{INVALID}` and the connection stays open.
-async fn dispatch(daemon: &Daemon, peer_id: &str, envelope: &v1::Envelope) -> Result<bool> {
+async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) -> Result<bool> {
     let kind = envelope.message_type.as_str();
     if kind == v1::BatteryStatus::full_name() {
         battery::received(daemon, peer_id, wire::unpack(envelope)?)?;
@@ -527,6 +572,28 @@ async fn dispatch(daemon: &Daemon, peer_id: &str, envelope: &v1::Envelope) -> Re
     }
     if kind == v1::NotificationDismissed::full_name() {
         notifications::dismissed(daemon, peer_id, wire::unpack(envelope)?).await?;
+        return Ok(true);
+    }
+    if kind == v1::FileOffer::full_name() {
+        let offer = wire::unpack(envelope)?;
+        files::offered(daemon, peer_id, &envelope.message_id, offer).await?;
+        return Ok(true);
+    }
+    if kind == v1::FileResponse::full_name() {
+        files::answered(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    if kind == v1::FileDone::full_name() {
+        files::done(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    if kind == v1::FileCancel::full_name() {
+        files::cancelled(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    // Never answered, or two peers could trade Errors forever.
+    if kind == v1::Error::full_name() {
+        files::error(daemon, peer_id, envelope);
         return Ok(true);
     }
     Ok(false)

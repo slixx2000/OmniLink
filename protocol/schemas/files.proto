@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// File transfer (feature 2.3), both directions between paired devices.
+//
+// Control messages travel on the ordinary session. File contents never do:
+// they go over a separate data connection (the invariant "file contents go
+// over a separate streaming channel"). The phone is always the TLS client,
+// so the phone opens every data connection, whichever way the file goes:
+//
+//   1. The sender sends FileOffer on the session.
+//   2. The receiver answers FileResponse (request_id = the offer's
+//      message_id). accepted = false ends the transfer.
+//   3. The phone opens a new mutually authenticated TLS connection to the
+//      daemon's usual port. Its first frame is an Envelope carrying
+//      TransferOpen instead of Hello or PairingRequest. The daemon accepts
+//      it only from a paired device, and only for a transfer it knows with
+//      that device that is accepted and not finished.
+//   4. After TransferOpen the connection carries raw bytes, no framing:
+//      exactly size - offset bytes of the file from offset, written by the
+//      sender (the phone for phone → desktop, the daemon for desktop →
+//      phone), then the writer closes the connection.
+//   5. The receiver checks the length and the SHA-256 of the whole file and
+//      sends FileDone on the session. Only then is the file moved into
+//      place; until then it is a partial file that a later TransferOpen
+//      with a larger offset can resume.
+//
+// Either side may send FileCancel at any point; the receiver then deletes
+// the partial file. A transfer the receiver has not seen TransferOpen for
+// within 60 seconds of accepting it expires as if cancelled.
+
+message FileOffer {
+  // Random, chosen by the sender (UUID text). Names the transfer in every
+  // later message and in TransferOpen.
+  string transfer_id = 1;
+  // Base name only; the receiver strips any path and makes it safe and
+  // unique in its download folder.
+  string name = 2;
+  uint64 size = 3;
+  // SHA-256 of the whole file.
+  bytes sha256 = 4;
+  // Best guess, may be empty.
+  string mime_type = 5;
+}
+
+message FileResponse {
+  string transfer_id = 1;
+  bool accepted = 2;
+  // Bytes the receiver already has from an earlier interrupted attempt of
+  // the same transfer_id; the data connection starts there. 0 normally.
+  uint64 offset = 3;
+  // Why it was refused, for showing to the user; empty when accepted.
+  string reason = 4;
+}
+
+// First and only framed message on a data connection.
+message TransferOpen {
+  string transfer_id = 1;
+  // Must equal the accepted FileResponse.offset.
+  uint64 offset = 2;
+}
+
+// Receiver → sender on the session, after the last byte or on failure.
+message FileDone {
+  string transfer_id = 1;
+  bool ok = 2;
+  // Empty when ok; otherwise e.g. "checksum mismatch", "disk full".
+  string error = 3;
+}
+
+// Either direction, at any time before FileDone.
+message FileCancel {
+  string transfer_id = 1;
+}

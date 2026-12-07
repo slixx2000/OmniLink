@@ -7,7 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.Bundle
 import android.service.quicksettings.TileService
 import android.util.Log
 import android.widget.Toast
@@ -127,17 +126,6 @@ class SendClipboardActivity : Activity() {
     companion object {
         fun intent(context: Context) = Intent(context, SendClipboardActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-}
-
-/** The share-sheet target "Send to computer": sends the shared text, never the clipboard. */
-class ShareActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (intent.action == Intent.ACTION_SEND) {
-            (application as OmniLinkApp).clipboard.send(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), sensitive = false)
-        }
-        finish()
     }
 }
 

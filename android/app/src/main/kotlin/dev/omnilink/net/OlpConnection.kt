@@ -9,10 +9,13 @@ import dev.omnilink.protocol.v1.hello
 import dev.omnilink.protocol.v1.pairingConfirm
 import dev.omnilink.protocol.v1.pairingRequest
 import dev.omnilink.protocol.v1.pairingReveal
+import dev.omnilink.protocol.v1.transferOpen
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import javax.net.ssl.SSLSocket
 import kotlinx.coroutines.CancellationException
@@ -133,6 +136,21 @@ class OlpConnection private constructor(
             write = { io { output.writeEnvelope(it) } },
             handlers,
         )
+    }
+
+    /**
+     * Makes this a data connection: sends `TransferOpen` instead of `Hello`, then hands the raw streams to
+     * [body], which runs blocking. Only for a paired peer; the daemon checks the transfer itself.
+     */
+    suspend fun <T> openTransfer(transferId: String, offset: Long, body: (InputStream, OutputStream) -> T): T {
+        if (!trust.isTrusted(peerId)) throw IOException("The other device is not paired")
+        return io {
+            send(Types.TRANSFER_OPEN, transferOpen {
+                this.transferId = transferId
+                this.offset = offset
+            })
+            body(input, output)
+        }
     }
 
     /** If the peer says we are not paired, forget the pairing on this side too. */

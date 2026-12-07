@@ -11,7 +11,7 @@ import qs.Ui
 // is out of reach, hidden when the daemon is not running or nothing is
 // paired. A click opens a popup in the style of Omarchy's own panels: the
 // phone, its battery and clipboard sync, then the actions (pair a phone, send
-// a link). Everything comes from `omnilinkd status`, which must be on the
+// a link, send the last screenshot). Everything comes from `omnilinkd status`, which must be on the
 // shell's PATH; `omarchy-shell omnilink.phone toggle` opens it too.
 //
 // Quickshell has no general D-Bus client, so `gdbus monitor` watches the
@@ -42,7 +42,7 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
-  // Popup state: the keyboard cursor over the two actions, the link field,
+  // Popup state: the keyboard cursor over the three actions, the link field,
   // and the last send's outcome.
   property bool cursorActive: false
   property int actionIndex: 0
@@ -85,9 +85,27 @@ Panel {
     sendProc.running = true
   }
 
+  function sendScreenshot() {
+    if (!connected || shotProc.running) return
+    linking = false
+    linkFailed = false
+    linkResult = "Sending the last screenshot…"
+    shotProc.command = ["omnilinkd", "send-screenshot", phone.id]
+    shotProc.running = true
+  }
+
+  // anyhow prints "Error: <message>" and then "Caused by:" and the causes;
+  // make one line of them. The D-Bus error name adds nothing.
+  function errorLine(text, fallback) {
+    var lines = String(text || "").split("\n").map(function(l) { return l.trim() })
+      .filter(function(l) { return l !== "" && l !== "Caused by:" })
+    return lines.join(": ").replace(/^Error:\s*/, "").replace(/^.*InvalidArgs:\s*/, "") || fallback
+  }
+
   function activateCursor() {
     if (actionIndex === 0) pair()
-    else startLink()
+    else if (actionIndex === 1) startLink()
+    else sendScreenshot()
   }
 
   onOpenedChanged: if (opened) {
@@ -125,13 +143,20 @@ Panel {
         if (panel.loadedContent) panel.loadedContent.linkField.text = ""
         root.stopLink()
       } else {
-        // anyhow prints "Error: <message>" and then "Caused by:" and the
-        // causes; make one line of them. The D-Bus error name adds nothing.
-        var lines = String(sendErrors.text || "").split("\n").map(function(l) { return l.trim() })
-          .filter(function(l) { return l !== "" && l !== "Caused by:" })
-        var text = lines.join(": ").replace(/^Error:\s*/, "").replace(/^.*InvalidArgs:\s*/, "")
-        root.linkResult = text || "Could not send the link"
+        root.linkResult = root.errorLine(sendErrors.text, "Could not send the link")
       }
+    }
+  }
+
+  // `send-screenshot` waits until the phone has the file (or refused it).
+  Process {
+    id: shotProc
+    stderr: StdioCollector { id: shotErrors; waitForEnd: true }
+    onExited: function(code) {
+      root.linkFailed = code !== 0
+      root.linkResult = code === 0
+        ? "Screenshot sent to " + (root.phone ? root.phone.name : "the phone")
+        : root.errorLine(shotErrors.text, "Could not send the screenshot")
     }
   }
 
@@ -233,7 +258,7 @@ Panel {
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
         var delta = dx !== 0 ? dx : dy
-        root.actionIndex = Math.max(0, Math.min(1, root.actionIndex + delta))
+        root.actionIndex = Math.max(0, Math.min(2, root.actionIndex + delta))
       }
       onActivateRequested: if (root.cursorActive) root.activateCursor()
       onCloseRequested: root.close()
@@ -303,7 +328,7 @@ Panel {
           id: actionRow
           width: parent.width
           spacing: Style.space(6)
-          readonly property real cellWidth: (width - spacing) / 2
+          readonly property real cellWidth: (width - spacing * 2) / 3
 
           Button {
             width: actionRow.cellWidth
@@ -334,6 +359,22 @@ Panel {
             hasCursor: root.cursorActive && root.actionIndex === 1
             onClicked: root.linking ? root.stopLink() : root.startLink()
             onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 1 } }
+          }
+
+          Button {
+            width: actionRow.cellWidth
+            enabled: root.connected && !shotProc.running
+            opacity: enabled ? 1 : 0.45
+            iconText: "\u{f0ed4}"
+            text: "Send screenshot"
+            fontSize: Style.font.bodySmall
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
+            bordered: true
+            hasCursor: root.cursorActive && root.actionIndex === 2
+            onClicked: root.sendScreenshot()
+            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 2 } }
           }
         }
 

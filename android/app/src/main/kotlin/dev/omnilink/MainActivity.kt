@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,6 +118,7 @@ import dev.omnilink.ui.TerminalCard
 import dev.omnilink.ui.Violet
 import dev.omnilink.ui.VioletTint
 import dev.omnilink.ui.cursor
+import kotlin.concurrent.thread
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -238,7 +240,7 @@ private fun App(app: OmniLinkApp) {
                         else -> {
                             // An unpaired device's screen falls back to Home.
                             if (target != HOME) LaunchedEffect(target) { route = HOME }
-                            HomeScreen(app, states, menu, onPair = { route = PAIR }) { route = DEVICE + it }
+                            HomeScreen(app, states, menu) { route = DEVICE + it }
                         }
                     }
                 }
@@ -301,7 +303,6 @@ private fun HomeScreen(
     app: OmniLinkApp,
     states: Map<String, LinkState>,
     menu: @Composable () -> Unit,
-    onPair: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
     val paired by app.paired.collectAsState()
@@ -327,7 +328,8 @@ private fun HomeScreen(
             } else {
                 SectionLabel("computers")
                 paired.forEach { device -> DeviceCard(device, states[device.id]) { onOpen(device.id) } }
-                QuickActions(app, paired, states, onPair)
+                TransferList(app)
+                QuickActions(app, paired, states)
             }
         }
     }
@@ -383,7 +385,7 @@ private fun DeviceCard(device: PairedDevice, state: LinkState?, onOpen: () -> Un
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: Map<String, LinkState>, onPair: () -> Unit) {
+private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: Map<String, LinkState>) {
     val access by app.notifications.access.collectAsState()
     val context = LocalContext.current
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -396,6 +398,11 @@ private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: M
         targets.isEmpty() -> "sync is off" to Dim
         targets.size == 1 -> "to ${targets[0].name}" to Ink
         else -> "to ${targets.size} computers" to Ink
+    }
+    // Pairing another computer lives in the drawer; this slot sends a file to the chosen one instead.
+    val reachable = states[device.id] is LinkState.Connected
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) thread { app.files.send(uris, listOf(device.id)) }
     }
 
     SectionLabel("quick actions")
@@ -420,19 +427,20 @@ private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: M
                 },
                 look = if (enabled) TileLook.PRIMARY else TileLook.DISABLED,
             )
+            ActionTile(
+                Plugin.FILES.glyph, "Send file", if (reachable) "to ${device.name}" else "not connected", Dim,
+                Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(enabled = reachable) { pick.launch(arrayOf("*/*")) },
+                look = if (reachable) TileLook.PLAIN else TileLook.DISABLED,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val (word, color) = Plugin.NOTIFICATIONS.forDevice(device, access)
             ToggleTile("!", "Notifications", word, color, device.notificationSync, Modifier.weight(1f)) {
                 app.setNotificationSync(device.id, it)
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ToggleTile("[]", "Clipboard sync", if (device.clipboardSync) "on" else "off", if (device.clipboardSync) Mint else Dim, device.clipboardSync, Modifier.weight(1f)) {
                 app.setClipboardSync(device.id, it)
             }
-            ActionTile(
-                "+", "Pair", "another computer", Dim,
-                Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(onClick = onPair),
-            )
         }
     }
 }

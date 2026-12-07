@@ -1,8 +1,8 @@
 //! Desktop notifications: a client of `org.freedesktop.Notifications` on the
 //! session bus. The daemon asks the user to approve a pairing code in one
 //! (`dbus.rs` wires it to the pairing approver), so a phone pairs without a
-//! terminal, and phone notifications are relayed through it
-//! (`notifications`).
+//! terminal, phone notifications are relayed through it (`notifications`),
+//! and received files are announced in it (`files`).
 
 use futures_util::{Stream, StreamExt};
 use std::collections::HashMap;
@@ -91,6 +91,21 @@ pub async fn relay(
         hints.insert("image-path", Variant::from(path));
     }
     let args = (app, replaces, "", summary, body, actions, hints, -1i32);
+    let reply = bus
+        .call_method(Some(NAME), PATH, Some(INTERFACE), "Notify", &args)
+        .await?;
+    reply.body().deserialize()
+}
+
+/// A received file: normal urgency, the server's default expiry, with
+/// `actions` as (key, label) pairs.
+pub async fn file_received(
+    bus: &zbus::Connection,
+    summary: &str,
+    actions: &[&str],
+) -> zbus::Result<u32> {
+    let hints = HashMap::from([("urgency", Variant::from(1u8))]);
+    let args = (APP, 0u32, ICON, summary, "", actions, hints, -1i32);
     let reply = bus
         .call_method(Some(NAME), PATH, Some(INTERFACE), "Notify", &args)
         .await?;

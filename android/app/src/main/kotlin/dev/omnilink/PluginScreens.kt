@@ -16,7 +16,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -32,7 +37,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -44,6 +51,7 @@ import dev.omnilink.ui.Chevron
 import dev.omnilink.ui.Dim
 import dev.omnilink.ui.Dot
 import dev.omnilink.ui.Field
+import dev.omnilink.ui.Line
 import dev.omnilink.ui.Mark
 import dev.omnilink.ui.Mint
 import dev.omnilink.ui.NavRow
@@ -53,6 +61,9 @@ import dev.omnilink.ui.Rows
 import dev.omnilink.ui.SectionLabel
 import dev.omnilink.ui.ToggleRow
 import dev.omnilink.ui.TopBar
+import dev.omnilink.ui.Violet
+import dev.omnilink.net.LinkState
+import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -64,19 +75,20 @@ import kotlinx.coroutines.withContext
 enum class Plugin(val key: String, val glyph: String, val title: String, val blurb: String, val switchable: Boolean) {
     CLIPBOARD("clipboard", "[]", "Clipboard sync", "Copy on one device, paste on the other.", true),
     NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer.", true),
+    FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
     BATTERY("battery", "%", "Battery", "This phone's battery level on the computer.", false);
 
     fun enabled(device: PairedDevice) = when (this) {
         CLIPBOARD -> device.clipboardSync
         NOTIFICATIONS -> device.notificationSync
-        LINKS, BATTERY -> true
+        FILES, LINKS, BATTERY -> true
     }
 
     fun set(app: OmniLinkApp, device: PairedDevice, on: Boolean) = when (this) {
         CLIPBOARD -> app.setClipboardSync(device.id, on)
         NOTIFICATIONS -> app.setNotificationSync(device.id, on)
-        LINKS, BATTERY -> Unit
+        FILES, LINKS, BATTERY -> Unit
     }
 
     /** One computer's status word and its colour, as the detail screen shows it. */
@@ -173,6 +185,7 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
                     )
                 }
             }
+            Plugin.FILES -> FilesSection(app)
             Plugin.LINKS -> Explain(
                 "always on",
                 "Pairing is the permission, so there is no per-computer switch; unpair a computer to stop it. A link " +
@@ -185,6 +198,84 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
                     "its top bar. It is sent when a connection starts and whenever the level changes. Pairing is the " +
                     "permission, so there is no per-computer switch.",
             )
+        }
+    }
+}
+
+/** Send, where received files go, and what is moving now. */
+@Composable
+private fun FilesSection(app: OmniLinkApp) {
+    val paired by app.paired.collectAsState()
+    val states by app.linkStates.collectAsState()
+    val context = LocalContext.current
+    val connected = paired.filter { states[it.id] is LinkState.Connected }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) thread { app.files.send(uris, app.files.connected()) }
+    }
+
+    TransferList(app)
+    SectionLabel("send")
+    Button(
+        onClick = { pick.launch(arrayOf("*/*")) },
+        enabled = connected.isNotEmpty(),
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+    ) { Text("Send a file") }
+    Text(
+        if (connected.isEmpty()) "No computer is connected."
+        else "Goes to ${connected.joinToString { it.name }}. Any app's share menu works too: pick Send to computer.",
+        color = Dim,
+        style = MaterialTheme.typography.bodySmall,
+    )
+
+    SectionLabel("received files")
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Field("folder", RECEIVED_FOLDER)
+            Text(
+                "Files from a paired computer, such as a screenshot it sends, are saved here without asking. " +
+                    "Pairing is the permission; unpair a computer to stop it.",
+                color = Dim,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(
+                onClick = { app.files.openFolder(context) },
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, Line),
+            ) { Text("Open folder") }
+        }
+    }
+}
+
+/** Transfers in progress, with progress and a way to cancel; nothing when there are none. */
+@Composable
+fun TransferList(app: OmniLinkApp) {
+    val active by app.files.active.collectAsState()
+    if (active.isEmpty()) return
+    SectionLabel("transfers")
+    Rows(active.values.toList()) { shown ->
+        val p = shown.progress
+        val measured = p.size > 0 || p.bytes > 0 || p.incoming
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (p.incoming) "↓" else "↑", Modifier.padding(end = 12.dp).clearAndSetSemantics {}, color = Violet, style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        (if (p.incoming) "from " else "to ") + shown.computer + " · " + (if (measured) progressText(context = LocalContext.current, p) else "preparing…"),
+                        color = Dim,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(onClick = { app.files.cancel(shown.deviceId, p.transferId) }) { Text("cancel") }
+            }
+            if (measured) {
+                LinearProgressIndicator(progress = { permille(p) / 1000f }, Modifier.fillMaxWidth(), color = Violet, trackColor = Line)
+            } else {
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = Violet, trackColor = Line)
+            }
         }
     }
 }

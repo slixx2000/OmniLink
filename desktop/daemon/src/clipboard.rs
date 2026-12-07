@@ -18,8 +18,9 @@ use olp::v1;
 use std::{
     collections::HashMap,
     env,
+    ffi::OsStr,
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -62,8 +63,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 
 type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The desktop's clipboard, lock state, browser and notification icons: the
-/// seam tests replace.
+/// The desktop's clipboard, lock state, browser, notification icons and
+/// folders: the seam tests replace.
 /// Shared by the features that touch the desktop (`Daemon::with_desktop`).
 pub trait Desktop: Send + Sync {
     /// Replaces the clipboard with `text`.
@@ -73,6 +74,13 @@ pub trait Desktop: Send + Sync {
     /// Opens `url`, already checked by `link::validate`, in the default
     /// browser.
     fn open_url<'a>(&'a self, url: &'a str) -> Pending<'a, Result<()>>;
+    /// Opens an absolute path (a received file, or its folder) in its
+    /// default application.
+    fn open_path<'a>(&'a self, path: &'a Path) -> Pending<'a, Result<()>>;
+    /// Where received files are saved (`files::download_dir` for real).
+    fn download_dir(&self) -> PathBuf;
+    /// Where screenshots are saved (`files::screenshot_dir` for real).
+    fn screenshot_dir(&self) -> PathBuf;
     /// Takes a notification we closed off the screen where closing is not
     /// enough (`Wayland` on Omarchy). Nothing by default.
     fn dismiss_notification<'a>(&'a self, _summary: &'a str) -> Pending<'a, ()> {
@@ -249,6 +257,40 @@ impl Wayland {
         let stdout = String::from_utf8_lossy(&output.stdout);
         output.status.success().then(|| stdout.trim().to_string())
     }
+
+    /// `xdg-open arg`. `arg` is an http(s) URL or an absolute path, so never
+    /// read as an option.
+    async fn xdg_open(&self, arg: &OsStr) -> Result<()> {
+        // xdg-open may stay until the app it started exits; then it is
+        // left running (tokio reaps it) and the target counts as opened.
+        // Under systemd (INVOCATION_ID is set for every unit) a browser
+        // started here would join this service and die when it stops or
+        // restarts, so give xdg-open and what it starts a scope of their own.
+        let mut command = if std::env::var_os("INVOCATION_ID").is_some() {
+            let mut command = self.command("systemd-run");
+            command.args([
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "--",
+                "xdg-open",
+            ]);
+            command
+        } else {
+            self.command("xdg-open")
+        };
+        let mut child = command
+            .arg(arg)
+            .kill_on_drop(false)
+            .spawn()
+            .context("xdg-open")?;
+        if let Ok(status) = timeout(COMMAND_TIMEOUT, child.wait()).await {
+            let status = status?;
+            ensure!(status.success(), "xdg-open failed: {status}");
+        }
+        Ok(())
+    }
 }
 
 impl Desktop for Wayland {
@@ -275,37 +317,22 @@ impl Desktop for Wayland {
     }
 
     fn open_url<'a>(&'a self, url: &'a str) -> Pending<'a, Result<()>> {
+        Box::pin(self.xdg_open(OsStr::new(url)))
+    }
+
+    fn open_path<'a>(&'a self, path: &'a Path) -> Pending<'a, Result<()>> {
         Box::pin(async move {
-            // xdg-open may stay until the browser it started exits; then it
-            // is left running (tokio reaps it) and the link counts as opened.
-            // Under systemd (INVOCATION_ID is set for every unit) a browser
-            // started here would join this service and die when it stops or
-            // restarts, so give xdg-open and what it starts a scope of their own.
-            let mut command = if std::env::var_os("INVOCATION_ID").is_some() {
-                let mut command = self.command("systemd-run");
-                command.args([
-                    "--user",
-                    "--scope",
-                    "--quiet",
-                    "--collect",
-                    "--",
-                    "xdg-open",
-                ]);
-                command
-            } else {
-                self.command("xdg-open")
-            };
-            let mut child = command
-                .arg(url)
-                .kill_on_drop(false)
-                .spawn()
-                .context("xdg-open")?;
-            if let Ok(status) = timeout(COMMAND_TIMEOUT, child.wait()).await {
-                let status = status?;
-                ensure!(status.success(), "xdg-open failed: {status}");
-            }
-            Ok(())
+            ensure!(path.is_absolute(), "not an absolute path");
+            self.xdg_open(path.as_os_str()).await
         })
+    }
+
+    fn download_dir(&self) -> PathBuf {
+        crate::files::download_dir()
+    }
+
+    fn screenshot_dir(&self) -> PathBuf {
+        crate::files::screenshot_dir()
     }
 
     /// Omarchy's notification server leaves a card on screen when its sender

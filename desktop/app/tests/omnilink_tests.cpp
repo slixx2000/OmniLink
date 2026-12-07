@@ -30,6 +30,7 @@ public:
 
     bool m_pairing = false;
     QString answer;
+    QString cancelled;
 
 public slots:
     QList<Device> Devices() { return {{"aaaa", "Pixel", true}, {"bbbb", "Tablet", false}}; }
@@ -41,6 +42,13 @@ public slots:
     bool Clipboard(const QString &id) { return id == "aaaa"; }
     void SetPairing(bool on) { m_pairing = on; }
     void AnswerPairing(const QString &request, bool accept) { answer = request + (accept ? ":yes" : ":no"); }
+    QString SendFile(const QString &, const QString &path) {
+        if (!path.startsWith("/"))
+            sendErrorReply(QDBusError::InvalidArgs, "the path must be absolute");
+        return "t1";
+    }
+    QString SendScreenshot(const QString &) { return "t2"; }
+    void CancelTransfer(const QString &transfer) { cancelled = transfer; }
     void SendLink(const QString &, const QString &url) {
         if (!url.startsWith("https://"))
             sendErrorReply(QDBusError::InvalidArgs, "invalid link: only http and https links are supported");
@@ -123,6 +131,28 @@ private slots:
         QCOMPARE(daemon.sendLink("aaaa", "example.org"),
                  QString("invalid link: only http and https links are supported"));
         QCOMPARE(daemon.sendLink("aaaa", "https://example.org/"), QString());
+
+        // Files: started here, then followed through the signals.
+        QCOMPARE(daemon.sendFile("aaaa", QUrl::fromLocalFile("/tmp/notes.txt")), QString());
+        auto transfer = daemon.transfers()["aaaa"].toMap();
+        QCOMPARE(transfer["transferId"].toString(), QString("t1"));
+        QCOMPARE(transfer["name"].toString(), QString("notes.txt"));
+        QVERIFY(transfer["active"].toBool());
+        service->emitSignal("TransferProgress", {"t1", "aaaa", qulonglong(5), qulonglong(10)});
+        QTRY_COMPARE(daemon.transfers()["aaaa"].toMap()["done"].toDouble(), 5.0);
+        daemon.cancelTransfer("aaaa");
+        QCOMPARE(service->fake.cancelled, QString("t1"));
+        service->emitSignal("TransferEnded", {"t1", "aaaa", false, "cancelled"});
+        QTRY_VERIFY(!daemon.transfers()["aaaa"].toMap()["active"].toBool());
+        QCOMPARE(daemon.transfers()["aaaa"].toMap()["error"].toString(), QString("cancelled"));
+        QCOMPARE(daemon.sendFile("aaaa", QUrl("relative.txt")), QString("the path must be absolute"));
+        // One the phone sends shows up from its first signal, without a name.
+        service->emitSignal("TransferEnded", {"t9", "aaaa", true, ""});
+        QTRY_COMPARE(daemon.transfers()["aaaa"].toMap()["transferId"].toString(), QString("t9"));
+        QVERIFY(daemon.transfers()["aaaa"].toMap()["ok"].toBool());
+        QCOMPARE(daemon.transfers()["aaaa"].toMap()["name"].toString(), QString());
+        QCOMPARE(daemon.sendScreenshot("aaaa"), QString());
+        QCOMPARE(daemon.transfers()["aaaa"].toMap()["transferId"].toString(), QString("t2"));
 
         // The daemon goes away.
         service.reset();

@@ -118,10 +118,16 @@ fn own_cert(identity: &Identity) -> (Vec<CertificateDer<'static>>, PrivateKeyDer
 pub fn server_config(identity: &Identity) -> Result<Arc<ServerConfig>> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     let (chain, key) = own_cert(identity);
-    let config = ServerConfig::builder_with_provider(provider.clone())
+    let mut config = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&TLS13])?
         .with_client_cert_verifier(Arc::new(AnyCertificate(provider)))
         .with_single_cert(chain, key)?;
+    // No session resumption: every connection proves its certificate. It
+    // also means the server sends nothing unasked after the handshake. A
+    // ticket a peer never reads (a phone that only writes a file on a data
+    // connection) would make its close a TCP reset, which can discard bytes
+    // it sent that the daemon has not read yet.
+    config.send_tls13_tickets = 0;
     Ok(Arc::new(config))
 }
 

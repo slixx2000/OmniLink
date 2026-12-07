@@ -2,7 +2,7 @@
 
 Secure, local-first integration between a Linux computer and an Android phone: discovery, pairing, file sharing, synchronization and remote control, with no account or cloud service. Omarchy / Arch Linux is the first-class desktop target.
 
-**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, sending links either way, and opt-in phone notifications on the desktop (dismissing and buttons work both ways). A desktop app shows it all. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, sending links either way, file transfer both ways (being built; the phone side is in progress), and opt-in phone notifications on the desktop (dismissing and buttons work both ways). A desktop app shows it all. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
 
 ## Try it
 
@@ -17,9 +17,13 @@ cargo run -p omnilinkd -- devices     # list paired devices
 cargo run -p omnilinkd -- unpair ID   # revoke one (an id prefix is enough)
 cargo run -p omnilinkd -- status      # phone connection and battery, as JSON
 cargo run -p omnilinkd -- send-link https://example.com/   # offer a link on the connected phone
+cargo run -p omnilinkd -- send-file ~/notes.pdf             # send a file; shows progress, Ctrl-C cancels
+cargo run -p omnilinkd -- send-screenshot                   # send the newest screenshot
 ```
 
 `send-link` talks to the running daemon. With several phones connected, add the phone's id (a prefix from `devices` is enough) after the URL. Links shared from the phone open in the default browser, unless the screen is locked. Only `http` and `https` links up to 8 KiB are accepted either way.
+
+`send-file` and `send-screenshot` take the same optional id and wait until the phone has the file. The screenshot is the newest file in `$OMASNAP_SCREENSHOT_DIR`, else `$OMARCHY_SCREENSHOT_DIR`, else `Screenshots` in your XDG pictures folder (`~/Pictures/Screenshots`, where Omarchy saves them). Files from a paired phone are accepted automatically into your download folder (`$XDG_DOWNLOAD_DIR`, else the one in `~/.config/user-dirs.dirs`, else `~/Downloads`), never overwriting a file, and announced in a notification with **Open** and **Show**.
 
 ### Run it as a service
 
@@ -58,7 +62,7 @@ sudo ufw allow 47821/tcp comment OmniLink
 
 ## Desktop app
 
-`desktop/app` is OmniLink's window (`omnilink`): your paired phones with their connection, battery and clipboard sync, updating live; a phone's id, sending it a link, and unpairing it; pairing a new phone (a 2-minute window with a countdown, the computer's addresses for connecting by hand, and the 6-digit code to compare, answerable here or in the notification); the built-in plugins; and this computer's name and id. It is only a view of the daemon over D-Bus: closing it changes nothing, and when the daemon is not running it says how to start it and picks it up once it does. On Omarchy it follows the current theme; elsewhere it uses OmniLink's own colours.
+`desktop/app` is OmniLink's window (`omnilink`): your paired phones with their connection, battery and clipboard sync, updating live; a phone's id, sending it a link or a file (choose one, drop it on the phone's card or page, or send the last screenshot, with progress), and unpairing it; pairing a new phone (a 2-minute window with a countdown, the computer's addresses for connecting by hand, and the 6-digit code to compare, answerable here or in the notification); the built-in plugins; and this computer's name and id. It is only a view of the daemon over D-Bus: closing it changes nothing, and when the daemon is not running it says how to start it and picks it up once it does. On Omarchy it follows the current theme; elsewhere it uses OmniLink's own colours.
 
 It is C++ and Qt Quick, built with `qmake6` (Arch: `qt6-base qt6-declarative`; Ubuntu: `qmake6 qt6-base-dev qt6-declarative-dev`):
 
@@ -80,7 +84,7 @@ Keys: `1`–`5` switch pages, `Esc` goes back (and rejects a pairing prompt), `?
 
 ## Phone status in the Omarchy bar
 
-`desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows OmniLink's chameleon and the connected phone's battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. A click opens a popup in Omarchy's style with the phone's state, battery and clipboard sync, and two actions: **Pair a phone** and **Send a link** (type or paste a link, Enter sends it to the phone). `omarchy-shell omnilink.phone toggle` opens it from a script or key binding. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
+`desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows OmniLink's chameleon and the connected phone's battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. A click opens a popup in Omarchy's style with the phone's state, battery and clipboard sync, and three actions: **Pair a phone**, **Send a link** (type or paste a link, Enter sends it to the phone) and **Send screenshot** (the newest one). `omarchy-shell omnilink.phone toggle` opens it from a script or key binding. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
 
 ```bash
 cd desktop && cargo build

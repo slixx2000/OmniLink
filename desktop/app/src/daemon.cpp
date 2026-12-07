@@ -4,6 +4,7 @@
 #include <QDBusMetaType>
 #include <QDBusVariant>
 #include <QDateTime>
+#include <QFileInfo>
 #include <QNetworkInterface>
 
 QDBusArgument &operator<<(QDBusArgument &argument, const Device &device) {
@@ -33,6 +34,9 @@ Daemon::Daemon(QDBusConnection bus, QObject *parent)
     m_bus.connect(Service, Path, Interface, "PairingRequested", this,
                   SLOT(onPairingRequested(QString, QString, QString)));
     m_bus.connect(Service, Path, Interface, "PairingEnded", this, SLOT(onPairingEnded(QString, QString, bool)));
+    m_bus.connect(Service, Path, Interface, "TransferProgress", this,
+                  SLOT(onTransferProgress(QString, QString, qulonglong, qulonglong)));
+    m_bus.connect(Service, Path, Interface, "TransferEnded", this, SLOT(onTransferEnded(QString, QString, bool, QString)));
     m_bus.connect(Service, Path, "org.freedesktop.DBus.Properties", "PropertiesChanged", this,
                   SLOT(onPropertiesChanged(QString, QVariantMap, QStringList)));
     connect(&m_watcher, &QDBusServiceWatcher::serviceRegistered, this, [this] { setRunning(true); });
@@ -207,4 +211,58 @@ QStringList Daemon::addresses() const {
         }
     }
     return addresses;
+}
+
+QString Daemon::sendFile(const QString &id, const QUrl &file) {
+    const auto path = file.isLocalFile() ? file.toLocalFile() : file.toString();
+    return startTransfer(id, call("SendFile", {id, path}), QFileInfo(path).fileName());
+}
+
+QString Daemon::sendScreenshot(const QString &id) {
+    return startTransfer(id, call("SendScreenshot", {id}), tr("the last screenshot"));
+}
+
+QString Daemon::startTransfer(const QString &id, const QDBusMessage &reply, const QString &name) {
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return reply.errorMessage().isEmpty() ? tr("The daemon did not answer") : reply.errorMessage();
+    auto entry = transferEntry(id, reply.arguments().first().toString());
+    entry["name"] = name;
+    setTransfer(id, entry);
+    return {};
+}
+
+void Daemon::cancelTransfer(const QString &id) {
+    const auto entry = m_transfers.value(id).toMap();
+    if (entry.value("active").toBool())
+        call("CancelTransfer", {entry["transferId"]});
+}
+
+QVariantMap Daemon::transferEntry(const QString &id, const QString &transferId) const {
+    const auto entry = m_transfers.value(id).toMap();
+    if (entry.value("transferId") == transferId)
+        return entry;
+    return {{"transferId", transferId}, {"name", QString()}, {"done", 0.0}, {"total", 0.0},
+            {"active", true},           {"ok", false},       {"error", QString()}};
+}
+
+void Daemon::setTransfer(const QString &id, const QVariantMap &entry) {
+    m_transfers[id] = entry;
+    emit transfersChanged();
+}
+
+void Daemon::onTransferProgress(const QString &transferId, const QString &id, qulonglong done, qulonglong total) {
+    auto entry = transferEntry(id, transferId);
+    entry["done"] = double(done);
+    entry["total"] = double(total);
+    setTransfer(id, entry);
+}
+
+void Daemon::onTransferEnded(const QString &transferId, const QString &id, bool ok, const QString &error) {
+    auto entry = transferEntry(id, transferId);
+    entry["active"] = false;
+    entry["ok"] = ok;
+    entry["error"] = error;
+    if (ok)
+        entry["done"] = entry["total"];
+    setTransfer(id, entry);
 }

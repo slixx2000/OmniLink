@@ -35,13 +35,30 @@ fn approver(seen: Arc<Mutex<Vec<String>>>, accept: bool) -> Approver {
     })
 }
 
-/// Stands in for the desktop clipboard, lock screen and browser.
-#[derive(Default)]
+/// Stands in for the desktop clipboard, lock screen, browser and folders.
+/// Its download and screenshot folders are fresh scratch directories.
 struct FakeDesktop {
     clipboard: Mutex<Vec<String>>,
     locked: std::sync::atomic::AtomicBool,
+    /// URLs and paths opened.
     opened: Mutex<Vec<String>>,
     icons: Option<PathBuf>,
+    downloads: PathBuf,
+    screenshots: PathBuf,
+}
+
+impl Default for FakeDesktop {
+    fn default() -> Self {
+        let dir = temp_dir();
+        Self {
+            clipboard: Mutex::default(),
+            locked: Default::default(),
+            opened: Mutex::default(),
+            icons: None,
+            downloads: dir.join("Downloads"),
+            screenshots: dir.join("Screenshots"),
+        }
+    }
 }
 
 impl FakeDesktop {
@@ -79,6 +96,20 @@ impl Desktop for FakeDesktop {
 
     fn icon_dir(&self) -> Option<PathBuf> {
         self.icons.clone()
+    }
+
+    fn open_path<'a>(&'a self, path: &'a std::path::Path) -> Pending<'a, anyhow::Result<()>> {
+        let path = path.to_string_lossy().into_owned();
+        self.opened.lock().unwrap().push(path);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn download_dir(&self) -> PathBuf {
+        self.downloads.clone()
+    }
+
+    fn screenshot_dir(&self) -> PathBuf {
+        self.screenshots.clone()
     }
 }
 
@@ -984,6 +1015,7 @@ impl NotifyingDesktop {
             .await
             .unwrap();
         omnilinkd::notifications::attach(&desktop, served.clone());
+        omnilinkd::files::attach(&desktop, served.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(server::serve(desktop.clone(), listener, approver));
@@ -1356,4 +1388,594 @@ async fn what_the_user_does_with_a_card_reaches_the_phone() {
     let left = desktop.next_notification().await;
     drop(phone);
     assert!(matches!(desktop.next_call().await, Call::Close(id) if id == left.id));
+}
+
+// ---------- File transfer (2.3) and the screenshot (2.4) ----------
+
+/// Deterministic, not repetitive enough to hide an offset mistake.
+fn bytes(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
+}
+
+fn sha256(data: &[u8]) -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).to_vec()
+}
+
+fn offer(id: &str, name: &str, data: &[u8]) -> v1::FileOffer {
+    v1::FileOffer {
+        transfer_id: id.into(),
+        name: name.into(),
+        size: data.len() as u64,
+        sha256: sha256(data),
+        mime_type: String::new(),
+    }
+}
+
+fn listing(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+type DataStream = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+/// A data connection from `identity` for a transfer, as the phone opens it.
+async fn open_data(identity: &Identity, addr: SocketAddr, id: &str, offset: u64) -> DataStream {
+    Connection::connect(identity, "phone", addr)
+        .await
+        .unwrap()
+        .open_transfer(id, offset)
+        .await
+        .unwrap()
+}
+
+/// The daemon closed the connection without serving it.
+async fn closed(stream: &mut DataStream) {
+    use tokio::io::AsyncReadExt;
+    let mut byte = [0u8; 1];
+    let read = timeout(Duration::from_secs(5), stream.read(&mut byte))
+        .await
+        .expect("the connection stayed open");
+    assert!(matches!(read, Ok(0) | Err(_)), "got data: {read:?}");
+}
+
+/// The phone offers `data` and checks it was accepted at `offset`.
+async fn offer_accepted(phone: &mut Phone, id: &str, name: &str, data: &[u8], offset: u64) {
+    phone.conn.send(&offer(id, name, data)).await.unwrap();
+    let response: v1::FileResponse = phone.receive().await;
+    assert!(response.accepted, "{}", response.reason);
+    assert_eq!(response.transfer_id, id);
+    assert_eq!(response.offset, offset);
+}
+
+/// Sends `data` from `offset` over a new data connection.
+async fn upload(phone: &Phone, addr: SocketAddr, id: &str, data: &[u8], offset: usize) {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = open_data(&phone.identity, addr, id, offset as u64).await;
+    for chunk in data[offset..].chunks(1024 * 1024) {
+        stream.write_all(chunk).await.unwrap();
+    }
+    stream.shutdown().await.unwrap();
+}
+
+/// The next `TransferEnded` for `id`, as (ok, error); checks that progress
+/// reached the total first.
+async fn transfer_ended(
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    id: &str,
+) -> (bool, String) {
+    let mut last = None;
+    loop {
+        match next_event(events).await {
+            Event::TransferProgress {
+                transfer_id,
+                done,
+                total,
+                ..
+            } if transfer_id == id => last = Some((done, total)),
+            Event::TransferEnded {
+                transfer_id,
+                ok,
+                error,
+                ..
+            } if transfer_id == id => {
+                if ok {
+                    let (done, total) = last.expect("no progress");
+                    assert_eq!(done, total);
+                }
+                return (ok, error);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn file_from_phone_is_saved() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    let data = bytes(300_000);
+
+    offer_accepted(&mut phone, "t1", "photo.jpg", &data, 0).await;
+    // Only the hidden partial file until it is complete and checked.
+    assert_eq!(listing(&fake.downloads), [".photo.jpg.omnilink-partial"]);
+    upload(&phone, addr, "t1", &data, 0).await;
+    let done: v1::FileDone = phone.receive().await;
+    assert!(done.ok, "{}", done.error);
+    assert_eq!(done.transfer_id, "t1");
+    assert_eq!(listing(&fake.downloads), ["photo.jpg"]);
+    assert_eq!(
+        std::fs::read(fake.downloads.join("photo.jpg")).unwrap(),
+        data
+    );
+    assert_eq!(
+        transfer_ended(&mut events, "t1").await,
+        (true, String::new())
+    );
+
+    // The same offer again gets its result again, not a second copy.
+    phone
+        .conn
+        .send(&offer("t1", "photo.jpg", &data))
+        .await
+        .unwrap();
+    assert!(phone.receive::<v1::FileDone>().await.ok);
+    assert_eq!(listing(&fake.downloads), ["photo.jpg"]);
+    // A finished transfer takes no data connection; a late cancel is fine.
+    closed(&mut open_data(&phone.identity, addr, "t1", 0).await).await;
+    phone
+        .send(&v1::FileCancel {
+            transfer_id: "t1".into(),
+        })
+        .await;
+
+    // Bad control messages get Error{INVALID}; the session stays.
+    for bad in [
+        offer("", "x", b"x"),
+        v1::FileOffer {
+            sha256: vec![1, 2],
+            ..offer("t2", "x", b"x")
+        },
+    ] {
+        phone.conn.send(&bad).await.unwrap();
+        let error: v1::Error = phone.receive().await;
+        assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    }
+    let unknown = v1::FileResponse {
+        transfer_id: "nope".into(),
+        accepted: true,
+        ..Default::default()
+    };
+    phone.conn.send(&unknown).await.unwrap();
+    assert_eq!(
+        phone.receive::<v1::Error>().await.code(),
+        v1::ErrorCode::Invalid
+    );
+    phone
+        .conn
+        .send(&v1::FileCancel {
+            transfer_id: "nope".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        phone.receive::<v1::Error>().await.code(),
+        v1::ErrorCode::Invalid
+    );
+    phone.conn.ping(&phone.registry).await.unwrap();
+
+    // Too big for the disk: refused with a reason, nothing left behind.
+    let huge = v1::FileOffer {
+        size: u64::MAX / 2,
+        ..offer("t3", "huge.iso", b"")
+    };
+    phone.conn.send(&huge).await.unwrap();
+    let response: v1::FileResponse = phone.receive().await;
+    assert!(!response.accepted);
+    assert_eq!(response.reason, "not enough space");
+    assert_eq!(listing(&fake.downloads), ["photo.jpg"]);
+}
+
+#[tokio::test]
+async fn checksum_mismatch_leaves_no_file() {
+    let (_desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let data = bytes(10_000);
+    let mut bad = offer("t1", "a.bin", &data);
+    bad.sha256 = sha256(b"something else");
+    phone.conn.send(&bad).await.unwrap();
+    assert!(phone.receive::<v1::FileResponse>().await.accepted);
+    upload(&phone, addr, "t1", &data, 0).await;
+    let done: v1::FileDone = phone.receive().await;
+    assert!(!done.ok);
+    assert_eq!(done.error, "checksum mismatch");
+    assert!(listing(&fake.downloads).is_empty());
+}
+
+#[tokio::test]
+async fn names_are_made_safe_and_never_overwrite() {
+    let (_desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    std::fs::create_dir_all(&fake.downloads).unwrap();
+    std::fs::write(fake.downloads.join("a.txt"), "mine").unwrap();
+
+    for (id, name, data) in [
+        ("t1", "a.txt", &b"first"[..]),
+        ("t2", "../../a.txt", b"second"),
+        ("t3", "../../../evil.sh", b"third"),
+        ("t4", "..", b"fourth"),
+        ("t5", ".hidden", b"fifth"),
+    ] {
+        offer_accepted(&mut phone, id, name, data, 0).await;
+        upload(&phone, addr, id, data, 0).await;
+        assert!(phone.receive::<v1::FileDone>().await.ok);
+    }
+    assert_eq!(
+        listing(&fake.downloads),
+        [
+            "a (1).txt",
+            "a (2).txt",
+            "a.txt",
+            "evil.sh",
+            "file",
+            "hidden"
+        ]
+    );
+    let read = |name: &str| std::fs::read_to_string(fake.downloads.join(name)).unwrap();
+    assert_eq!(read("a.txt"), "mine");
+    assert_eq!(read("a (1).txt"), "first");
+    assert_eq!(read("a (2).txt"), "second");
+    // Nothing escaped the download folder.
+    assert_eq!(listing(fake.downloads.parent().unwrap()), ["Downloads"]);
+}
+
+#[tokio::test]
+async fn cancel_midway_deletes_the_partial() {
+    use tokio::io::AsyncWriteExt;
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    let data = bytes(4 * 1024 * 1024);
+    offer_accepted(&mut phone, "t1", "big.bin", &data, 0).await;
+    let mut stream = open_data(&phone.identity, addr, "t1", 0).await;
+    stream.write_all(&data[..1024 * 1024]).await.unwrap();
+    stream.flush().await.unwrap();
+
+    phone
+        .send(&v1::FileCancel {
+            transfer_id: "t1".into(),
+        })
+        .await;
+    assert_eq!(
+        transfer_ended(&mut events, "t1").await,
+        (false, "cancelled on the phone".into())
+    );
+    assert!(listing(&fake.downloads).is_empty());
+    // The daemon closed the data connection.
+    closed(&mut stream).await;
+}
+
+#[tokio::test]
+async fn interrupted_transfer_resumes() {
+    use tokio::io::AsyncWriteExt;
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    let data = bytes(1_000_000);
+    let part = 400_000;
+    offer_accepted(&mut phone, "t1", "video.mp4", &data, 0).await;
+    let mut stream = open_data(&phone.identity, addr, "t1", 0).await;
+    stream.write_all(&data[..part]).await.unwrap();
+    stream.flush().await.unwrap();
+    // The Wi-Fi drops: no clean close.
+    drop(stream);
+    let partial = fake.downloads.join(".video.mp4.omnilink-partial");
+    timeout(Duration::from_secs(5), async {
+        while std::fs::metadata(&partial).map(|m| m.len()).ok() != Some(part as u64) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the partial file never reached the bytes sent");
+
+    // The phone offers it again on a new session and continues from there.
+    phone.reconnect(addr).await;
+    offer_accepted(&mut phone, "t1", "video.mp4", &data, part as u64).await;
+    // Only at the accepted offset.
+    closed(&mut open_data(&phone.identity, addr, "t1", 0).await).await;
+    upload(&phone, addr, "t1", &data, part).await;
+    let done: v1::FileDone = phone.receive().await;
+    assert!(done.ok, "{}", done.error);
+    assert_eq!(
+        std::fs::read(fake.downloads.join("video.mp4")).unwrap(),
+        data
+    );
+    assert_eq!(listing(&fake.downloads), ["video.mp4"]);
+    assert_eq!(
+        transfer_ended(&mut events, "t1").await,
+        (true, String::new())
+    );
+}
+
+#[tokio::test]
+async fn data_connections_need_a_paired_device_and_its_transfer() {
+    let (_desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let mut other = Phone::connect(addr).await;
+    let data = bytes(5_000);
+    offer_accepted(&mut phone, "t1", "a.bin", &data, 0).await;
+
+    // An unpaired device, even with a real transfer id.
+    let (stranger, _) = self::phone();
+    closed(&mut open_data(&stranger, addr, "t1", 0).await).await;
+    // Another paired device naming this phone's transfer.
+    closed(&mut open_data(&other.identity, addr, "t1", 0).await).await;
+    // An unknown transfer.
+    closed(&mut open_data(&phone.identity, addr, "t9", 0).await).await;
+    other.conn.ping(&other.registry).await.unwrap();
+
+    // The transfer itself is untouched.
+    upload(&phone, addr, "t1", &data, 0).await;
+    assert!(phone.receive::<v1::FileDone>().await.ok);
+    assert_eq!(listing(&fake.downloads), ["a.bin"]);
+}
+
+#[tokio::test]
+async fn twenty_megabytes_stream_through() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    let data = bytes(20 * 1024 * 1024);
+    offer_accepted(&mut phone, "t1", "large.bin", &data, 0).await;
+    upload(&phone, addr, "t1", &data, 0).await;
+    let done: v1::FileDone = timeout(Duration::from_secs(60), phone.receive())
+        .await
+        .unwrap();
+    assert!(done.ok, "{}", done.error);
+    assert_eq!(
+        transfer_ended(&mut events, "t1").await,
+        (true, String::new())
+    );
+    let saved = std::fs::read(fake.downloads.join("large.bin")).unwrap();
+    assert!(saved == data);
+}
+
+#[tokio::test]
+async fn received_file_is_announced_with_open_and_show() {
+    let fake = Arc::new(FakeDesktop::default());
+    let Some(mut desktop) =
+        NotifyingDesktop::start_with(Duration::from_secs(30), fake.clone()).await
+    else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let addr = desktop.addr;
+    offer_accepted(&mut phone, "t1", "notes.txt", b"hello", 0).await;
+    upload(&phone, addr, "t1", b"hello", 0).await;
+    assert!(phone.receive::<v1::FileDone>().await.ok);
+    let card = desktop.next_notification().await;
+    assert_eq!(card.summary, "Received notes.txt from phone");
+    assert_eq!(card.actions, ["open", "Open", "show", "Show"]);
+
+    let path = fake.downloads.join("notes.txt");
+    FakeNotifications::action_invoked(&desktop.emitter, card.id, "open")
+        .await
+        .unwrap();
+    FakeNotifications::action_invoked(&desktop.emitter, card.id, "show")
+        .await
+        .unwrap();
+    let expected = [path.to_string_lossy(), fake.downloads.to_string_lossy()];
+    timeout(Duration::from_secs(5), async {
+        while fake.opened() != expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the file and its folder were not opened");
+
+    // Locked: still saved, but the card does not name it.
+    fake.lock(true);
+    offer_accepted(&mut phone, "t2", "secret.pdf", b"x", 0).await;
+    upload(&phone, addr, "t2", b"x", 0).await;
+    assert!(phone.receive::<v1::FileDone>().await.ok);
+    let card = desktop.next_notification().await;
+    assert_eq!(card.summary, "Received a file from phone");
+    assert!(fake.downloads.join("secret.pdf").exists());
+}
+
+/// Signals of the D-Bus API until `TransferEnded` for `id`: the progress
+/// seen and (ok, error).
+async fn transfer_signals(
+    signals: &mut zbus::MessageStream,
+    id: &str,
+) -> (Vec<(u64, u64)>, bool, String) {
+    let mut progress = Vec::new();
+    loop {
+        use futures_util::StreamExt;
+        let message = timeout(Duration::from_secs(10), signals.next())
+            .await
+            .expect("no transfer signal")
+            .unwrap()
+            .unwrap();
+        let member = message.header().member().unwrap().to_string();
+        if !member.starts_with("Transfer") {
+            continue;
+        }
+        let body = message.body();
+        if member == "TransferProgress" {
+            let (t, _, done, total): (String, String, u64, u64) = body.deserialize().unwrap();
+            if t == id {
+                progress.push((done, total));
+            }
+        } else {
+            let (t, _, ok, error): (String, String, bool, String) = body.deserialize().unwrap();
+            if t == id {
+                return (progress, ok, error);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn send_file_over_dbus() {
+    use tokio::io::AsyncReadExt;
+    let fake = Arc::new(FakeDesktop::default());
+    let Some(desktop) = NotifyingDesktop::start_with(Duration::from_secs(30), fake.clone()).await
+    else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let client = desktop.client.clone();
+    let rule = format!("type='signal',interface='{IFACE}'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), &client, None)
+        .await
+        .unwrap();
+    let dir = temp_dir();
+    let file = dir.join("report.pdf");
+    let data = bytes(3 * 1024 * 1024 + 17);
+    std::fs::write(&file, &data).unwrap();
+
+    // Refused at once: unknown device, relative path, a folder, no file.
+    let path = file.to_str().unwrap();
+    let missing = dir.join("missing").to_string_lossy().into_owned();
+    for (id, path) in [
+        ("nobody", path),
+        (phone.id.as_str(), "report.pdf"),
+        (phone.id.as_str(), dir.to_str().unwrap()),
+        (phone.id.as_str(), missing.as_str()),
+    ] {
+        assert!(
+            call(&client, "SendFile", &(id, path)).await.is_err(),
+            "{path}"
+        );
+    }
+
+    let reply = call(&client, "SendFile", &(phone.id.as_str(), path))
+        .await
+        .unwrap();
+    let transfer: String = reply.body().deserialize().unwrap();
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let offered: v1::FileOffer = wire::unpack(&envelope).unwrap();
+    assert_eq!(offered.transfer_id, transfer);
+    assert_eq!(offered.name, "report.pdf");
+    assert_eq!(offered.size, data.len() as u64);
+    assert_eq!(offered.sha256, sha256(&data));
+
+    // Resuming from what the phone already has.
+    let have = 1_000_000;
+    let accept = v1::FileResponse {
+        transfer_id: transfer.clone(),
+        accepted: true,
+        offset: have,
+        reason: String::new(),
+    };
+    phone
+        .conn
+        .reply(&envelope.message_id, &accept)
+        .await
+        .unwrap();
+    // The phone opens the data connection and reads to the end.
+    let mut stream = timeout(Duration::from_secs(5), async {
+        loop {
+            // The answer may still be on its way to the daemon.
+            let mut stream = open_data(&phone.identity, desktop.addr, &transfer, have).await;
+            let mut first = [0u8; 1];
+            if let Ok(1) = stream.read(&mut first).await {
+                return (stream, first[0]);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut got = vec![stream.1];
+    stream.0.read_to_end(&mut got).await.unwrap();
+    assert!(got == data[have as usize..]);
+    let done = v1::FileDone {
+        transfer_id: transfer.clone(),
+        ok: true,
+        error: String::new(),
+    };
+    phone.conn.send(&done).await.unwrap();
+
+    let (progress, ok, error) = transfer_signals(&mut signals, &transfer).await;
+    assert!(ok, "{error}");
+    let total = data.len() as u64;
+    assert_eq!(progress.first(), Some(&(have, total)));
+    assert_eq!(progress.last(), Some(&(total, total)));
+    // Throttled: nowhere near one per chunk.
+    assert!(progress.len() < 10, "{progress:?}");
+}
+
+#[tokio::test]
+async fn screenshot_to_a_phone_without_file_transfer_fails_cleanly() {
+    let fake = Arc::new(FakeDesktop::default());
+    let Some(desktop) = NotifyingDesktop::start_with(Duration::from_secs(30), fake.clone()).await
+    else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let client = desktop.client.clone();
+
+    // No screenshot yet.
+    assert!(
+        call(&client, "SendScreenshot", &phone.id.as_str())
+            .await
+            .is_err()
+    );
+    std::fs::create_dir_all(&fake.screenshots).unwrap();
+    let old = fake.screenshots.join("screenshot-old.png");
+    std::fs::write(&old, "old").unwrap();
+    let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+    std::fs::write(fake.screenshots.join("screenshot-new.png"), "new").unwrap();
+    std::fs::write(fake.screenshots.join(".hidden-newer"), "no").unwrap();
+
+    // `omnilinkd send-screenshot`, against a phone that predates 2.3.
+    let cli = tokio::spawn(async move {
+        omnilinkd::files::request(
+            &client,
+            omnilinkd::files::What::Screenshot,
+            None,
+            |_, _| {},
+            std::future::pending(),
+        )
+        .await
+    });
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let offered: v1::FileOffer = wire::unpack(&envelope).unwrap();
+    assert_eq!(offered.name, "screenshot-new.png");
+    let unsupported = v1::Error {
+        code: v1::ErrorCode::UnsupportedMessage as i32,
+        message: "olp.v1.FileOffer".into(),
+    };
+    phone
+        .conn
+        .reply(&envelope.message_id, &unsupported)
+        .await
+        .unwrap();
+    let error = timeout(Duration::from_secs(5), cli)
+        .await
+        .expect("the CLI hung")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("does not support file transfer"),
+        "{error:#}"
+    );
+    // The daemon did not answer the Error with another one.
+    phone.got_nothing(&desktop.daemon).await;
 }

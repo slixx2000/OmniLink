@@ -1,6 +1,12 @@
 package dev.omnilink
 
+import dev.omnilink.net.FileSource
 import dev.omnilink.net.Identity
+import dev.omnilink.net.Inbox
+import dev.omnilink.net.Outcome
+import dev.omnilink.net.Partial
+import dev.omnilink.net.Transfers
+import dev.omnilink.net.safeName
 import dev.omnilink.net.Link
 import dev.omnilink.net.LinkState
 import dev.omnilink.net.OlpConnection
@@ -9,6 +15,7 @@ import dev.omnilink.net.Pairing
 import dev.omnilink.net.TrustStore
 import dev.omnilink.net.Types
 import dev.omnilink.protocol.v1.Envelope
+import dev.omnilink.protocol.v1.FileOffer
 import dev.omnilink.protocol.v1.Error
 import dev.omnilink.protocol.v1.ErrorCode
 import dev.omnilink.protocol.v1.Ping
@@ -22,6 +29,10 @@ import dev.omnilink.protocol.v1.notificationDismissed
 import dev.omnilink.protocol.v1.openUrl
 import com.google.protobuf.ByteString
 import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.nio.file.Files
@@ -30,7 +41,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
@@ -55,6 +71,11 @@ class SliceTest {
     private val dataDir: File = Files.createTempDirectory("omnilink-test").toFile()
     private val port = ServerSocket(0).use { it.localPort }
     private var daemon: Daemon? = null
+    /** Where the daemon saves received files. */
+    private val downloads = File(dataDir, "Downloads").apply { mkdirs() }
+    /** The daemon's session bus: none, unless a test starts a private one. */
+    private var bus = "unix:path=/nonexistent"
+    private var dbusDaemon: Process? = null
 
     private class Daemon(val process: Process) {
         val lines = LinkedBlockingQueue<String>()
@@ -72,17 +93,18 @@ class SliceTest {
         }
     }
 
-    private fun omnilinkd(vararg args: String): Process =
+    private fun omnilinkd(vararg args: String, mergeErrors: Boolean = false): Process =
         ProcessBuilder(daemonBinary.path, *args)
             .apply {
                 environment()["XDG_DATA_HOME"] = dataDir.path
                 // Keep the test daemon off the user's real session bus.
-                environment()["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent"
+                environment()["DBUS_SESSION_BUS_ADDRESS"] = bus
+                environment()["XDG_DOWNLOAD_DIR"] = downloads.path
                 // And off the user's real clipboard: no Wayland display to find.
                 environment().remove("WAYLAND_DISPLAY")
                 environment()["XDG_RUNTIME_DIR"] = dataDir.path
             }
-            .redirectError(ProcessBuilder.Redirect.INHERIT)
+            .apply { if (mergeErrors) redirectErrorStream(true) else redirectError(ProcessBuilder.Redirect.INHERIT) }
             .start()
 
     private fun startDaemon(vararg args: String): Daemon =
@@ -94,6 +116,7 @@ class SliceTest {
     @After
     fun stopDaemon() {
         daemon?.process?.destroyForcibly()
+        dbusDaemon?.destroyForcibly()
         dataDir.deleteRecursively()
     }
 
@@ -346,6 +369,153 @@ class SliceTest {
             assertTrue(runCatching { session.run(pingIntervalMs = 60_000) }.isFailure)
         }
         assertFalse(pairedOnDesktop().contains(identity.deviceId))
+    }
+
+    /** Pairs a fresh test identity with a daemon in pairing mode; returns a link to it, not yet running. */
+    private suspend fun pairedLink(): Link {
+        val identity = testIdentity()
+        val trust = MemoryTrust()
+        val own = deviceInfo { deviceId = identity.deviceId; name = "Test Phone" }
+        val running = startDaemon("--pair")
+        val desktopId = OlpConnection.connect(identity, own, trust, "127.0.0.1", port).use { connection ->
+            assertTrue(connection.pair {
+                running.await("Code: ")
+                running.process.outputStream.apply { write("y\n".toByteArray()); flush() }
+                true
+            })
+            connection.peerId
+        }
+        return Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
+    }
+
+    /** Received files land in [dir] as Download/OmniLink would on a phone. */
+    private class DirInbox(val dir: File) : Inbox {
+        override fun free() = Long.MAX_VALUE
+        override fun create(offer: FileOffer): Partial {
+            val part = File(dir, offer.transferId + ".part").apply { createNewFile() }
+            return object : Partial {
+                override val length get() = part.length()
+                override fun read() = part.inputStream()
+                override fun append() = FileOutputStream(part, true)
+                override fun commit() = File(dir, safeName(offer.name)).also { assertTrue(part.renameTo(it)) }.path
+                override fun discard() { part.delete() }
+            }
+        }
+    }
+
+    private class LocalFile(val file: File) : FileSource {
+        override val name: String = file.name
+        override val mimeType = "text/plain"
+        override fun open(offset: Long) = file.inputStream().also { it.channel.position(offset) }
+        override fun close() = Unit
+    }
+
+    @Test
+    fun fileReachesDesktop() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val link = pairedLink()
+        val outcomes = Channel<Outcome>(Channel.UNLIMITED)
+        val unsupported = CompletableDeferred<Unit>()
+        link.on(Types.ERROR) {
+            if (Error.parseFrom(it.payload).code == ErrorCode.ERROR_CODE_UNSUPPORTED_MESSAGE) unsupported.complete(Unit)
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transfers = Transfers(link, DirInbox(dataDir), scope, replyTimeoutMs = 20_000) { p -> p.outcome?.let { outcomes.trySend(it) } }
+        val job = launch(Dispatchers.Default) { link.run() }
+        try {
+            withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+            // Several chunks, so the data connection streams rather than sending one write.
+            val content = "omnilink-test file line\n".repeat(40_000)
+            val file = File(dataDir, "omnilink-test.txt").apply { writeText(content) }
+            transfers.send(LocalFile(file))
+            val outcome = withTimeout(40_000) {
+                select<Outcome?> {
+                    outcomes.onReceive { it }
+                    unsupported.onAwait { null }
+                }
+            }
+            assumeTrue("the daemon does not handle FileOffer yet (UNSUPPORTED_MESSAGE)", outcome != null)
+            assertEquals(Outcome.Sent, outcome)
+            assertEquals(content, File(downloads, "omnilink-test.txt").readText())
+            assertTrue(link.state.value is LinkState.Connected)
+        } finally {
+            scope.cancel()
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun interruptedSendResumes() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val link = pairedLink()
+        val outcomes = Channel<Outcome>(Channel.UNLIMITED)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transfers = Transfers(link, DirInbox(dataDir), scope, replyTimeoutMs = 20_000) { p -> p.outcome?.let { outcomes.trySend(it) } }
+        val job = launch(Dispatchers.Default) { link.run() }
+        try {
+            withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+            val content = "omnilink-test resume line\n".repeat(40_000)
+            val file = File(dataDir, "omnilink-resume.txt").apply { writeText(content) }
+            // Opened once to hash, then for the first attempt, which breaks after 300 kB; the retry asks where to go on.
+            val offsets = mutableListOf<Long>()
+            val source = object : FileSource by LocalFile(file) {
+                override fun open(offset: Long): InputStream {
+                    offsets += offset
+                    val stream = file.inputStream().also { it.channel.position(offset) }
+                    if (offsets.size != 2) return stream
+                    return object : FilterInputStream(stream) {
+                        var read = 0
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (read >= 300_000) throw IOException("simulated drop")
+                            return super.read(b, off, minOf(len, 300_000 - read)).also { read += it }
+                        }
+                    }
+                }
+            }
+            transfers.send(source)
+            assertEquals(Outcome.Sent, withTimeout(60_000) { outcomes.receive() })
+            assertEquals(content, File(downloads, "omnilink-resume.txt").readText())
+            assertEquals(3, offsets.size)
+            assertTrue("resumed from ${offsets[2]}", offsets[2] in 1..300_000)
+        } finally {
+            scope.cancel()
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun fileReachesPhone() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val dbus = listOf("/usr/bin/dbus-daemon", "/bin/dbus-daemon").map(::File).firstOrNull { it.canExecute() }
+        assumeTrue("dbus-daemon not installed", dbus != null)
+        val usage = omnilinkd("send-file", mergeErrors = true).inputStream.bufferedReader().readText()
+        assumeTrue("the daemon has no send-file yet", "unknown argument send-file" !in usage)
+        dbusDaemon = ProcessBuilder(dbus!!.path, "--session", "--print-address", "--nofork")
+            .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        bus = dbusDaemon!!.inputStream.bufferedReader().readLine().trim()
+
+        val link = pairedLink()
+        val outcomes = Channel<Outcome>(Channel.UNLIMITED)
+        val phone = File(dataDir, "phone").apply { mkdirs() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        Transfers(link, DirInbox(phone), scope, replyTimeoutMs = 20_000) { p -> p.outcome?.let { outcomes.trySend(it) } }
+        val job = launch(Dispatchers.Default) { link.run() }
+        try {
+            withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+            val content = "omnilink-test screenshot stand-in\n".repeat(30_000)
+            val file = File(dataDir, "omnilink-test-to-phone.txt").apply { writeText(content) }
+            val cli = omnilinkd("send-file", file.path)
+            val outcome = withTimeout(40_000) { outcomes.receive() }
+            assertTrue("$outcome", outcome is Outcome.Received)
+            assertEquals(content, File((outcome as Outcome.Received).location).readText())
+            assertTrue(cli.waitFor(20, TimeUnit.SECONDS))
+            assertEquals(0, cli.exitValue())
+        } finally {
+            scope.cancel()
+            job.cancelAndJoin()
+        }
     }
 
     private fun pairedOnDesktop(): String =

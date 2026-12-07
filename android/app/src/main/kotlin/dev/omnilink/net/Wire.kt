@@ -45,6 +45,11 @@ object Types {
     const val PHONE_NOTIFICATION = "olp.v1.PhoneNotification"
     const val NOTIFICATION_DISMISSED = "olp.v1.NotificationDismissed"
     const val NOTIFICATION_ACTION_INVOKED = "olp.v1.NotificationActionInvoked"
+    const val FILE_OFFER = "olp.v1.FileOffer"
+    const val FILE_RESPONSE = "olp.v1.FileResponse"
+    const val TRANSFER_OPEN = "olp.v1.TransferOpen"
+    const val FILE_DONE = "olp.v1.FileDone"
+    const val FILE_CANCEL = "olp.v1.FileCancel"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

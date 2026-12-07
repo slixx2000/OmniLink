@@ -13,6 +13,7 @@
 use crate::{
     battery::Reading,
     clipboard::Desktop,
+    files,
     identity::hex,
     link,
     notify::{self, Reply},
@@ -164,10 +165,56 @@ impl Api {
     /// (InvalidArgs) unless it is an http(s) link of at most 8 KiB with no
     /// whitespace, and the device is connected.
     async fn send_link(&self, id: &str, url: &str) -> fdo::Result<()> {
-        link::send(&self.daemon, id, url)
-            .await
-            .map_err(|error| fdo::Error::InvalidArgs(format!("{error:#}")))
+        link::send(&self.daemon, id, url).await.map_err(invalid)
     }
+
+    /// Sends a file to a connected device; `path` must be absolute and a
+    /// readable regular file (InvalidArgs otherwise). Returns the transfer
+    /// id; `TransferProgress` and `TransferEnded` follow.
+    async fn send_file(&self, id: &str, path: &str) -> fdo::Result<String> {
+        files::send(&self.daemon, id, std::path::Path::new(path))
+            .await
+            .map_err(invalid)
+    }
+
+    /// Sends the newest file in the screenshot folder, like `SendFile`.
+    /// InvalidArgs when the folder is empty or missing.
+    async fn send_screenshot(&self, id: &str) -> fdo::Result<String> {
+        files::send_screenshot(&self.daemon, id)
+            .await
+            .map_err(invalid)
+    }
+
+    /// Cancels a transfer in either direction and tells the device.
+    async fn cancel_transfer(&self, transfer_id: &str) -> fdo::Result<()> {
+        match files::cancel(&self.daemon, transfer_id).await {
+            true => Ok(()),
+            false => Err(fdo::Error::InvalidArgs(format!(
+                "no running transfer {transfer_id}"
+            ))),
+        }
+    }
+
+    /// Bytes of a transfer moved so far, either direction, about four times
+    /// a second and once at the end.
+    #[zbus(signal)]
+    async fn transfer_progress(
+        emitter: &SignalEmitter<'_>,
+        transfer_id: &str,
+        id: &str,
+        done: u64,
+        total: u64,
+    ) -> zbus::Result<()>;
+
+    /// A transfer ended, either direction; `error` is empty when `ok`.
+    #[zbus(signal)]
+    async fn transfer_ended(
+        emitter: &SignalEmitter<'_>,
+        transfer_id: &str,
+        id: &str,
+        ok: bool,
+        error: &str,
+    ) -> zbus::Result<()>;
 
     /// A device connected, disconnected, paired or was unpaired.
     #[zbus(signal)]
@@ -218,6 +265,10 @@ impl Api {
 
 fn battery_args(reading: Option<Reading>) -> (bool, u32, bool) {
     reading.map_or((false, 0, false), |r| (true, r.percent, r.charging))
+}
+
+fn invalid(error: anyhow::Error) -> fdo::Error {
+    fdo::Error::InvalidArgs(format!("{error:#}"))
 }
 
 fn failed(error: anyhow::Error) -> fdo::Error {
@@ -370,6 +421,18 @@ async fn forward(
             Ok(Event::ClipboardReceived(id)) => Api::clipboard_received(&emitter, &id).await,
             Ok(Event::LinkOpened(id)) => Api::link_opened(&emitter, &id).await,
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
+            Ok(Event::TransferProgress {
+                transfer_id,
+                device_id,
+                done,
+                total,
+            }) => Api::transfer_progress(&emitter, &transfer_id, &device_id, done, total).await,
+            Ok(Event::TransferEnded {
+                transfer_id,
+                device_id,
+                ok,
+                error,
+            }) => Api::transfer_ended(&emitter, &transfer_id, &device_id, ok, &error).await,
             Ok(Event::PairingEnded {
                 device_id,
                 name,

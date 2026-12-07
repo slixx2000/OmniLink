@@ -5,6 +5,7 @@
 #include <QDBusServiceWatcher>
 #include <QObject>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -34,6 +35,10 @@ class Daemon : public QObject {
     Q_PROPERTY(QVariantMap request READ request NOTIFY requestChanged)
     Q_PROPERTY(QString result READ result NOTIFY resultChanged)
     Q_PROPERTY(bool resultPaired READ resultPaired NOTIFY resultChanged)
+    // Phone id → its latest file transfer, either direction: transferId,
+    // name ("" when not started from this app), done, total, active, ok,
+    // error.
+    Q_PROPERTY(QVariantMap transfers READ transfers NOTIFY transfersChanged)
     Q_PROPERTY(QStringList addresses READ addresses CONSTANT)
     Q_PROPERTY(int port READ port CONSTANT)
     Q_PROPERTY(QString qtVersion READ qtVersion CONSTANT)
@@ -58,6 +63,7 @@ public:
     QVariantMap request() const { return m_request; }
     QString result() const { return m_result; }
     bool resultPaired() const { return m_resultPaired; }
+    QVariantMap transfers() const { return m_transfers; }
     QStringList addresses() const;
     int port() const { return 47821; }
     QString qtVersion() const { return qVersion(); }
@@ -68,6 +74,10 @@ public:
     // These return the daemon's error message, or an empty string on success.
     Q_INVOKABLE QString sendLink(const QString &id, const QString &url);
     Q_INVOKABLE QString unpair(const QString &id);
+    Q_INVOKABLE QString sendFile(const QString &id, const QUrl &file);
+    Q_INVOKABLE QString sendScreenshot(const QString &id);
+    // Cancels the phone's running transfer, if any.
+    Q_INVOKABLE void cancelTransfer(const QString &id);
 
 signals:
     void runningChanged();
@@ -75,11 +85,14 @@ signals:
     void pairingChanged();
     void requestChanged();
     void resultChanged();
+    void transfersChanged();
 
 private slots:
     void onBattery(const QString &id, bool known, uint percent, bool charging);
     void onPairingRequested(const QString &requestId, const QString &name, const QString &code);
     void onPairingEnded(const QString &id, const QString &name, bool paired);
+    void onTransferProgress(const QString &transferId, const QString &id, qulonglong done, qulonglong total);
+    void onTransferEnded(const QString &transferId, const QString &id, bool ok, const QString &error);
     void onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
 
 private:
@@ -87,6 +100,10 @@ private:
     QVariant property(const QString &name) const;
     void setRunning(bool running);
     void updatePairing(bool on);
+    QString startTransfer(const QString &id, const QDBusMessage &reply, const QString &name);
+    // The phone's entry for `transferId`, afresh if it held another one.
+    QVariantMap transferEntry(const QString &id, const QString &transferId) const;
+    void setTransfer(const QString &id, const QVariantMap &entry);
 
     QDBusConnection m_bus;
     QDBusServiceWatcher m_watcher;
@@ -99,4 +116,5 @@ private:
     QVariantMap m_request;
     QString m_result;
     bool m_resultPaired = false;
+    QVariantMap m_transfers;
 };

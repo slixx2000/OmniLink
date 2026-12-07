@@ -1010,8 +1010,8 @@ forward (2026-12-07): packages/systemd/omnilink.service, tied to
 graphical-session.target; the app's desktop entry
 (packages/desktop-entry/omnilink.desktop) exists, the Arch package does
 not yet. File
-transfer (2.3) was not picked, so 2.4 is blocked until it is or until a
-smaller way to send one image is agreed. Before 2.1, two foundations
+transfer (2.3) was picked later the same day, so 2.4 is built on it;
+both are building (desktop side done, phone side in progress). Before 2.1, two foundations
 that every feature needs: an Android foreground service so the
 connection survives with the app closed, and a D-Bus API on the daemon
 with sessions that carry messages in both directions.
@@ -1025,10 +1025,10 @@ with sessions that carry messages in both directions.
   2.2   Clipboard sync, both      None needed; pauses while     done
         directions                locked (`omarchy.lock`)       
 
-  2.3   File transfer, both       Menu entry / launcher action  candidate
+  2.3   File transfer, both       Menu entry / launcher action  building 
         directions                "send file to phone"          
 
-  2.4   Send last screenshot to   Omarchy screenshot tool       picked
+  2.4   Send last screenshot to   Omarchy screenshot tool       building
         phone                     output directory              
 
   2.5   Link sharing              Opens in default browser      done

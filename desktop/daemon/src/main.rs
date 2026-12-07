@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use omnilinkd::{
     DEFAULT_PORT, clipboard, dbus, discovery,
+    files::{self, What},
     identity::Identity,
     link, notifications,
     pairing::Prompt,
@@ -8,7 +9,13 @@ use omnilinkd::{
     server::{self, Approver, Daemon, PAIRING_WINDOW},
     status,
 };
-use std::{env, fs, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    env, fs,
+    io::{IsTerminal, Write},
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     net::TcpListener,
@@ -39,6 +46,13 @@ Usage:
                              a connected phone, which offers to open it. ID
                              (a prefix is enough) is needed only when more
                              than one phone is connected.
+  omnilinkd send-file PATH [ID]
+                             Have the running daemon send a file to a
+                             connected phone; shows progress and waits for
+                             the result. Ctrl-C cancels it.
+  omnilinkd send-screenshot [ID]
+                             The same with the newest screenshot
+                             ($OMASNAP_SCREENSHOT_DIR, else ~/Pictures/Screenshots).
 ";
 
 fn data_dir() -> Result<PathBuf> {
@@ -47,6 +61,31 @@ fn data_dir() -> Result<PathBuf> {
         _ => PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".local/share"),
     };
     Ok(base.join("omnilink"))
+}
+
+/// `omnilinkd send-file` and `send-screenshot`.
+async fn send_cli(what: What, prefix: Option<String>) -> Result<ExitCode> {
+    let bus = zbus::Connection::session()
+        .await
+        .context("no D-Bus session bus; is the daemon running?")?;
+    let terminal = std::io::stderr().is_terminal();
+    let mb = |bytes: u64| bytes as f64 / 1_000_000.0;
+    let progress = |done: u64, total: u64| {
+        if terminal {
+            let percent = (done * 100).checked_div(total).unwrap_or(100);
+            eprint!("\r\x1b[K{:.1} / {:.1} MB ({percent}%)", mb(done), mb(total));
+            let _ = std::io::stderr().flush();
+        }
+    };
+    let stop = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    let result = files::request(&bus, what, prefix.as_deref(), progress, stop).await;
+    if terminal {
+        eprint!("\r\x1b[K");
+    }
+    println!("Sent to {}", result?);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn hostname() -> String {
@@ -198,6 +237,11 @@ async fn main() -> Result<ExitCode> {
                 println!("Sent to {name}");
                 return Ok(ExitCode::SUCCESS);
             }
+            "send-file" => {
+                let path = args.next().context("send-file needs a file")?;
+                return send_cli(What::File(path.into()), args.next()).await;
+            }
+            "send-screenshot" => return send_cli(What::Screenshot, args.next()).await,
             "pair" => return pair_cli(port).await,
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -246,6 +290,7 @@ async fn main() -> Result<ExitCode> {
         Err(_) => dbus.as_ref().map(|(bus, _)| bus.clone()),
     };
     if let Some(bus) = notify_bus {
+        files::attach(&daemon, bus.clone());
         notifications::attach(&daemon, bus);
     }
     let approver = match &dbus {

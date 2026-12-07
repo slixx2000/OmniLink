@@ -91,6 +91,22 @@ impl Connection {
         Ok(peer)
     }
 
+    /// Turns this fresh connection into the data connection of an accepted
+    /// file transfer, as the phone does: `TransferOpen` as the first frame,
+    /// then raw bytes either way on the returned stream.
+    pub async fn open_transfer(
+        mut self,
+        transfer_id: &str,
+        offset: u64,
+    ) -> Result<TlsStream<TcpStream>> {
+        let open = v1::TransferOpen {
+            transfer_id: transfer_id.into(),
+            offset,
+        };
+        wire::send(&mut self.stream, &self.own.device_id, "", &open).await?;
+        Ok(self.stream)
+    }
+
     /// Sends a Ping and returns the round-trip time.
     pub async fn ping(&mut self, registry: &Registry) -> Result<Duration> {
         let started = Instant::now();
@@ -106,9 +122,22 @@ impl Connection {
             .map(drop)
     }
 
+    /// Sends a message answering the one with id `request_id`.
+    pub async fn reply<M: Message + Name>(&mut self, request_id: &str, message: &M) -> Result<()> {
+        wire::send(&mut self.stream, &self.own.device_id, request_id, message)
+            .await
+            .map(drop)
+    }
+
     /// Reads the next message, a reply or one the peer sent unprompted,
     /// dropping our trust in the peer if it says we are no longer paired.
     pub async fn receive<M: Message + Name + Default>(&mut self, registry: &Registry) -> Result<M> {
+        let envelope = self.receive_envelope(registry).await?;
+        wire::unpack(&envelope)
+    }
+
+    /// `receive`, keeping the envelope (to answer it with `reply`).
+    pub async fn receive_envelope(&mut self, registry: &Registry) -> Result<v1::Envelope> {
         let envelope = timeout(REPLY_TIMEOUT, wire::read(&mut self.stream)).await??;
         wire::check_version(&envelope)?;
         let unauthorized = envelope.message_type == v1::Error::full_name()
@@ -118,6 +147,6 @@ impl Connection {
             registry.revoke(&self.peer_id)?;
             bail!("peer revoked the pairing");
         }
-        wire::unpack(&envelope)
+        Ok(envelope)
     }
 }

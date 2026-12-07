@@ -3,6 +3,8 @@ package dev.omnilink.net
 import com.google.protobuf.MessageLite
 import dev.omnilink.protocol.v1.DeviceInfo
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -64,9 +66,25 @@ class Link(
         sessionTasks += task
     }
 
-    /** Sends a message on the current connection and returns its id; throws [IOException] if there is none. */
-    suspend fun send(type: String, message: MessageLite) =
-        (session ?: throw IOException("Not connected")).send(type, message)
+    /**
+     * Sends a message on the current connection and returns its id; throws [IOException] if there is none.
+     * [requestId] is the id of the message being answered, if any.
+     */
+    suspend fun send(type: String, message: MessageLite, requestId: String = "") =
+        (session ?: throw IOException("Not connected")).send(type, message, requestId)
+
+    /**
+     * Opens a data connection for an accepted transfer: a new TLS connection to the device, checked like the
+     * session's, whose first frame is `TransferOpen`. [body] then reads or writes the raw bytes (blocking);
+     * the connection closes when it returns. Cancelling closes it at once.
+     */
+    suspend fun <T> openTransfer(transferId: String, offset: Long, body: (InputStream, OutputStream) -> T): T {
+        val target = address() ?: throw IOException("Device not found on this network")
+        return OlpConnection.connect(identity, own, trust, target.hostString, target.port).use { connection ->
+            if (connection.peerId != deviceId) throw IOException("A different device answered")
+            connection.openTransfer(transferId, offset, body)
+        }
+    }
 
     /** Skips the current backoff wait, e.g. because the network just came back. */
     fun retryNow() {

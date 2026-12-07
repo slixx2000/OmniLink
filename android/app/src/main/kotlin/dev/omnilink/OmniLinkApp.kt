@@ -54,6 +54,7 @@ class OmniLinkApp : Application() {
     val clipboard = Clipboard(this)
     val links = Links(this)
     val notifications = Notifications(this)
+    val files = Files(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }
