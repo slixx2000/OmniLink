@@ -36,7 +36,7 @@ Compatibility rules for schema changes:
 ## Identity and trust
 
 - Each device has one self-signed certificate (ECDSA P-256), created on first run. On Linux the key is a `0600` file in the data directory; on Android it lives in the AndroidKeyStore and cannot be exported.
-- The **device id** is the lower-case hex SHA-256 of the DER certificate.
+- The **device id** is the lower-case hex SHA-256 of the DER certificate. On the desktop, local D-Bus clients read it and the computer's name as the read-only properties `Id` and `Name`.
 - TLS never decides trust. Both sides accept any certificate in the handshake (which still proves the peer holds its key) and then look the peer's device id up in their list of paired devices.
 - An unpaired peer can do exactly one thing: send a `PairingRequest`. Anything else gets `Error{UNAUTHORIZED}` and the connection is closed.
 

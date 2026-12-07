@@ -1,0 +1,21 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Main.qml</file>
+        <file>AboutPage.qml</file>
+        <file>Body.qml</file>
+        <file>Card.qml</file>
+        <file>CommandButton.qml</file>
+        <file>Field.qml</file>
+        <file>Header.qml</file>
+        <file>Mark.qml</file>
+        <file>Mono.qml</file>
+        <file>PairPage.qml</file>
+        <file>PairingPrompt.qml</file>
+        <file>PhonePage.qml</file>
+        <file>PhonesPage.qml</file>
+        <file>PluginsPage.qml</file>
+        <file>Section.qml</file>
+        <file>SettingsPage.qml</file>
+        <file>StoppedPage.qml</file>
+    </qresource>
+</RCC>

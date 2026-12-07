@@ -48,6 +48,8 @@ A native desktop control centre providing:
 
 **UI:** Qt Quick (C++ and QML), the way Omarchy's own apps are built; it talks to the daemon over D-Bus with QtDBus and follows the Omarchy theme (chosen 2026-12-07, replacing the proposed GTK4).
 
+**Status (2026-12-07):** the dashboard exists in `desktop/app` (binary `omnilink`): paired phones with connection, battery and clipboard sync, live from the daemon's signals; a phone's detail (id, send a link, unpair); pairing with a countdown, the computer's addresses and an in-app code prompt; the built-in plugins; settings; about; and a clear state when the daemon is not running. It follows the Omarchy theme live and uses OmniLink's own palette elsewhere. Not yet: transfers, per-device permissions beyond what the phone switches, quick actions, translations, and an Arch package (4.5).
+
 ### 2.2 Linux background daemon
 
 A persistent user-level service responsible for:
@@ -714,7 +716,7 @@ synchronization. - \[ \] Link sharing. - \[ \] Battery monitoring.
 controls. - \[ \] Basic remote actions. - \[ \] Custom desktop
 shortcuts.
 
-**Applications** - \[ \] Qt Quick desktop dashboard. - \[ \] Android
+**Applications** - \[x\] Qt Quick desktop dashboard (`desktop/app`). - \[ \] Android
 companion. - \[ \] Background Linux daemon. - \[ \] Android background
 connection handling.
 
@@ -1005,8 +1007,9 @@ foreground service yet).
 Picked on 2026-12-07: 2.1, 2.2, 2.5 and 2.4, built in that order.
 2.1, 2.2 and 2.5 are done. The systemd user service from 4.5 was pulled
 forward (2026-12-07): packages/systemd/omnilink.service, tied to
-graphical-session.target; the desktop entry and Arch package are not
-done yet. File
+graphical-session.target; the app's desktop entry
+(packages/desktop-entry/omnilink.desktop) exists, the Arch package does
+not yet. File
 transfer (2.3) was not picked, so 2.4 is blocked until it is or until a
 smaller way to send one image is agreed. Before 2.1, two foundations
 that every feature needs: an Android foreground service so the

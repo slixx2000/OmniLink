@@ -2,7 +2,7 @@
 
 Secure, local-first integration between a Linux computer and an Android phone: discovery, pairing, file sharing, synchronization and remote control, with no account or cloud service. Omarchy / Arch Linux is the first-class desktop target.
 
-**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, sending links either way, and opt-in phone notifications on the desktop (dismissing and buttons work both ways). See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, sending links either way, and opt-in phone notifications on the desktop (dismissing and buttons work both ways). A desktop app shows it all. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
 
 ## Try it
 
@@ -56,6 +56,28 @@ On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open 
 sudo ufw allow 47821/tcp comment OmniLink
 ```
 
+## Desktop app
+
+`desktop/app` is OmniLink's window (`omnilink`): your paired phones with their connection, battery and clipboard sync, updating live; a phone's id, sending it a link, and unpairing it; pairing a new phone (a 2-minute window with a countdown, the computer's addresses for connecting by hand, and the 6-digit code to compare, answerable here or in the notification); the built-in plugins; and this computer's name and id. It is only a view of the daemon over D-Bus: closing it changes nothing, and when the daemon is not running it says how to start it and picks it up once it does. On Omarchy it follows the current theme; elsewhere it uses OmniLink's own colours.
+
+It is C++ and Qt Quick, built with `qmake6` (Arch: `qt6-base qt6-declarative`; Ubuntu: `qmake6 qt6-base-dev qt6-declarative-dev`):
+
+```bash
+cd desktop/app
+bin/build            # -> build/omnilink
+bin/test             # tests, on a private D-Bus session bus
+build/omnilink
+```
+
+To install it for development, so it shows up in the app launcher (the icon is the one from [Pair a phone](#pair-a-phone)):
+
+```bash
+ln -s "$PWD/build/omnilink" ~/.local/bin/omnilink
+ln -s "$(git rev-parse --show-toplevel)/packages/desktop-entry/omnilink.desktop" ~/.local/share/applications/
+```
+
+Keys: `1`–`5` switch pages, `Esc` goes back (and rejects a pairing prompt), `?` lists the shortcuts, `Q` closes the window.
+
 ## Phone status in the Omarchy bar
 
 `desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows OmniLink's chameleon and the connected phone's battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. A click opens a popup in Omarchy's style with the phone's state, battery and clipboard sync, and two actions: **Pair a phone** and **Send a link** (type or paste a link, Enter sends it to the phone). `omarchy-shell omnilink.phone toggle` opens it from a script or key binding. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
@@ -77,13 +99,15 @@ omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 | `protocol/schemas/` | OmniLink Protocol (OLP) `.proto` files, the source of truth |
 | `protocol/testdata/` | Golden encodings shared by the Rust and Kotlin tests |
 | `desktop/` | Rust workspace: `olp` (generated protocol crate), `omnilinkd` (daemon and its library) |
+| `desktop/app/` | Desktop app (C++ and Qt Quick, a D-Bus client of the daemon) |
 | `desktop/integrations/omarchy/` | Omarchy shell bar widget |
-| `packages/` | systemd user service, launcher entry and icons |
+| `packages/` | systemd user service, launcher entries and icons |
 | `android/` | Android companion app (Kotlin, Jetpack Compose) |
 
 ## Prerequisites
 
 - Rust (stable, edition 2024), `protoc`, and a C compiler (for the TLS library's crypto backend)
+- For the desktop app: Qt 6.6 or newer with Qt Quick (`qmake6`, `make`, a C++17 compiler)
 - A JDK supported by Gradle 9.5 and the Android SDK with platform 37.1 (`ANDROID_HOME` set, or `android/local.properties`)
 
 ## Build and test

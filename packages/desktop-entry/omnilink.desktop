@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OmniLink
+Comment=Your paired phones: battery, pairing, links and plugins
+Exec=omnilink
+Icon=omnilink
+Terminal=false
+Categories=Network;
+Keywords=android;phone;pair;battery;
+StartupWMClass=omnilink

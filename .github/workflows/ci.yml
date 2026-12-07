@@ -35,3 +35,17 @@ jobs:
       - run: cargo build -p omnilinkd
         working-directory: desktop
       - run: ./gradlew testDebugUnitTest assembleDebug
+
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop/app
+    steps:
+      - uses: actions/checkout@v4
+      # Ubuntu's Qt (6.4) is older than Arch's: this builds the app and runs
+      # the D-Bus client and theme tests. The QML uses Qt Quick features from
+      # 6.6 on, so it is only checked by running the app on Arch.
+      - run: sudo apt-get update && sudo apt-get install -y qmake6 qt6-base-dev qt6-declarative-dev libgl-dev dbus
+      - run: bin/build
+      - run: bin/test

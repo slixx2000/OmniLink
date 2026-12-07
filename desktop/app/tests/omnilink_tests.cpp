@@ -1,0 +1,176 @@
+// Run through bin/test, which gives them a private session bus.
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QtTest>
+
+#include "daemon.h"
+#include "theme.h"
+
+// A stand-in for omnilinkd's dev.omnilink.Daemon1, on its own connection and
+// thread (the app's calls block, so the fake must answer from elsewhere).
+class FakeDaemon : public QObject, protected QDBusContext {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "dev.omnilink.Daemon1")
+    Q_PROPERTY(QString Name READ name)
+    Q_PROPERTY(QString Id READ id)
+    Q_PROPERTY(bool Pairing READ pairing)
+
+public:
+    QString name() const { return "desk"; }
+    QString id() const { return "0123456789abcdef"; }
+    bool pairing() const { return m_pairing; }
+
+    bool m_pairing = false;
+    QString answer;
+
+public slots:
+    QList<Device> Devices() { return {{"aaaa", "Pixel", true}, {"bbbb", "Tablet", false}}; }
+    bool Battery(const QString &id, uint &percent, bool &charging) {
+        percent = 55;
+        charging = false;
+        return id == "aaaa";
+    }
+    bool Clipboard(const QString &id) { return id == "aaaa"; }
+    void SetPairing(bool on) { m_pairing = on; }
+    void AnswerPairing(const QString &request, bool accept) { answer = request + (accept ? ":yes" : ":no"); }
+    void SendLink(const QString &, const QString &url) {
+        if (!url.startsWith("https://"))
+            sendErrorReply(QDBusError::InvalidArgs, "invalid link: only http and https links are supported");
+    }
+};
+
+class Service {
+public:
+    Service() : bus(QDBusConnection::connectToBus(QDBusConnection::SessionBus, "fake")) {
+        fake.moveToThread(&thread);
+        thread.start();
+        bus.registerObject(Daemon::Path, &fake, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllProperties);
+        bus.registerService(Daemon::Service);
+    }
+    ~Service() {
+        bus.unregisterService(Daemon::Service);
+        bus.unregisterObject(Daemon::Path);
+        thread.quit();
+        thread.wait();
+    }
+    void emitSignal(const QString &name, const QVariantList &arguments) {
+        auto message = QDBusMessage::createSignal(Daemon::Path, Daemon::Interface, name);
+        message.setArguments(arguments);
+        bus.send(message);
+    }
+
+    QDBusConnection bus;
+    QThread thread;
+    FakeDaemon fake;
+};
+
+class OmniLinkTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void daemonClient() {
+        Daemon daemon;
+        QVERIFY(!daemon.running());
+        QVERIFY(daemon.phones().isEmpty());
+
+        // The daemon appears: the app picks it up and reads everything.
+        auto service = std::make_unique<Service>();
+        QTRY_VERIFY(daemon.running());
+        QCOMPARE(daemon.name(), QString("desk"));
+        QCOMPARE(daemon.id(), QString("0123456789abcdef"));
+        QCOMPARE(daemon.phones().size(), 2);
+        auto pixel = daemon.phones()[0].toMap();
+        QCOMPARE(pixel["name"].toString(), QString("Pixel"));
+        QVERIFY(pixel["connected"].toBool());
+        QVERIFY(pixel["known"].toBool());
+        QCOMPARE(pixel["percent"].toUInt(), 55u);
+        QVERIFY(pixel["clipboard"].toBool());
+        QVERIFY(!daemon.phones()[1].toMap()["connected"].toBool());
+
+        // Battery updates come from the signal.
+        service->emitSignal("BatteryChanged", {"aaaa", true, 56u, true});
+        QTRY_COMPARE(daemon.phones()[0].toMap()["percent"].toUInt(), 56u);
+        QVERIFY(daemon.phones()[0].toMap()["charging"].toBool());
+
+        // Pairing: on with a 2-minute countdown, a request, the answer, the end.
+        daemon.setPairing(true);
+        QVERIFY(daemon.pairing());
+        QVERIFY(daemon.pairingDeadline() > QDateTime::currentMSecsSinceEpoch() + 110000);
+        service->emitSignal("PairingRequested", {"req1", "Phone", "123456"});
+        QTRY_COMPARE(daemon.request()["code"].toString(), QString("123456"));
+        daemon.answerPairing(true);
+        QCOMPARE(service->fake.answer, QString("req1:yes"));
+        QVERIFY(daemon.request()["answered"].toBool());
+        service->emitSignal("PairingEnded", {"cccc", "Phone", true});
+        QTRY_VERIFY(daemon.request().isEmpty());
+        QCOMPARE(daemon.result(), QString("Paired with Phone"));
+        QVERIFY(daemon.resultPaired());
+        auto changed = QDBusMessage::createSignal(Daemon::Path, "org.freedesktop.DBus.Properties", "PropertiesChanged");
+        changed.setArguments({QString(Daemon::Interface), QVariantMap{{"Pairing", false}}, QStringList()});
+        service->bus.send(changed);
+        QTRY_VERIFY(!daemon.pairing());
+        QCOMPARE(daemon.pairingDeadline(), 0);
+
+        // SendLink: the daemon's refusal comes back as the message to show.
+        QCOMPARE(daemon.sendLink("aaaa", "example.org"),
+                 QString("invalid link: only http and https links are supported"));
+        QCOMPARE(daemon.sendLink("aaaa", "https://example.org/"), QString());
+
+        // The daemon goes away.
+        service.reset();
+        QTRY_VERIFY(!daemon.running());
+        QVERIFY(daemon.phones().isEmpty());
+        QVERIFY(daemon.name().isEmpty());
+    }
+
+    void themeFallsBackToOmniLink() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QVERIFY(!theme.omarchy());
+        QCOMPARE(theme.background(), QString("#0d1110"));
+        QCOMPARE(theme.card(), QString("#151b19"));
+        QCOMPARE(theme.accent(), QString("#7ce3b6"));
+        QCOMPARE(theme.accentForeground(), QString("black"));
+        QCOMPARE(theme.highlight(), QString("#8b6cff"));
+    }
+
+    void themeFollowsOmarchy() {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("theme");
+        write(dir.path() + "/theme/colors.toml",
+              "mode = \"light\"\naccent = \"#1e66f5\"\nbackground = \"#ffffff\"\nforeground = \"#000000\"\n"
+              "red = \"#d20f39\"\n");
+        Theme theme(dir.path());
+        QVERIFY(theme.omarchy());
+        QVERIFY(theme.light());
+        QCOMPARE(theme.accent(), QString("#1e66f5"));
+        QCOMPARE(theme.accentForeground(), QString("white"));
+        QCOMPARE(theme.error(), QString("#d20f39"));
+        QCOMPARE(theme.highlight(), QString("#000000"));
+        // Cards are a step from the background toward the text.
+        QVERIFY(QColor(theme.card()).lightness() < 255 && QColor(theme.card()).lightness() > 200);
+
+        // A theme switch rewrites the file; the app follows.
+        write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\nbackground = \"#000000\"\nforeground = \"#ffffff\"\n");
+        QTRY_COMPARE(theme.accent(), QString("#112233"));
+        QVERIFY(!theme.light());
+    }
+
+private:
+    static void write(const QString &path, const QByteArray &contents) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(contents);
+    }
+};
+
+QTEST_GUILESS_MAIN(OmniLinkTests)
+#include "omnilink_tests.moc"

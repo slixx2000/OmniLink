@@ -99,6 +99,18 @@ impl Api {
         self.daemon.pairing()
     }
 
+    /// This computer's name, as phones see it.
+    #[zbus(property)]
+    fn name(&self) -> String {
+        self.daemon.name.clone()
+    }
+
+    /// This computer's device id: the SHA-256 fingerprint of its certificate.
+    #[zbus(property)]
+    fn id(&self) -> String {
+        self.daemon.identity.device_id.clone()
+    }
+
     /// On: until one device pairs or the window (2 minutes) passes. The
     /// `Pairing` property changes when it ends.
     fn set_pairing(&self, enabled: bool) {

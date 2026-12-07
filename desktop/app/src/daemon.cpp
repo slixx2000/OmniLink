@@ -1,0 +1,210 @@
+#include "daemon.h"
+
+#include <QDBusConnectionInterface>
+#include <QDBusMetaType>
+#include <QDBusVariant>
+#include <QDateTime>
+#include <QNetworkInterface>
+
+QDBusArgument &operator<<(QDBusArgument &argument, const Device &device) {
+    argument.beginStructure();
+    argument << device.id << device.name << device.connected;
+    argument.endStructure();
+    return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, Device &device) {
+    argument.beginStructure();
+    argument >> device.id >> device.name >> device.connected;
+    argument.endStructure();
+    return argument;
+}
+
+Daemon::Daemon(QDBusConnection bus, QObject *parent)
+    : QObject(parent), m_bus(bus),
+      m_watcher(Service, bus, QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration) {
+    qDBusRegisterMetaType<Device>();
+    qDBusRegisterMetaType<QList<Device>>();
+
+    // Signal subscriptions name the service, so they follow the daemon across
+    // restarts; the watcher says when it comes and goes.
+    m_bus.connect(Service, Path, Interface, "DevicesChanged", this, SLOT(refresh()));
+    m_bus.connect(Service, Path, Interface, "BatteryChanged", this, SLOT(onBattery(QString, bool, uint, bool)));
+    m_bus.connect(Service, Path, Interface, "PairingRequested", this,
+                  SLOT(onPairingRequested(QString, QString, QString)));
+    m_bus.connect(Service, Path, Interface, "PairingEnded", this, SLOT(onPairingEnded(QString, QString, bool)));
+    m_bus.connect(Service, Path, "org.freedesktop.DBus.Properties", "PropertiesChanged", this,
+                  SLOT(onPropertiesChanged(QString, QVariantMap, QStringList)));
+    connect(&m_watcher, &QDBusServiceWatcher::serviceRegistered, this, [this] { setRunning(true); });
+    connect(&m_watcher, &QDBusServiceWatcher::serviceUnregistered, this, [this] { setRunning(false); });
+
+    // ponytail: clipboard sync has no signal of its own, so phones are re-read
+    // every 15 s; a ClipboardSyncChanged signal would make this instant.
+    m_poll.setInterval(15000);
+    connect(&m_poll, &QTimer::timeout, this, &Daemon::refresh);
+    m_poll.start();
+
+    const auto interface = m_bus.isConnected() ? m_bus.interface() : nullptr;
+    setRunning(interface && interface->isServiceRegistered(Service).value());
+}
+
+QDBusMessage Daemon::call(const QString &method, const QVariantList &arguments) const {
+    auto message = QDBusMessage::createMethodCall(Service, Path, Interface, method);
+    message.setArguments(arguments);
+    // ponytail: blocking calls to a local daemon, cut short after 2 s; go
+    // asynchronous if a slow daemon ever freezes the window.
+    return m_bus.call(message, QDBus::Block, 2000);
+}
+
+QVariant Daemon::property(const QString &name) const {
+    auto message = QDBusMessage::createMethodCall(Service, Path, "org.freedesktop.DBus.Properties", "Get");
+    message.setArguments({QString(Interface), name});
+    const auto reply = m_bus.call(message, QDBus::Block, 2000);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return {};
+    return reply.arguments().first().value<QDBusVariant>().variant();
+}
+
+void Daemon::setRunning(bool running) {
+    if (running) {
+        // An older daemon has no Name or Id; they stay empty.
+        m_name = property("Name").toString();
+        m_id = property("Id").toString();
+        updatePairing(property("Pairing").toBool());
+    } else {
+        m_name.clear();
+        m_id.clear();
+        updatePairing(false);
+        if (!m_request.isEmpty()) {
+            m_request.clear();
+            emit requestChanged();
+        }
+    }
+    m_running = running;
+    emit runningChanged();
+    refresh();
+}
+
+void Daemon::refresh() {
+    QVariantList phones;
+    if (m_running) {
+        const auto reply = call("Devices");
+        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
+            const auto devices = qdbus_cast<QList<Device>>(reply.arguments().first());
+            for (const auto &device : devices) {
+                QVariantMap phone{{"id", device.id},     {"name", device.name}, {"connected", device.connected},
+                                  {"known", false},      {"percent", 0},        {"charging", false},
+                                  {"clipboard", false}};
+                if (device.connected) {
+                    const auto battery = call("Battery", {device.id}).arguments();
+                    if (battery.size() == 3) {
+                        phone["known"] = battery[0].toBool();
+                        phone["percent"] = battery[1].toUInt();
+                        phone["charging"] = battery[2].toBool();
+                    }
+                    const auto clipboard = call("Clipboard", {device.id}).arguments();
+                    phone["clipboard"] = !clipboard.isEmpty() && clipboard.first().toBool();
+                }
+                phones.append(phone);
+            }
+        }
+    }
+    if (phones != m_phones) {
+        m_phones = phones;
+        emit phonesChanged();
+    }
+}
+
+void Daemon::onBattery(const QString &id, bool known, uint percent, bool charging) {
+    for (auto &entry : m_phones) {
+        auto phone = entry.toMap();
+        if (phone["id"] != id)
+            continue;
+        phone["known"] = known;
+        phone["percent"] = percent;
+        phone["charging"] = charging;
+        entry = phone;
+        emit phonesChanged();
+        return;
+    }
+    refresh();
+}
+
+void Daemon::setPairing(bool on) {
+    call("SetPairing", {on});
+    // SetPairing(true) restarts the window even when pairing mode was on.
+    if (on) {
+        m_pairingDeadline = QDateTime::currentMSecsSinceEpoch() + PairingWindowMs;
+        emit pairingChanged();
+    }
+    updatePairing(property("Pairing").toBool());
+}
+
+void Daemon::updatePairing(bool on) {
+    if (on == m_pairing)
+        return;
+    m_pairing = on;
+    // Seen turning on: the daemon's window starts now. Already on when the
+    // app connected: the deadline is unknown.
+    m_pairingDeadline = on && m_running ? QDateTime::currentMSecsSinceEpoch() + PairingWindowMs : 0;
+    emit pairingChanged();
+}
+
+void Daemon::onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &) {
+    if (interface == Interface && changed.contains("Pairing"))
+        updatePairing(changed.value("Pairing").toBool());
+}
+
+void Daemon::onPairingRequested(const QString &requestId, const QString &name, const QString &code) {
+    m_request = {{"requestId", requestId}, {"name", name}, {"code", code}, {"answered", false}};
+    emit requestChanged();
+}
+
+void Daemon::answerPairing(bool accept) {
+    if (m_request.isEmpty())
+        return;
+    // An error means the notification answered first; the daemon's
+    // PairingEnded closes the prompt either way.
+    call("AnswerPairing", {m_request["requestId"], accept});
+    m_request["answered"] = true;
+    emit requestChanged();
+}
+
+void Daemon::onPairingEnded(const QString &, const QString &name, bool paired) {
+    m_result = paired ? tr("Paired with %1").arg(name) : tr("Pairing with %1 was cancelled").arg(name);
+    m_resultPaired = paired;
+    emit resultChanged();
+    if (!m_request.isEmpty() && m_request["name"] == name) {
+        m_request.clear();
+        emit requestChanged();
+    }
+}
+
+QString Daemon::sendLink(const QString &id, const QString &url) {
+    const auto reply = call("SendLink", {id, url.trimmed()});
+    return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
+}
+
+QString Daemon::unpair(const QString &id) {
+    const auto reply = call("Unpair", {id});
+    if (reply.type() == QDBusMessage::ErrorMessage)
+        return reply.errorMessage();
+    refresh();
+    return {};
+}
+
+// The computer's IPv4 addresses with their interfaces, for connecting by
+// hand: what `omnilinkd pair` prints (`ip -o -4 addr show scope global`).
+QStringList Daemon::addresses() const {
+    QStringList addresses;
+    for (const auto &interface : QNetworkInterface::allInterfaces()) {
+        if (!(interface.flags() & QNetworkInterface::IsUp) || (interface.flags() & QNetworkInterface::IsLoopBack))
+            continue;
+        for (const auto &entry : interface.addressEntries()) {
+            const auto ip = entry.ip();
+            if (ip.protocol() == QAbstractSocket::IPv4Protocol && !ip.isLoopback() && !ip.isLinkLocal())
+                addresses.append(ip.toString() + "  " + interface.name());
+        }
+    }
+    return addresses;
+}

@@ -688,6 +688,20 @@ async fn dbus_api() {
     let (identity, registry) = phone();
     let phone_id = identity.device_id.clone();
 
+    // The computer's own name and id, for clients such as the desktop app.
+    let property = async |name: &str| -> String {
+        let props = Some("org.freedesktop.DBus.Properties");
+        let (dest, path) = (omnilinkd::dbus::NAME, omnilinkd::dbus::PATH);
+        let reply = client
+            .call_method(Some(dest), path, props, "Get", &(IFACE, name))
+            .await
+            .unwrap();
+        let value: zbus::OwnedVariant = reply.body().deserialize().unwrap();
+        String::try_from(value).unwrap()
+    };
+    assert_eq!(property("Name").await, "desktop");
+    assert_eq!(property("Id").await, desktop.identity.device_id);
+
     // Pairing mode is off until a client turns it on. No notification
     // server runs on this bus: pairing still works over D-Bus alone.
     assert!(!pairing_mode(&client).await);

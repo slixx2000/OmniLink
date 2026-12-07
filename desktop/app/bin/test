@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+mkdir -p "$ROOT/build/tests"
+cd "$ROOT/build/tests"
+
+qmake6 "$ROOT/tests/omnilink_tests.pro"
+make -j"$(nproc)"
+# A private session bus, so the tests never see the user's real daemon.
+QT_QPA_PLATFORM=offscreen exec dbus-run-session -- ./omnilink_tests "$@"
