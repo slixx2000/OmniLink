@@ -1025,10 +1025,10 @@ with sessions that carry messages in both directions.
   2.2   Clipboard sync, both      None needed; pauses while     done
         directions                locked (`omarchy.lock`)       
 
-  2.3   File transfer, both       Menu entry / launcher action  building 
+  2.3   File transfer, both       Menu entry / launcher action  done     
         directions                "send file to phone"          
 
-  2.4   Send last screenshot to   Omarchy screenshot tool       building
+  2.4   Send last screenshot to   Omarchy screenshot tool       done    
         phone                     output directory              
 
   2.5   Link sharing              Opens in default browser      done

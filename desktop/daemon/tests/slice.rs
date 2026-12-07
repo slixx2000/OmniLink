@@ -1979,3 +1979,52 @@ async fn screenshot_to_a_phone_without_file_transfer_fails_cleanly() {
     // The daemon did not answer the Error with another one.
     phone.got_nothing(&desktop.daemon).await;
 }
+
+#[tokio::test]
+async fn cancel_while_hashing_offers_nothing() {
+    use futures_util::StreamExt;
+    let fake = Arc::new(FakeDesktop::default());
+    let Some(desktop) = NotifyingDesktop::start_with(Duration::from_secs(30), fake.clone()).await
+    else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let client = desktop.client.clone();
+    let rule = format!("type='signal',interface='{IFACE}'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), &client, None)
+        .await
+        .unwrap();
+    // Sparse: no disk used, but hashing it takes far longer than the cancel.
+    let file = temp_dir().join("huge.bin");
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(1024 * 1024 * 1024)
+        .unwrap();
+
+    let path = file.to_str().unwrap();
+    let reply = call(&client, "SendFile", &(phone.id.as_str(), path))
+        .await
+        .unwrap();
+    let transfer: String = reply.body().deserialize().unwrap();
+    call(&client, "CancelTransfer", &transfer).await.unwrap();
+    let (progress, ok, error) = transfer_signals(&mut signals, &transfer).await;
+    assert!(progress.is_empty());
+    assert!(!ok);
+    assert_eq!(error, "cancelled");
+    // Ended once: no second TransferEnded once the hashing notices.
+    let later = timeout(Duration::from_millis(500), async {
+        while let Some(Ok(message)) = signals.next().await {
+            let member = message.header().member().unwrap().to_string();
+            if member.starts_with("Transfer") {
+                return member;
+            }
+        }
+        String::new()
+    })
+    .await;
+    assert!(later.is_err(), "another signal: {later:?}");
+    // The phone heard nothing: no offer, no FileCancel for it.
+    phone.got_nothing(&desktop.daemon).await;
+    assert!(call(&client, "CancelTransfer", &transfer).await.is_err());
+    std::fs::remove_file(&file).unwrap();
+}

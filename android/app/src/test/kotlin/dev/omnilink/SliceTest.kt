@@ -5,6 +5,7 @@ import dev.omnilink.net.Identity
 import dev.omnilink.net.Inbox
 import dev.omnilink.net.Outcome
 import dev.omnilink.net.Partial
+import dev.omnilink.net.Progress
 import dev.omnilink.net.Transfers
 import dev.omnilink.net.safeName
 import dev.omnilink.net.Link
@@ -31,6 +32,8 @@ import com.google.protobuf.ByteString
 import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterInputStream
+import java.io.FilterOutputStream
+import java.io.OutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -46,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -388,15 +392,25 @@ class SliceTest {
         return Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
     }
 
-    /** Received files land in [dir] as Download/OmniLink would on a phone. */
-    private class DirInbox(val dir: File) : Inbox {
+    /**
+     * Received files land in [dir] as Download/OmniLink would on a phone. Like a fresh MediaStore entry, a new
+     * partial has no file to read until something is written. [slow] writes at about 3 MB/s.
+     */
+    private class DirInbox(val dir: File, val slow: Boolean = false) : Inbox {
         override fun free() = Long.MAX_VALUE
         override fun create(offer: FileOffer): Partial {
-            val part = File(dir, offer.transferId + ".part").apply { createNewFile() }
+            val part = File(dir, offer.transferId + ".part")
             return object : Partial {
                 override val length get() = part.length()
                 override fun read() = part.inputStream()
-                override fun append() = FileOutputStream(part, true)
+                override fun append(): OutputStream = FileOutputStream(part, true).let { out ->
+                    if (!slow) out else object : FilterOutputStream(out) {
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            Thread.sleep(20)
+                            out.write(b, off, len)
+                        }
+                    }
+                }
                 override fun commit() = File(dir, safeName(offer.name)).also { assertTrue(part.renameTo(it)) }.path
                 override fun discard() { part.delete() }
             }
@@ -487,14 +501,7 @@ class SliceTest {
     @Test
     fun fileReachesPhone() = runBlocking {
         assumeTrue("daemon not built", daemonBinary.canExecute())
-        val dbus = listOf("/usr/bin/dbus-daemon", "/bin/dbus-daemon").map(::File).firstOrNull { it.canExecute() }
-        assumeTrue("dbus-daemon not installed", dbus != null)
-        val usage = omnilinkd("send-file", mergeErrors = true).inputStream.bufferedReader().readText()
-        assumeTrue("the daemon has no send-file yet", "unknown argument send-file" !in usage)
-        dbusDaemon = ProcessBuilder(dbus!!.path, "--session", "--print-address", "--nofork")
-            .redirectError(ProcessBuilder.Redirect.INHERIT).start()
-        bus = dbusDaemon!!.inputStream.bufferedReader().readLine().trim()
-
+        privateBus()
         val link = pairedLink()
         val outcomes = Channel<Outcome>(Channel.UNLIMITED)
         val phone = File(dataDir, "phone").apply { mkdirs() }
@@ -516,6 +523,49 @@ class SliceTest {
             scope.cancel()
             job.cancelAndJoin()
         }
+    }
+
+    @Test
+    fun desktopCancelIsReported() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        privateBus()
+        val link = pairedLink()
+        val reports = Channel<Progress>(Channel.UNLIMITED)
+        val phone = File(dataDir, "phone").apply { mkdirs() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        Transfers(link, DirInbox(phone, slow = true), scope, replyTimeoutMs = 20_000) { reports.trySend(it) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        try {
+            withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+            val file = File(dataDir, "omnilink-test-cancel.bin").apply { writeBytes(ByteArray(30_000_000)) }
+            val cli = omnilinkd("send-file", file.path)
+            withTimeout(40_000) { while (reports.receive().bytes < 1_000_000) Unit }
+            // Ctrl-C on send-file cancels the transfer on the computer, mid-stream.
+            // Process.pid() exists on the test JVM but not in the Android API the tests compile against.
+            val pid = Process::class.java.getMethod("pid").invoke(cli)
+            assertEquals(0, ProcessBuilder("kill", "-INT", pid.toString()).start().waitFor())
+            val outcome = withTimeout(20_000) {
+                var report = reports.receive()
+                while (report.outcome == null) report = reports.receive()
+                report.outcome
+            }
+            assertEquals(Outcome.Failed("Cancelled on the computer"), outcome)
+            withTimeout(5_000) { while (phone.list()!!.isNotEmpty()) delay(50) }
+        } finally {
+            scope.cancel()
+            job.cancelAndJoin()
+        }
+    }
+
+    /** Starts a private session bus for the daemon (skipping without dbus-daemon or a daemon without send-file). */
+    private fun privateBus() {
+        val dbus = listOf("/usr/bin/dbus-daemon", "/bin/dbus-daemon").map(::File).firstOrNull { it.canExecute() }
+        assumeTrue("dbus-daemon not installed", dbus != null)
+        val usage = omnilinkd("send-file", mergeErrors = true).inputStream.bufferedReader().readText()
+        assumeTrue("the daemon has no send-file yet", "unknown argument send-file" !in usage)
+        dbusDaemon = ProcessBuilder(dbus!!.path, "--session", "--print-address", "--nofork")
+            .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        bus = dbusDaemon!!.inputStream.bufferedReader().readLine().trim()
     }
 
     private fun pairedOnDesktop(): String =

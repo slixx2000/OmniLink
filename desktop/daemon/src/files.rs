@@ -81,6 +81,9 @@ enum Stop {
 }
 
 enum Stage {
+    /// Outgoing: being hashed; nothing sent to the phone yet. The hashing
+    /// stops at its next chunk once the transfer is no longer here.
+    Hashing,
     /// Outgoing: `FileOffer` sent with this message id, not answered yet.
     Offered(String),
     /// Waiting for `TransferOpen` at this offset.
@@ -353,10 +356,20 @@ pub async fn cancel(daemon: &Daemon, transfer_id: &str) -> bool {
         .find(|key| key.1 == transfer_id)
         .cloned();
     let Some(key) = key else { return false };
+    // Still hashing: the phone has heard nothing of it.
+    let offered = daemon
+        .files
+        .active
+        .lock()
+        .unwrap()
+        .get(&key)
+        .is_some_and(|t| !matches!(t.stage, Stage::Hashing));
     if !end(daemon, &key, None, false, "cancelled") {
         return false;
     }
-    tell_cancelled(daemon, &key).await;
+    if offered {
+        tell_cancelled(daemon, &key).await;
+    }
     true
 }
 
@@ -439,7 +452,7 @@ fn expire_after(daemon: &Arc<Daemon>, key: Key, token: u64, after: Duration) {
                 Stage::Accepted(_) => ("the phone did not start the transfer", true),
                 Stage::Interrupted => ("the connection was lost", true),
                 Stage::Sent => ("the phone did not confirm the file", false),
-                Stage::Open(_) => return,
+                Stage::Open(_) | Stage::Hashing => return,
             },
             _ => return,
         };
@@ -1045,7 +1058,25 @@ pub async fn send(daemon: &Arc<Daemon>, device: &str, path: &Path) -> Result<Str
         .into_owned();
     let key: Key = (device.into(), uuid());
     let transfer_id = key.1.clone();
-    tokio::spawn(offer(daemon.clone(), key, path.to_path_buf(), name, file));
+    // Recorded before the id is returned, so `CancelTransfer` (or an unpair)
+    // during the hashing finds it and stops it.
+    let token = daemon.files.token();
+    let transfer = Transfer {
+        incoming: false,
+        name,
+        path: path.to_path_buf(),
+        size: 0,
+        sha256: Vec::new(),
+        stage: Stage::Hashing,
+        token,
+    };
+    daemon
+        .files
+        .active
+        .lock()
+        .unwrap()
+        .insert(key.clone(), transfer);
+    tokio::spawn(offer(daemon.clone(), key, token, file));
     Ok(transfer_id)
 }
 
@@ -1055,69 +1086,85 @@ pub async fn send_screenshot(daemon: &Arc<Daemon>, device: &str) -> Result<Strin
     send(daemon, device, &path).await
 }
 
-async fn offer(daemon: Arc<Daemon>, key: Key, path: PathBuf, name: String, file: File) {
-    let hashed = tokio::task::spawn_blocking(move || hash_file(file)).await;
+async fn offer(daemon: Arc<Daemon>, key: Key, token: u64, file: File) {
+    let hashing = (daemon.clone(), key.clone());
+    let hashed = tokio::task::spawn_blocking(move || {
+        let (daemon, key) = hashing;
+        let current = || {
+            daemon
+                .files
+                .active
+                .lock()
+                .unwrap()
+                .get(&key)
+                .is_some_and(|t| t.token == token)
+        };
+        hash_file(file, current)
+    })
+    .await;
     let (size, sha256) = match hashed {
-        Ok(Ok(hashed)) => hashed,
-        Ok(Err(error)) => return finish_unstarted(&daemon, &key, &describe(&error)),
-        Err(error) => return finish_unstarted(&daemon, &key, &error.to_string()),
+        Ok(Ok(Some(hashed))) => hashed,
+        // Cancelled (or the device unpaired): `end` has announced it.
+        Ok(Ok(None)) => return,
+        Ok(Err(error)) => {
+            let error = format!("could not read the file: {}", describe(&error));
+            end(&daemon, &key, Some(token), false, &error);
+            return;
+        }
+        Err(error) => {
+            end(&daemon, &key, Some(token), false, &error.to_string());
+            return;
+        }
     };
-    let offer = v1::FileOffer {
-        transfer_id: key.1.clone(),
-        name: name.clone(),
-        size,
-        sha256: sha256.clone(),
-        // ponytail: none; the phone guesses from the name. Add a guess if a
-        // phone ever needs it.
-        mime_type: String::new(),
+    let envelope = {
+        let mut active = daemon.files.active.lock().unwrap();
+        let Some(t) = active.get_mut(&key).filter(|t| t.token == token) else {
+            return;
+        };
+        let offer = v1::FileOffer {
+            transfer_id: key.1.clone(),
+            name: t.name.clone(),
+            size,
+            sha256: sha256.clone(),
+            // ponytail: none; the phone guesses from the name. Add a guess if
+            // a phone ever needs it.
+            mime_type: String::new(),
+        };
+        let envelope = wire::pack(&daemon.identity.device_id, "", &offer);
+        // Offered before it is queued, so even an instant answer finds it.
+        t.size = size;
+        t.sha256 = sha256;
+        t.stage = Stage::Offered(envelope.message_id.clone());
+        t.token = daemon.files.token();
+        expire_after(&daemon, key.clone(), t.token, OPEN_TIMEOUT);
+        envelope
     };
-    let envelope = wire::pack(&daemon.identity.device_id, "", &offer);
-    let token = daemon.files.token();
-    let transfer = Transfer {
-        incoming: false,
-        name,
-        path,
-        size,
-        sha256,
-        stage: Stage::Offered(envelope.message_id.clone()),
-        token,
-    };
-    // Recorded first, so even an instant answer finds it.
-    daemon
-        .files
-        .active
-        .lock()
-        .unwrap()
-        .insert(key.clone(), transfer);
-    expire_after(&daemon, key.clone(), token, OPEN_TIMEOUT);
     info!(peer = %key.0, transfer = %key.1, size, "offering a file");
     if daemon.queue(&key.0, envelope).await.is_err() {
         end(&daemon, &key, None, false, "the device is not connected");
     }
 }
 
-/// A transfer that failed before it was offered.
-fn finish_unstarted(daemon: &Daemon, key: &Key, error: &str) {
-    let error = format!("could not read the file: {error}");
-    daemon
-        .files
-        .ended
-        .lock()
-        .unwrap()
-        .insert(key.clone(), (false, error.clone()));
-    daemon.emit(Event::TransferEnded {
-        transfer_id: key.1.clone(),
-        device_id: key.0.clone(),
-        ok: false,
-        error,
-    });
-}
-
-/// (length, SHA-256), reading in chunks.
-fn hash_file(mut file: File) -> io::Result<(u64, Vec<u8>)> {
+/// (length, SHA-256), reading in 1 MiB chunks; None as soon as `current`
+/// says the transfer was cancelled.
+fn hash_file(mut file: File, current: impl Fn() -> bool) -> io::Result<Option<(u64, Vec<u8>)>> {
     let mut hasher = Sha256::new();
-    let size = io::copy(&mut file, &mut HashWriter(&mut hasher))?;
-    Ok((size, hasher.finalize().to_vec()))
+    let mut buffer = vec![0; 1024 * 1024];
+    let mut size = 0;
+    loop {
+        if !current() {
+            return Ok(None);
+        }
+        let n = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        hasher.update(&buffer[..n]);
+        size += n as u64;
+    }
+    Ok(Some((size, hasher.finalize().to_vec())))
 }
 
 // ---------- Notifications ----------
@@ -1217,22 +1264,21 @@ pub async fn request(
                 .await
         }
     };
-    // The daemon's refusal says it all ("cannot read …").
-    let reply = reply.map_err(|error| match error {
-        zbus::Error::FDO(error) => match *error {
-            zbus::fdo::Error::InvalidArgs(message) => anyhow::anyhow!(message),
-            error => anyhow::Error::from(error).context(format!("could not send to {name}")),
-        },
-        error => anyhow::Error::from(error).context(format!("could not send to {name}")),
-    })?;
+    let reply = reply.map_err(|error| refusal(error, &format!("could not send to {name}")))?;
     let transfer: String = reply.body().deserialize()?;
     tokio::pin!(stop);
     loop {
         let next = tokio::select! {
             next = timeout(Duration::from_secs(5), signals.next()) => next,
             () = &mut stop => {
-                let _ = bus.call_method(dest, path, iface, "CancelTransfer", &transfer).await;
-                bail!("cancelled");
+                let cancelled = bus.call_method(dest, path, iface, "CancelTransfer", &transfer).await;
+                match cancelled {
+                    Ok(_) => bail!("cancelled"),
+                    Err(error) => {
+                        return Err(refusal(error, "could not cancel the transfer"))
+                            .context("could not cancel the transfer");
+                    }
+                }
             }
         };
         let Ok(next) = next else {
@@ -1261,6 +1307,18 @@ pub async fn request(
             }
             _ => {}
         }
+    }
+}
+
+/// A D-Bus error from the daemon: its `InvalidArgs` message says it all
+/// ("cannot read …"); anything else gets `context`.
+fn refusal(error: zbus::Error, context: &str) -> anyhow::Error {
+    match error {
+        zbus::Error::FDO(error) => match *error {
+            zbus::fdo::Error::InvalidArgs(message) => anyhow::anyhow!(message),
+            error => anyhow::Error::from(error).context(context.to_string()),
+        },
+        error => anyhow::Error::from(error).context(context.to_string()),
     }
 }
 

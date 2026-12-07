@@ -182,6 +182,7 @@ class Files(private val app: OmniLinkApp) {
     /** "Received <name> from <computer>"; a tap opens the file, an image shows inline. */
     private fun received(key: String, computer: String, p: Progress, uri: Uri) {
         val resolver = app.contentResolver
+        // MediaStore makes a taken name unique (" (1)") only when the entry is published, so ask for it now.
         val name = runCatching {
             resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
         }.getOrNull() ?: p.name
@@ -246,6 +247,8 @@ private class MediaStoreInbox(private val context: Context) : Inbox {
         }
         val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("MediaStore refused the file")
+        // A pending entry has no file on disk until first opened for writing; reading it would fail (ENOENT).
+        context.contentResolver.openFileDescriptor(uri, "w")?.close()
         return MediaStorePartial(context, uri)
     }
 }

@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -31,6 +32,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Attempts at one outgoing file before giving up; each later one resumes where the receiver stopped. */
 private const val ATTEMPTS = 3
+
+/**
+ * How long a broken data connection waits for a `FileCancel` before counting as an interruption: a peer that
+ * cancels closes the data connection just before its `FileCancel` arrives on the session.
+ */
+private const val CANCEL_GRACE_MS = 2_000L
+
+private const val CANCELLED_THERE = "Cancelled on the computer"
 
 /** A file to send: opened once to measure and hash it, then once per attempt from the offset asked for. */
 interface FileSource : Closeable {
@@ -199,6 +208,8 @@ class Transfers(
                     }
                 } catch (e: IOException) {
                     // A dropped connection: offer again once the session is back; the receiver says where to resume.
+                    // Not at once: a receiver that cancelled would otherwise get the offer again before its FileCancel lands.
+                    delay(CANCEL_GRACE_MS)
                     if (attempt++ >= ATTEMPTS) throw e
                     withTimeoutOrNull(60_000) { link.state.first { it is LinkState.Connected } } ?: throw e
                     continue
@@ -210,7 +221,7 @@ class Transfers(
                 return
             }
         } catch (e: CancellationException) {
-            report(progress.copy(outcome = if (out.peerCancelled) Outcome.Failed("Cancelled on the other device") else Outcome.Cancelled))
+            report(progress.copy(outcome = if (out.peerCancelled) Outcome.Failed(CANCELLED_THERE) else Outcome.Cancelled))
             throw e
         } catch (e: Exception) {
             if (out.offered) runCatching { link.send(Types.FILE_CANCEL, fileCancel { transferId = id }) }
@@ -263,7 +274,13 @@ class Transfers(
             }
             val offset = response.offset
             val digest = MessageDigest.getInstance("SHA-256")
-            target.read().use { copyExactly(it, null, offset, digest) }
+            // Only a resume reads the part held (a fresh MediaStore entry has no file to read). The partial's own
+            // storage failing is not an interrupted connection: nothing to resume.
+            if (offset > 0) try {
+                target.read().use { copyExactly(it, null, offset, digest) }
+            } catch (e: IOException) {
+                throw WriteFailed(e)
+            }
             report(progress.copy(bytes = offset))
             link.openTransfer(id, offset) { input, _ ->
                 target.append().use { copyExactly(input, it, offer.size - offset, digest, reporter(progress, offset)) }
@@ -283,11 +300,18 @@ class Transfers(
             finish(id, ok = true, "")
             report(progress.copy(bytes = offer.size, outcome = Outcome.Received(location)))
         } catch (e: CancellationException) {
-            report(progress.copy(outcome = if (record.peerCancelled) Outcome.Failed("Cancelled on the other device") else Outcome.Cancelled))
+            report(progress.copy(outcome = if (record.peerCancelled) Outcome.Failed(CANCELLED_THERE) else Outcome.Cancelled))
             throw e
         } catch (e: IOException) {
             if (e !is WriteFailed) {
-                // The connection dropped: keep the partial for a new offer with this transfer id.
+                // The connection dropped: keep the partial for a new offer with this transfer id, unless the
+                // FileCancel that explains the drop follows (stop() then cancels this wait and deletes the partial).
+                try {
+                    delay(CANCEL_GRACE_MS)
+                } catch (c: CancellationException) {
+                    report(progress.copy(outcome = if (record.peerCancelled) Outcome.Failed(CANCELLED_THERE) else Outcome.Cancelled))
+                    throw c
+                }
                 report(progress.copy(outcome = Outcome.Failed("Interrupted; it resumes if the computer sends it again")))
                 return
             }

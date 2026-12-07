@@ -26,6 +26,8 @@ import kotlinx.coroutines.withContext
 import com.google.protobuf.ByteString
 
 internal const val REPLY_TIMEOUT_MS = 10_000
+/** Silence on a data connection after which it counts as broken. */
+private const val DATA_TIMEOUT_MS = 30_000
 /** Pairing waits on a human at the other device. */
 private const val PAIRING_TIMEOUT_MS = 120_000
 
@@ -145,6 +147,8 @@ class OlpConnection private constructor(
     suspend fun <T> openTransfer(transferId: String, offset: Long, body: (InputStream, OutputStream) -> T): T {
         if (!trust.isTrusted(peerId)) throw IOException("The other device is not paired")
         return io {
+            // A peer that stops sending without closing fails the read after this, as the daemon does.
+            socket.soTimeout = DATA_TIMEOUT_MS
             send(Types.TRANSFER_OPEN, transferOpen {
                 this.transferId = transferId
                 this.offset = offset
