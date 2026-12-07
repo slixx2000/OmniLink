@@ -1098,6 +1098,26 @@ with sessions that carry messages in both directions.
         the original scope)                                     
   ---------------------------------------------------------------------------
 
+**Phase 6 (after the core is stable) --- third-party plugins**
+
+  ---------------------------------------------------------------------------
+  \#    Feature                   Omarchy hook                  Status
+  ----- ------------------------- ----------------------------- -------------
+  6.1   Third-party plugins:      None                          candidate
+        sandboxed runtime                                       
+        (possibly WebAssembly),                                 
+        per-plugin permissions                                  
+        granted per device, a                                   
+        plugin SDK and a way to                                 
+        publish and install                                     
+        plugins (requested by the                               
+        user, 2026-12-07)                                       
+  ---------------------------------------------------------------------------
+
+Section 6's rule stands until 6.1 is designed: no arbitrary third-party
+native plugin code in the first release. The Android app already presents
+the built-in features as plugins so the UI does not change shape later.
+
 A bar widget needs only the daemon's D-Bus API, so 2.1 can ship its
 widget in Phase 2 rather than waiting for Phase 4.
 

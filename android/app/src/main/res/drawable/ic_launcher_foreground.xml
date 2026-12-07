@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark at 0.868 dp per unit (58 x 44 dp), centred in the 108 dp layer: as wide as it can be
+     while its farthest point, the right wire node, stays inside the 66 dp safe circle. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_mark"
+    android:insetLeft="23.05%"
+    android:insetRight="23.05%"
+    android:insetTop="29.5%"
+    android:insetBottom="29.5%" />

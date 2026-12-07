@@ -57,6 +57,8 @@ class OmniLinkApp : Application() {
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }
+    /** This phone's device id, for display. Slow on first use, like [identity]: read it off the main thread. */
+    val deviceId: String get() = identity.deviceId
     private val own: DeviceInfo by lazy {
         deviceInfo {
             deviceId = identity.deviceId

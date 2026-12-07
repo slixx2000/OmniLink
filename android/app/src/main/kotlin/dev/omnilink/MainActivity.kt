@@ -1,44 +1,113 @@
 package dev.omnilink
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.omnilink.net.LinkState
+import dev.omnilink.ui.AsciiMark
+import dev.omnilink.ui.BackButton
+import dev.omnilink.ui.Card
+import dev.omnilink.ui.Chevron
+import dev.omnilink.ui.Coral
+import dev.omnilink.ui.Dim
+import dev.omnilink.ui.Dot
+import dev.omnilink.ui.Field
+import dev.omnilink.ui.Line
+import dev.omnilink.ui.Mark
+import dev.omnilink.ui.MenuButton
+import dev.omnilink.ui.Mint
+import dev.omnilink.ui.Mono
+import dev.omnilink.ui.OmniLinkTheme
+import dev.omnilink.ui.Page
+import dev.omnilink.ui.Panel
+import dev.omnilink.ui.Paper
+import dev.omnilink.ui.PluginIcon
+import dev.omnilink.ui.Prompt
+import dev.omnilink.ui.Rows
+import dev.omnilink.ui.SectionLabel
+import dev.omnilink.ui.StateLine
+import dev.omnilink.ui.StatusLine
+import dev.omnilink.ui.TerminalCard
+import dev.omnilink.ui.Violet
+import dev.omnilink.ui.VioletTint
+import dev.omnilink.ui.cursor
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     // Once granted, re-post the service notification, which was hidden until now.
@@ -47,6 +116,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Light bar icons on the dark theme, whatever the system setting.
+        enableEdgeToEdge(SystemBarStyle.dark(AndroidColor.TRANSPARENT), SystemBarStyle.dark(AndroidColor.TRANSPARENT))
         super.onCreate(savedInstanceState)
         val app = application as OmniLinkApp
         // Without it the connection notification is hidden; the service runs either way.
@@ -56,8 +127,8 @@ class MainActivity : ComponentActivity() {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { Devices(app) }
+            OmniLinkTheme {
+                Surface(Modifier.fillMaxSize()) { App(app) }
             }
         }
     }
@@ -75,146 +146,412 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
-private fun Devices(app: OmniLinkApp) {
-    val paired by app.paired.collectAsState()
-    val states by app.linkStates.collectAsState()
-    val discovered by app.discovered.collectAsState()
-    val pairing by app.pairingRequest.collectAsState()
-    val status by app.status.collectAsState()
-    var address by rememberSaveable { mutableStateOf("") }
-    val notificationAccess by app.notifications.access.collectAsState()
-    var showExclusions by rememberSaveable { mutableStateOf(false) }
+// Routes, kept as a string so rememberSaveable restores them. The drawer's destinations are top level;
+// "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin.
+private const val HOME = "home"
+private const val PAIR = "pair"
+private const val PLUGINS = "plugins"
+private const val SETTINGS = "settings"
+private const val ABOUT = "about"
+private const val DEVICE = "device/"
+private const val PLUGIN = "plugin/"
+private const val EXCLUDED = "excluded"
 
-    Column(
-        Modifier
-            .safeDrawingPadding()
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("OmniLink", style = MaterialTheme.typography.headlineMedium)
-
-        Text("Paired devices", style = MaterialTheme.typography.titleMedium)
-        if (paired.isEmpty()) Text("None yet")
-        paired.forEach { device ->
-            DeviceRow(device.name, describe(states[device.id]), "Unpair") { app.unpair(device.id) }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Clipboard sync", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(device.clipboardSync, onCheckedChange = { app.setClipboardSync(device.id, it) })
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Phone notifications", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(device.notificationSync, onCheckedChange = { app.setNotificationSync(device.id, it) })
-            }
-        }
-
-        Text("Notifications", style = MaterialTheme.typography.titleMedium)
-        if (notificationAccess) {
-            Text("Notification access is on.", style = MaterialTheme.typography.bodySmall)
-        } else {
-            Text(
-                "Notification access is off, so no notifications reach your computers.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Button(onClick = {
-                app.startActivity(
-                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }) { Text("Allow notification access") }
-        }
-        TextButton(onClick = { showExclusions = true }) { Text("Excluded apps…") }
-
-        Text("Nearby", style = MaterialTheme.typography.titleMedium)
-        val unpaired = discovered.values.filter { found -> paired.none { it.id == found.id } }
-        if (unpaired.isEmpty()) Text("Searching this network…")
-        unpaired.forEach { found ->
-            DeviceRow(found.name, found.host, "Pair") { app.connect(found.host, found.port) }
-        }
-
-        Text("Connect by address", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Use this when the computer does not appear above. Start pairing on it first.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
-                label = { Text("Address, e.g. 192.168.1.20") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                enabled = address.isNotBlank(),
-                onClick = {
-                    val (host, port) = parseAddress(address)
-                    app.connect(host, port)
-                },
-            ) { Text("Connect") }
-        }
-
-        status?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
-    }
-
-    if (showExclusions) Exclusions(app.notifications) { showExclusions = false }
-
-    pairing?.let { request ->
-        AlertDialog(
-            onDismissRequest = { request.answer.complete(false) },
-            title = { Text("Pair with ${request.prompt.deviceName}?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Confirm only if the other device shows the same code.")
-                    Text(request.prompt.code, style = MaterialTheme.typography.displaySmall)
-                }
-            },
-            confirmButton = { Button(onClick = { request.answer.complete(true) }) { Text("Codes match") } },
-            dismissButton = { TextButton(onClick = { request.answer.complete(false) }) { Text("Cancel") } },
-        )
-    }
+private fun up(route: String) = when {
+    route.startsWith(PLUGIN) -> PLUGINS
+    route == EXCLUDED -> PLUGIN + Plugin.NOTIFICATIONS.key
+    else -> HOME
 }
 
-/** Apps that posted notifications recently, plus those already excluded; a checked app is never forwarded. */
+private class Destination(val route: String, val glyph: String, val label: String)
+
+private val destinations = listOf(
+    Destination(HOME, ">_", "Computers"),
+    Destination(PAIR, "+", "Pair a computer"),
+    Destination(PLUGINS, "{}", "Plugins"),
+    Destination(SETTINGS, "=", "Settings"),
+    Destination(ABOUT, "?", "About"),
+)
+
+/** Which drawer entry a route belongs to. */
+private fun section(route: String) = when {
+    route.startsWith(DEVICE) -> HOME
+    route.startsWith(PLUGIN) || route == EXCLUDED -> PLUGINS
+    else -> route
+}
+
 @Composable
-private fun Exclusions(notifications: Notifications, onDismiss: () -> Unit) {
-    val recent by notifications.recent.collectAsState()
-    val excluded by notifications.excluded.collectAsState()
-    val apps = (recent + excluded).map { it to notifications.label(it) }.sortedBy { it.second.lowercase() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Don't send notifications from") },
-        text = {
-            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
-                if (apps.isEmpty()) Text("No app has posted a notification yet.")
-                apps.forEach { (packageName, label) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(packageName in excluded, onCheckedChange = { notifications.setExcluded(packageName, it) })
-                        Text(label)
+private fun App(app: OmniLinkApp) {
+    val paired by app.paired.collectAsState()
+    val states by app.linkStates.collectAsState()
+    val pairing by app.pairingRequest.collectAsState()
+    val status by app.status.collectAsState()
+    var route by rememberSaveable { mutableStateOf(HOME) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val version = remember { app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "" }
+    val menu: @Composable () -> Unit = { MenuButton { scope.launch { drawer.open() } } }
+    val go = { to: String -> route = to }
+
+    // Back: up a level, then Home, then out. Registered first so the drawer's and the code prompt's win.
+    BackHandler(enabled = route != HOME) { route = up(route) }
+
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        // Opening is the menu button's job; an edge swipe would fight the system back gesture.
+        gesturesEnabled = drawer.isOpen,
+        drawerContent = {
+            Drawer(version, section(route)) { to ->
+                route = to
+                scope.launch { drawer.close() }
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Box(Modifier.weight(1f)) {
+                // The code prompt takes the whole screen while it is up, whatever was showing.
+                Crossfade(if (pairing != null) "code" else route, label = "screen") { target ->
+                    val id = target.substringAfter('/')
+                    val device = paired.find { it.id == id }
+                    val plugin = Plugin.entries.find { it.key == id }
+                    when {
+                        target == "code" -> pairing?.let { PairingCode(it) }
+                        target == PAIR -> PairScreen(app, menu) { route = HOME }
+                        target == PLUGINS -> PluginsScreen(app, menu) { route = PLUGIN + it.key }
+                        target.startsWith(PLUGIN) && plugin != null ->
+                            PluginScreen(app, plugin, { BackButton { route = PLUGINS } }) { route = EXCLUDED }
+                        target == EXCLUDED -> ExcludedScreen(app.notifications) { BackButton { route = up(EXCLUDED) } }
+                        target == SETTINGS -> SettingsScreen(app, menu)
+                        target == ABOUT -> AboutScreen(app, version, menu)
+                        target.startsWith(DEVICE) && device != null ->
+                            DeviceScreen(app, device, states[id], onBack = { route = HOME }) { route = PLUGIN + it.key }
+                        else -> {
+                            // An unpaired device's screen falls back to Home.
+                            if (target != HOME) LaunchedEffect(target) { route = HOME }
+                            HomeScreen(app, states, menu) { route = DEVICE + it }
+                        }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+            // Hidden under the code prompt: it would only repeat "Connecting to …".
+            if (pairing == null) status?.let { StatusLine(it) }
+        }
+    }
+
+    BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
 }
 
 @Composable
-private fun DeviceRow(name: String, detail: String, action: String, onAction: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(name, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodySmall)
+private fun Drawer(version: String, selected: String, onGo: (String) -> Unit) {
+    ModalDrawerSheet(drawerContainerColor = Panel, drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+            Row(Modifier.padding(start = 12.dp, top = 20.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Mark()
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text("OmniLink", style = MaterialTheme.typography.titleLarge)
+                    Text("v$version", color = Dim, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            HorizontalDivider(color = Line, modifier = Modifier.padding(bottom = 12.dp))
+            destinations.forEach { d ->
+                NavigationDrawerItem(
+                    label = { Text(d.label, style = MaterialTheme.typography.titleSmall) },
+                    icon = {
+                        Box(Modifier.size(28.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                            Text(d.glyph, style = MaterialTheme.typography.titleSmall)
+                        }
+                    },
+                    selected = d.route == selected,
+                    onClick = { onGo(d.route) },
+                    shape = MaterialTheme.shapes.small,
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = VioletTint,
+                        selectedIconColor = Violet,
+                        selectedTextColor = Paper,
+                        unselectedIconColor = Dim,
+                        unselectedTextColor = Paper,
+                    ),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                "One Connection.\nInfinite Possibilities.",
+                Modifier.padding(start = 12.dp, bottom = 16.dp),
+                color = Dim,
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
-        TextButton(onClick = onAction) { Text(action) }
     }
 }
 
-private fun describe(state: LinkState?): String = when (state) {
-    is LinkState.Connected -> "Connected · ${state.roundTripMs} ms"
-    is LinkState.Connecting -> "Connecting…"
-    is LinkState.Disconnected -> "Disconnected · ${state.reason}"
-    is LinkState.Unpaired, null -> "Not connected"
+// ---- Home --------------------------------------------------------------------------------------
+
+@Composable
+private fun HomeScreen(app: OmniLinkApp, states: Map<String, LinkState>, menu: @Composable () -> Unit, onOpen: (String) -> Unit) {
+    val paired by app.paired.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            menu()
+            Mark(Modifier.padding(start = 4.dp))
+            Text("OmniLink", Modifier.padding(start = 12.dp).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (paired.isEmpty()) {
+                // First run leads straight into pairing.
+                TerminalCard {
+                    AsciiMark(Modifier.padding(vertical = 4.dp))
+                    Tagline()
+                    Prompt()
+                }
+                Steps()
+                PairSources(app)
+            } else {
+                SectionLabel("computers")
+                paired.forEach { device -> DeviceCard(device, states[device.id]) { onOpen(device.id) } }
+                Spacer(Modifier.size(8.dp))
+                TerminalCard {
+                    Tagline()
+                    Prompt()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tagline() =
+    Text("One Connection.\nInfinite Possibilities.", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal))
+
+@Composable
+private fun Steps() {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel("pair your first computer")
+        Step("1", startPairing("On the computer, open ", " from the launcher, or run "))
+        Step("2", AnnotatedString("Pick it under Nearby, or connect by its address."))
+        Step("3", AnnotatedString("Accept only if both screens show the same code."))
+    }
+}
+
+/** "[before]Pair a phone (OmniLink)[middle]omnilinkd pair." */
+private fun startPairing(before: String, middle: String) = buildAnnotatedString {
+    append(before)
+    withStyle(SpanStyle(color = Paper, fontWeight = FontWeight.Bold)) { append("Pair a phone (OmniLink)") }
+    append(middle)
+    withStyle(SpanStyle(fontFamily = Mono, color = Mint)) { append("omnilinkd pair") }
+    append(".")
+}
+
+@Composable
+private fun Step(number: String, text: AnnotatedString) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(number, Modifier.alignByBaseline(), color = Mint, style = MaterialTheme.typography.labelLarge)
+        Text(text, Modifier.alignByBaseline(), style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun DeviceCard(device: PairedDevice, state: LinkState?, onOpen: () -> Unit) {
+    Card(Modifier.clickable(onClickLabel = "open", onClick = onOpen)) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(device.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                StateLine(state, brief = true)
+                Text(
+                    buildAnnotatedString {
+                        feature("clipboard", device.clipboardSync)
+                        append(" · ")
+                        feature("notifications", device.notificationSync)
+                    },
+                    color = Dim,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            Chevron()
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.feature(name: String, on: Boolean) {
+    append("$name ")
+    if (on) withStyle(SpanStyle(color = Mint)) { append("on") } else append("off")
+}
+
+// ---- Pairing -----------------------------------------------------------------------------------
+
+@Composable
+private fun PairScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onPaired: () -> Unit) {
+    val paired by app.paired.collectAsState()
+    // Back to Home once a new computer is paired.
+    val before = remember { paired.size }
+    if (paired.size > before) LaunchedEffect(Unit) { onPaired() }
+    Page("Pair a computer", menu) {
+        Text(startPairing("Start pairing on the computer first: ", " in its launcher, or "), color = Dim, style = MaterialTheme.typography.bodyMedium)
+        PairSources(app)
+    }
+}
+
+/** Nearby computers and the manual address, shared by the first-run Home and the Pair screen. */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun PairSources(app: OmniLinkApp) {
+    val paired by app.paired.collectAsState()
+    val discovered by app.discovered.collectAsState()
+    var address by rememberSaveable { mutableStateOf("") }
+    var focused by remember { mutableStateOf(false) }
+    val keepVisible = remember { BringIntoViewRequester() }
+    val imeVisible = WindowInsets.isImeVisible
+    val connect: () -> Unit = {
+        val (host, port) = parseAddress(address)
+        app.connect(host, port)
+    }
+    // Once the keyboard is up, scroll so the Connect button sits above it, not just the field.
+    LaunchedEffect(focused, imeVisible) { if (focused && imeVisible) keepVisible.bringIntoView() }
+
+    SectionLabel("nearby")
+    Card {
+        val unpaired = discovered.values.filter { found -> paired.none { it.id == found.id } }
+        Column(Modifier.padding(vertical = 4.dp)) {
+            if (unpaired.isEmpty()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("> searching this network" + cursor(), color = Mint, style = MaterialTheme.typography.labelLarge)
+                    Text("Not showing up? The network may block discovery; use the address below.", color = Dim, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            unpaired.forEachIndexed { i, found ->
+                if (i > 0) HorizontalDivider(color = Line)
+                Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(found.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${found.host}:${found.port}", color = Dim, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(onClick = { app.connect(found.host, found.port) }) { Text("pair →") }
+                }
+            }
+        }
+    }
+
+    SectionLabel("connect by address")
+    Column(Modifier.bringIntoViewRequester(keepVisible), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it },
+            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            label = { Text("Computer address") },
+            placeholder = { Text("192.168.1.20", fontFamily = Mono) },
+            supportingText = { Text("Port $DEFAULT_PORT unless you add :port") },
+            textStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal, fontSize = 16.sp),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { if (address.isNotBlank()) connect() }),
+        )
+        Button(onClick = connect, enabled = address.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text("Connect") }
+    }
+}
+
+/** The short authentication string, full screen: the one decision in pairing that matters. */
+@Composable
+private fun PairingCode(request: PairingRequestUi) {
+    BackHandler { request.answer.complete(false) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+    ) {
+        Text("> pairing request", color = Mint, style = MaterialTheme.typography.labelLarge)
+        Text("Pair with ${request.prompt.deviceName}?", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Accept only if ${request.prompt.deviceName} shows the same code. A different code means someone else is answering.",
+            color = Dim,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Card(Modifier.fillMaxWidth()) {
+            Text(
+                request.prompt.code,
+                Modifier.fillMaxWidth().padding(vertical = 28.dp).semantics {
+                    // Read digit by digit.
+                    contentDescription = request.prompt.code.toList().joinToString(" ")
+                },
+                color = Mint,
+                style = MaterialTheme.typography.displaySmall.copy(fontSize = 44.sp, letterSpacing = 6.sp),
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.size(8.dp))
+        Button(
+            onClick = { request.answer.complete(true) },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            shape = MaterialTheme.shapes.small,
+        ) { Text("Codes match") }
+        OutlinedButton(
+            onClick = { request.answer.complete(false) },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, Line),
+        ) { Text("Cancel") }
+    }
+}
+
+// ---- Computer detail ---------------------------------------------------------------------------
+
+@Composable
+private fun DeviceScreen(app: OmniLinkApp, device: PairedDevice, state: LinkState?, onBack: () -> Unit, onPlugin: (Plugin) -> Unit) {
+    val access by app.notifications.access.collectAsState()
+    var confirmUnpair by rememberSaveable { mutableStateOf(false) }
+
+    Page(device.name, { BackButton(onBack) }) {
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StateLine(state, brief = false)
+                device.host?.let { Field("address", "$it:${device.port}") }
+                Field("id", device.id.take(16).chunked(4).joinToString(" ") + " …")
+            }
+        }
+
+        SectionLabel("plugins")
+        Rows(Plugin.entries) { plugin ->
+            val (word, color) = plugin.forDevice(device, access)
+            Row(
+                Modifier.fillMaxWidth().clickable { onPlugin(plugin) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                PluginIcon(plugin.glyph, small = true)
+                Text(plugin.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Dot(word, color)
+                Chevron()
+            }
+        }
+
+        Spacer(Modifier.size(4.dp))
+        OutlinedButton(
+            onClick = { confirmUnpair = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, Coral.copy(alpha = 0.5f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Coral),
+        ) { Text("Unpair") }
+    }
+
+    if (confirmUnpair) {
+        AlertDialog(
+            onDismissRequest = { confirmUnpair = false },
+            title = { Text("Unpair ${device.name}?", style = MaterialTheme.typography.titleLarge) },
+            text = { Text("Both devices forget each other. To connect again you pair from the start, comparing codes.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmUnpair = false
+                        app.unpair(device.id)
+                        onBack()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = Coral),
+                ) { Text("Unpair") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnpair = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 /** "host" or "host:port". IPv6 literals need the default port. */

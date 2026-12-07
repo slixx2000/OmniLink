@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The OmniLink mark, "wire walker": logo A (a.svg, 108-unit canvas) cropped to its bounds. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="67dp"
+    android:height="51dp"
+    android:viewportWidth="67"
+    android:viewportHeight="51">
+    <group android:translateX="-20" android:translateY="-30">
+        <!-- wire and its two end nodes -->
+        <path
+            android:pathData="M31,75 H79"
+            android:strokeColor="#7CE3B6"
+            android:strokeWidth="5"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="#7CE3B6"
+            android:pathData="M25,75 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 Z M75,75 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 Z" />
+        <!-- body and head, with the eye ring cut out, and the pupil -->
+        <path
+            android:fillColor="#7CE3B6"
+            android:fillType="evenOdd"
+            android:pathData="M41,64 C40,48 50,39 61,41 L66,31 L86,51 L79,57 L72,62 C62,66 50,66 41,64 Z M73,48.5 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0 Z" />
+        <path
+            android:fillColor="#7CE3B6"
+            android:pathData="M71.7,48.5 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0 Z" />
+        <!-- legs, then the curled tail -->
+        <path
+            android:pathData="M50,64 L46,69 L48,74 M68,63 L72,68 L70,74"
+            android:strokeColor="#7CE3B6"
+            android:strokeWidth="4.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M43,60 C35,54 23,56 23,63.5 C23,69 31,70 33,65 C34.5,61.5 30.5,60 28.5,62.5"
+            android:strokeColor="#7CE3B6"
+            android:strokeWidth="4.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

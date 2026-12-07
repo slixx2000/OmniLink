@@ -1,0 +1,338 @@
+package dev.omnilink
+
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.omnilink.ui.Amber
+import dev.omnilink.ui.Card
+import dev.omnilink.ui.Chevron
+import dev.omnilink.ui.Dim
+import dev.omnilink.ui.Dot
+import dev.omnilink.ui.Field
+import dev.omnilink.ui.Mark
+import dev.omnilink.ui.Mint
+import dev.omnilink.ui.NavRow
+import dev.omnilink.ui.Page
+import dev.omnilink.ui.PluginIcon
+import dev.omnilink.ui.Rows
+import dev.omnilink.ui.SectionLabel
+import dev.omnilink.ui.ToggleRow
+import dev.omnilink.ui.TopBar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * The built-in features, presented as plugins. Only the UI groups them this way;
+ * each is still statically wired (see CLAUDE.md). Link sharing and battery have
+ * no switch: pairing is their permission.
+ */
+enum class Plugin(val key: String, val glyph: String, val title: String, val blurb: String, val switchable: Boolean) {
+    CLIPBOARD("clipboard", "[]", "Clipboard sync", "Copy on one device, paste on the other.", true),
+    NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer.", true),
+    LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
+    BATTERY("battery", "%", "Battery", "This phone's battery level on the computer.", false);
+
+    fun enabled(device: PairedDevice) = when (this) {
+        CLIPBOARD -> device.clipboardSync
+        NOTIFICATIONS -> device.notificationSync
+        LINKS, BATTERY -> true
+    }
+
+    fun set(app: OmniLinkApp, device: PairedDevice, on: Boolean) = when (this) {
+        CLIPBOARD -> app.setClipboardSync(device.id, on)
+        NOTIFICATIONS -> app.setNotificationSync(device.id, on)
+        LINKS, BATTERY -> Unit
+    }
+
+    /** One computer's status word and its colour, as the detail screen shows it. */
+    fun forDevice(device: PairedDevice, access: Boolean) = when {
+        !switchable -> "always on" to Mint
+        !enabled(device) -> "off" to Dim
+        this == NOTIFICATIONS && !access -> "no access" to Amber
+        else -> "on" to Mint
+    }
+}
+
+// ---- Plugins -----------------------------------------------------------------------------------
+
+@Composable
+fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugin) -> Unit) {
+    val paired by app.paired.collectAsState()
+    val access by app.notifications.access.collectAsState()
+    Page("Plugins", menu) {
+        Text("Built-in features. Each one's page has its switches and settings.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+        Rows(Plugin.entries) { plugin ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpen(plugin) }.heightIn(min = 72.dp).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                PluginIcon(plugin.glyph)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(plugin.title, style = MaterialTheme.typography.titleSmall)
+                    Text(plugin.blurb, color = Dim, style = MaterialTheme.typography.bodySmall)
+                    PluginStatus(plugin, paired, access)
+                }
+                Chevron()
+            }
+        }
+        Text(
+            "Third-party plugins are planned once a sandboxed plugin model exists.",
+            Modifier.padding(top = 8.dp),
+            color = Dim,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+@Composable
+private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boolean) {
+    val on = paired.count(plugin::enabled)
+    when {
+        !plugin.switchable -> Dot("always on", Mint)
+        paired.isEmpty() -> Dot("no computer paired", Dim)
+        on == 0 -> Dot("off", Dim)
+        plugin == Plugin.NOTIFICATIONS && !access -> Dot("needs notification access", Amber)
+        else -> Dot("on for $on of ${paired.size}", Mint)
+    }
+}
+
+@Composable
+fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit, onExcluded: () -> Unit) {
+    val paired by app.paired.collectAsState()
+    val access by app.notifications.access.collectAsState()
+    val excluded by app.notifications.excluded.collectAsState()
+    Page(plugin.title, back) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            PluginIcon(plugin.glyph)
+            Column {
+                Text(plugin.blurb, style = MaterialTheme.typography.bodyMedium)
+                PluginStatus(plugin, paired, access)
+            }
+        }
+
+        if (plugin.switchable) {
+            SectionLabel("computers")
+            if (paired.isEmpty()) {
+                Text("Pair a computer first.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            } else {
+                Rows(paired) { device -> ToggleRow(device.name, null, plugin.enabled(device)) { plugin.set(app, device, it) } }
+            }
+        }
+
+        when (plugin) {
+            Plugin.CLIPBOARD -> Explain(
+                "how it works",
+                "Text a computer copies lands on this phone's clipboard. Android lets only the app in front read the " +
+                    "clipboard, so the phone sends its text when you ask: the Send clipboard action on the OmniLink " +
+                    "notification, the Send clipboard Quick Settings tile, or sharing text to Send to computer.",
+            )
+            Plugin.NOTIFICATIONS -> {
+                SectionLabel("notification access")
+                AccessCard(app)
+                Rows(listOf(Unit)) {
+                    NavRow(
+                        "Excluded apps",
+                        when (excluded.size) { 0 -> "None: every app is forwarded"; 1 -> "1 app never forwarded"; else -> "${excluded.size} apps never forwarded" },
+                        onClick = onExcluded,
+                    )
+                }
+            }
+            Plugin.LINKS -> Explain(
+                "always on",
+                "Pairing is the permission, so there is no per-computer switch; unpair a computer to stop it. A link " +
+                    "from a computer arrives as a notification that opens it when tapped. To send one, share a link " +
+                    "to Open on computer.",
+            )
+            Plugin.BATTERY -> Explain(
+                "always on",
+                "Every connected computer sees this phone's battery level and whether it is charging, for example in " +
+                    "its top bar. It is sent when a connection starts and whenever the level changes. Pairing is the " +
+                    "permission, so there is no per-computer switch.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun Explain(label: String, text: String) {
+    SectionLabel(label)
+    Text(text, color = Dim, style = MaterialTheme.typography.bodyMedium)
+}
+
+/** Whether Android lets OmniLink read notifications, with the way to grant it. */
+@Composable
+fun AccessCard(app: OmniLinkApp) {
+    val access by app.notifications.access.collectAsState()
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (access) {
+                Dot("granted", Mint)
+                Text("Android lets OmniLink read notifications to forward them.", color = Dim, style = MaterialTheme.typography.bodySmall)
+            } else {
+                Dot("not granted", Amber)
+                Text("Notification access is off, so no notifications reach your computers.", color = Dim, style = MaterialTheme.typography.bodySmall)
+                Button(
+                    onClick = {
+                        app.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    },
+                    shape = MaterialTheme.shapes.small,
+                ) { Text("Allow notification access") }
+            }
+        }
+    }
+}
+
+// ---- Excluded apps -----------------------------------------------------------------------------
+
+/** Apps that posted notifications recently, plus those already excluded; a checked app is never forwarded. */
+@Composable
+fun ExcludedScreen(notifications: Notifications, back: @Composable () -> Unit) {
+    val recent by notifications.recent.collectAsState()
+    val excluded by notifications.excluded.collectAsState()
+    var query by rememberSaveable { mutableStateOf("") }
+    val apps = (recent + excluded).map { it to notifications.label(it) }.sortedBy { it.second.lowercase() }
+    val shown = apps.filter { (pkg, label) -> label.contains(query.trim(), ignoreCase = true) || pkg.contains(query.trim(), ignoreCase = true) }
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar("Excluded apps", back)
+        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            item {
+                Text(
+                    "Checked apps never send notifications to any computer. Apps appear here once they post one.",
+                    color = Dim,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    placeholder = { Text("Search apps") },
+                    leadingIcon = { Text(">", color = Mint, style = MaterialTheme.typography.labelLarge) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                )
+                if (shown.isEmpty()) {
+                    Text(
+                        if (apps.isEmpty()) "No app has posted a notification yet." else "No app matches \"${query.trim()}\".",
+                        color = Dim,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            items(shown, key = { it.first }) { (packageName, label) ->
+                val checked = packageName in excluded
+                Row(
+                    Modifier.fillMaxWidth()
+                        .toggleable(checked, role = Role.Checkbox) { notifications.setExcluded(packageName, it) }
+                        .heightIn(min = 56.dp)
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(packageName, color = Dim, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Checkbox(checked, onCheckedChange = null)
+                }
+            }
+        }
+    }
+}
+
+// ---- Settings and About ------------------------------------------------------------------------
+
+@Composable
+fun SettingsScreen(app: OmniLinkApp, menu: @Composable () -> Unit) {
+    // The key store is slow on first use, so the id is read off the main thread.
+    val id by produceState<String?>(null) { value = withContext(Dispatchers.IO) { runCatching { app.deviceId }.getOrNull() } }
+    Page("Settings", menu) {
+        SectionLabel("notification access")
+        AccessCard(app)
+        SectionLabel("this phone")
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Field("name", Build.MODEL)
+                Field("id", id?.let { it.take(16).chunked(4).joinToString(" ") + " …" } ?: "…")
+            }
+        }
+        Text(
+            "Computers know this phone by this name and id. The id is the fingerprint of its certificate.",
+            color = Dim,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+fun AboutScreen(app: OmniLinkApp, version: String, menu: @Composable () -> Unit) {
+    var showLicence by rememberSaveable { mutableStateOf(false) }
+    val licence = remember { reflow(app.assets.open("licenses/JetBrainsMono-OFL.txt").bufferedReader().use { it.readText() }) }
+    Page("About", menu) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Mark(Modifier.size(width = 104.dp, height = 80.dp))
+            Text("OmniLink", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            Text("One Connection. Infinite Possibilities.", color = Dim, style = MaterialTheme.typography.labelMedium)
+            Text("v$version", color = Mint, style = MaterialTheme.typography.labelMedium)
+        }
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Local-first: no account, no cloud. Phone and computer talk directly over your network.", style = MaterialTheme.typography.bodyMedium)
+                Text("Open source. License: to be decided.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        SectionLabel("credits")
+        Text(
+            "JetBrains Mono, by JetBrains, used under the SIL Open Font License 1.1.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        TextButton(onClick = { showLicence = !showLicence }, contentPadding = PaddingValues(0.dp)) { Text(if (showLicence) "Hide licence" else "Show licence") }
+        if (showLicence) {
+            Card { Text(licence, Modifier.padding(16.dp), color = Dim, style = MaterialTheme.typography.labelSmall) }
+        }
+    }
+}
+
+/** Joins the hard-wrapped lines of each paragraph so the text wraps to the screen; all-caps headings keep their line. */
+private fun reflow(text: String) = text.trim().split(Regex("\n\\s*\n")).joinToString("\n\n") { paragraph ->
+    paragraph.lines().map(String::trim).reduce { acc, line ->
+        val last = acc.substringAfterLast('\n')
+        if (last == last.uppercase()) "$acc\n$line" else "$acc $line"
+    }
+}
