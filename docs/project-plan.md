@@ -1083,7 +1083,30 @@ with sessions that carry messages in both directions.
         with desktop entry,       install pattern               
         systemd user unit, Arch                                 
         package                                                 
+
+  4.6   AI agent usage on the     `omarchy.agents` bar panel    candidate
+        phone: usage, rate        and its `omarchy-agent-usage-*`
+        limits, pace and prepaid  collectors; elsewhere           
+        balances of the desktop's OmniLink's own collectors       
+        AI agents (Claude, Codex,                               
+        Copilot, OpenRouter, ...)                               
+        in the phone app and a                                  
+        home-screen widget,                                     
+        requested by the user                                   
+        2026-12-07                                              
+
+  4.7   Agentic actions from the  `omarchy-agent-prompt`,       candidate
+        phone: start or follow a  default agent                 
+        desktop AI agent task                                   
+        (needs explicit                                         
+        authorization, like 3.8)                                
   ---------------------------------------------------------------------------
+
+4.6 sends numbers only (usage, limits, balances, model names), never
+prompts, code or account credentials; it is opt-in per desktop like the
+other sync features, and the desktop does the collecting so the phone
+needs no AI accounts. 4.7 is a remote-command feature and needs the same
+per-device authorization and visible indicator as 3.8.
 
 **Phase 5 (Milestone 5) --- hardware and telephony**
 
