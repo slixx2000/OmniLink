@@ -1,0 +1,13 @@
+[Unit]
+Description=OmniLink daemon (phone integration)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/omnilinkd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

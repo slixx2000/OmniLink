@@ -20,6 +20,22 @@ cargo run -p omnilinkd -- send-link https://example.com/   # offer a link on the
 
 `send-link` talks to the running daemon. With several phones connected, add the phone's id (a prefix from `devices` is enough) after the URL. Links shared from the phone open in the default browser, unless the screen is locked. Only `http` and `https` links up to 8 KiB are accepted either way.
 
+### Run it as a service
+
+The daemon is meant to run as a systemd user service tied to the graphical session (`packages/systemd/omnilink.service`). For a development install that runs the binary from this checkout:
+
+```bash
+cd desktop && cargo build
+ln -sf "$PWD/target/debug/omnilinkd" ~/.local/bin/omnilinkd
+systemctl --user link "$(git rev-parse --show-toplevel)/packages/systemd/omnilink.service"
+mkdir -p ~/.config/systemd/user/omnilink.service.d
+printf '[Service]\nExecStart=\nExecStart=%%h/.local/bin/omnilinkd\n' > ~/.config/systemd/user/omnilink.service.d/dev.conf
+systemctl --user daemon-reload
+systemctl --user enable --now omnilink.service
+```
+
+After rebuilding, `systemctl --user restart omnilink`. Logs: `journalctl --user -u omnilink`. To pair a new phone while the service runs, there is no desktop UI yet: either stop the service and run `omnilinkd --pair` in a terminal, or use D-Bus (`busctl --user call dev.omnilink.Daemon /dev/omnilink/Daemon dev.omnilink.Daemon1 SetPairing b true`, then answer the `PairingRequested` signal with `AnswerPairing`).
+
 On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it from your local network; discovery often hands the phone an IPv6 link-local address, so both rules are needed:
 
 ```bash

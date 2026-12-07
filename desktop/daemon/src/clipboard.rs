@@ -266,8 +266,24 @@ impl Desktop for Wayland {
         Box::pin(async move {
             // xdg-open may stay until the browser it started exits; then it
             // is left running (tokio reaps it) and the link counts as opened.
-            let mut child = self
-                .command("xdg-open")
+            // Under systemd (INVOCATION_ID is set for every unit) a browser
+            // started here would join this service and die when it stops or
+            // restarts, so give xdg-open and what it starts a scope of their own.
+            let mut command = if std::env::var_os("INVOCATION_ID").is_some() {
+                let mut command = self.command("systemd-run");
+                command.args([
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "--",
+                    "xdg-open",
+                ]);
+                command
+            } else {
+                self.command("xdg-open")
+            };
+            let mut child = command
                 .arg(url)
                 .kill_on_drop(false)
                 .spawn()

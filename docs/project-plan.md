@@ -1002,7 +1002,11 @@ foreground service yet).
 
 **Phase 2 (Milestone 2) --- first useful features**
 
-Picked on 2026-12-07: 2.1, 2.2, 2.5 and 2.4, built in that order. File
+Picked on 2026-12-07: 2.1, 2.2, 2.5 and 2.4, built in that order.
+2.1, 2.2 and 2.5 are done. The systemd user service from 4.5 was pulled
+forward (2026-12-07): packages/systemd/omnilink.service, tied to
+graphical-session.target; the desktop entry and Arch package are not
+done yet. File
 transfer (2.3) was not picked, so 2.4 is blocked until it is or until a
 smaller way to send one image is agreed. Before 2.1, two foundations
 that every feature needs: an Android foreground service so the
@@ -1074,7 +1078,7 @@ with sessions that carry messages in both directions.
   4.4   Follow the live theme in  Theme tokens                  candidate
         GTK4 app and bar widget   (`docs/theming.md`)           
 
-  4.5   Clean install and removal Follow the optional-app       candidate
+  4.5   Clean install and removal Follow the optional-app       building
         with desktop entry,       install pattern               
         systemd user unit, Arch                                 
         package                                                 

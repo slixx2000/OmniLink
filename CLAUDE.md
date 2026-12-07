@@ -10,6 +10,8 @@ Phase 1 (connection) is built: discovery, pairing, mutually authenticated TLS se
 
 `cargo` lives in `~/.cargo/bin`, which may not be on `PATH` in non-interactive shells.
 
+On this machine the user's real daemon runs as the systemd user service `omnilink.service` (`packages/systemd/omnilink.service`, linked into `~/.config/systemd/user/`, with a drop-in running `~/.local/bin/omnilinkd`, a symlink to `desktop/target/debug/omnilinkd`). After rebuilding, `systemctl --user restart omnilink`; logs with `journalctl --user -u omnilink`. Do not start a second daemon on port 47821 with `nohup`, and use `systemctl --user stop omnilink` rather than `pkill` (a clean exit is not restarted, but systemd's state then disagrees with reality). Under systemd the daemon launches `xdg-open` through `systemd-run --user --scope` so a browser it starts is not part of the service.
+
 `````
 # desktop/ (Rust workspace: crates `olp` and `omnilinkd`)
 cargo test                                  # all tests
