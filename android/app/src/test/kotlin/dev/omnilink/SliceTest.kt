@@ -18,6 +18,7 @@ import dev.omnilink.protocol.v1.batteryStatus
 import dev.omnilink.protocol.v1.clipboardSync
 import dev.omnilink.protocol.v1.clipboardText
 import dev.omnilink.protocol.v1.deviceInfo
+import dev.omnilink.protocol.v1.openUrl
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -229,6 +230,38 @@ class SliceTest {
         link.send(Types.CLIPBOARD_TEXT, clipboardText { text = "omnilink-test-1" })
         val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
         assertEquals(ErrorCode.ERROR_CODE_INVALID, error.code)
+        assertTrue(link.state.value is LinkState.Connected)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun invalidLinkIsRefused() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val identity = testIdentity()
+        val trust = MemoryTrust()
+        val own = deviceInfo { deviceId = identity.deviceId; name = "Test Phone" }
+        val running = startDaemon("--pair")
+        val desktopId = OlpConnection.connect(identity, own, trust, "127.0.0.1", port).use { connection ->
+            assertTrue(connection.pair {
+                running.await("Code: ")
+                running.process.outputStream.apply { write("y\n".toByteArray()); flush() }
+                true
+            })
+            connection.peerId
+        }
+
+        // Only refusals: a valid URL would make this real daemon open the user's browser, so that is checked by hand.
+        val link = Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
+        val errors = Channel<Envelope>(Channel.UNLIMITED)
+        link.on(Types.ERROR) { errors.send(it) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+        for (bad in listOf("file:///etc/passwd", "javascript:alert(1)", "https://example.com/a b")) {
+            link.send(Types.OPEN_URL, openUrl { url = bad })
+            val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
+            assertEquals(bad, ErrorCode.ERROR_CODE_INVALID, error.code)
+        }
         assertTrue(link.state.value is LinkState.Connected)
         job.cancelAndJoin()
     }

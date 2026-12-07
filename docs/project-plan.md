@@ -1024,7 +1024,7 @@ with sessions that carry messages in both directions.
   2.4   Send last screenshot to   Omarchy screenshot tool       picked
         phone                     output directory              
 
-  2.5   Link sharing              Opens in default browser      picked
+  2.5   Link sharing              Opens in default browser      done
   ---------------------------------------------------------------------------
 
 **Phase 3 (Milestone 3) --- what Omarchy users do not already have**

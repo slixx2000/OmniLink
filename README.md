@@ -2,7 +2,7 @@
 
 Secure, local-first integration between a Linux computer and an Android phone: discovery, pairing, file sharing, synchronization and remote control, with no account or cloud service. Omarchy / Arch Linux is the first-class desktop target.
 
-**Status:** Phase 1 (connection). A phone and a computer can find each other, pair by comparing a 6-digit code, hold an encrypted connection, reconnect after it drops, and unpair. The first feature, phone battery and connection status in the Omarchy bar, is being built. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, and sending links either way. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
 
 ## Try it
 
@@ -15,7 +15,10 @@ cargo run -p omnilinkd                # normal run, no new pairings accepted
 cargo run -p omnilinkd -- devices     # list paired devices
 cargo run -p omnilinkd -- unpair ID   # revoke one (an id prefix is enough)
 cargo run -p omnilinkd -- status      # phone connection and battery, as JSON
+cargo run -p omnilinkd -- send-link https://example.com/   # offer a link on the connected phone
 ```
+
+`send-link` talks to the running daemon. With several phones connected, add the phone's id (a prefix from `devices` is enough) after the URL. Links shared from the phone open in the default browser, unless the screen is locked. Only `http` and `https` links up to 8 KiB are accepted either way.
 
 On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it from your local network; discovery often hands the phone an IPv6 link-local address, so both rules are needed:
 

@@ -52,6 +52,7 @@ class OmniLinkApp : Application() {
     /** Progress or the latest problem, shown under the device lists. */
     val status = MutableStateFlow<String?>(null)
     val clipboard = Clipboard(this)
+    val links = Links(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }

@@ -99,7 +99,8 @@ class LinkService : Service() {
             val link = app.newLink(id)
             battery.reportOn(link)
             app.clipboard.attach(id, link)
-            // E.g. the desktop refusing clipboard text while its screen is locked; nothing to do but note it.
+            app.links.attach(id, link)
+            // E.g. the desktop refusing clipboard text or a link while its screen is locked; nothing to do but note it.
             link.on(Types.ERROR) { envelope ->
                 val error = Error.parseFrom(envelope.payload)
                 Log.w("OmniLink", "$id answered ${envelope.requestId} with ${error.code}: ${error.message}")

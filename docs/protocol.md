@@ -100,6 +100,18 @@ Sync state and the last text exchanged are kept in memory only and forgotten whe
 
 **On the phone.** The setting is stored per paired desktop and deleted on unpair. The phone sends `ClipboardSync` after every `Hello` (including `false`) and on every change. It applies `ClipboardText` only while its own setting for that desktop is on. It never watches its clipboard (Android 10+ forbids background reads); it sends only when the user asks: the notification's "Send clipboard" button or the "Send clipboard" quick settings tile (both open a transparent activity that reads the clipboard once it has window focus), or "Send to computer" in the share menu (which receives the text directly). It refuses to send text marked `android.content.extra.IS_SENSITIVE` (`ClipDescription.EXTRA_IS_SENSITIVE`), empty text, or text over 256 KiB, and logs any `Error` reply. Known gap: text sent while the desktop is locked is dropped silently, so the phone still reports it as sent.
 
+## Links
+
+`OpenUrl{url}` (`link.proto`) goes either way, unsolicited (empty `request_id`), only when a user asks: a share on the phone, `omnilinkd send-link` or D-Bus `SendLink` on the desktop.
+
+- **Valid links.** An absolute `http://` or `https://` URL (scheme in any case) with a non-empty host, at most 8 KiB (8,192 bytes of UTF-8), with no whitespace or control characters (Unicode `White_Space` or `Cc`). Anything else is refused with `Error{INVALID}`, not truncated or repaired, and the session stays open. Requiring the scheme at the start means the desktop never hands `xdg-open` something it would read as an option (`-x`) or a local file (`file:`, a path).
+- **Phone → desktop.** The daemon opens a valid link with `xdg-open` (the user's default browser; `omarchy-browser.desktop` on Omarchy) and local D-Bus clients get `LinkOpened(id)`, never the URL. While the screen is locked (the clipboard's lock check) it opens nothing and answers `Error{INVALID}` saying so. A failing `xdg-open` is also `Error{INVALID}`.
+- **Desktop → phone.** D-Bus `SendLink(id, url)` validates the link the same way and sends `OpenUrl` to that device; an invalid link or a device that is not connected gets `InvalidArgs`. The phone never opens a link by itself: it posts a notification that opens it when tapped.
+
+- **On the phone.** A received link becomes its own notification (channel "Links", default importance, auto-cancel) titled "Link from <desktop>"; tapping it opens the URL with `ACTION_VIEW` in the default browser. With notifications disabled the link is logged and dropped. The share menu's "Open on computer" sends the first valid http(s) URL found in the shared text (browsers share "Title https://…") to every connected paired desktop; trailing punctuation is trimmed, and a trailing `)` only when it is unbalanced.
+
+There is no per-device opt-in, unlike the clipboard: pairing already authorizes the device, nothing is sent without a user acting, the phone opens a link only on a tap, and the desktop opens only http(s) links, so a paired device can at worst open a web page on an unlocked desktop. Nothing is stored.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.
@@ -108,8 +120,8 @@ Three checks keep the two implementations in step.
 
 The pairing code has a shared test vector asserted in `desktop/daemon/src/pairing.rs` and in `SliceTest.kt`.
 
-`SliceTest.kt` runs the Kotlin client against the real `omnilinkd` binary over loopback TLS: pair, connect, reconnect after a daemon restart, revoke from either side, a battery report, and clipboard text refused while sync is off. Its daemons run without a Wayland display so they never read the user's clipboard.
+`SliceTest.kt` runs the Kotlin client against the real `omnilinkd` binary over loopback TLS: pair, connect, reconnect after a daemon restart, revoke from either side, a battery report, clipboard text refused while sync is off, and invalid links refused. It never sends a valid link, because its daemon is the real binary and would run `xdg-open`. Its daemons run without a Wayland display so they never read the user's clipboard.
 
 ## Not yet defined
 
-Capability negotiation beyond the version check, the file-transfer channel, and every feature message other than `BatteryStatus` and the clipboard messages (notifications, and so on).
+Capability negotiation beyond the version check, the file-transfer channel, and every feature message other than `BatteryStatus`, the clipboard messages and `OpenUrl` (notifications, and so on).

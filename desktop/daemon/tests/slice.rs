@@ -35,16 +35,21 @@ fn approver(seen: Arc<Mutex<Vec<String>>>, accept: bool) -> Approver {
     })
 }
 
-/// Stands in for the desktop clipboard and lock screen.
+/// Stands in for the desktop clipboard, lock screen and browser.
 #[derive(Default)]
 struct FakeDesktop {
     clipboard: Mutex<Vec<String>>,
     locked: std::sync::atomic::AtomicBool,
+    opened: Mutex<Vec<String>>,
 }
 
 impl FakeDesktop {
     fn set(&self) -> Vec<String> {
         self.clipboard.lock().unwrap().clone()
+    }
+
+    fn opened(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
     }
 
     fn lock(&self, locked: bool) {
@@ -64,6 +69,11 @@ impl Desktop for FakeDesktop {
     fn locked(&self) -> Pending<'_, bool> {
         let locked = self.locked.load(std::sync::atomic::Ordering::Relaxed);
         Box::pin(async move { locked })
+    }
+
+    fn open_url<'a>(&'a self, url: &'a str) -> Pending<'a, anyhow::Result<()>> {
+        self.opened.lock().unwrap().push(url.into());
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -482,6 +492,83 @@ async fn clipboard_from_a_phone_goes_to_the_others_but_not_back() {
     assert_eq!(other.receive::<v1::ClipboardText>().await.text, "next");
 }
 
+fn open_url(url: &str) -> v1::OpenUrl {
+    v1::OpenUrl { url: url.into() }
+}
+
+#[tokio::test]
+async fn link_from_phone_opens_unless_invalid_or_locked() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+
+    let mut events = desktop.subscribe();
+    phone.send(&open_url("https://example.com/?q=1")).await;
+    assert_eq!(fake.opened(), ["https://example.com/?q=1"]);
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::LinkOpened(phone.id.clone())
+    );
+
+    // Invalid: refused, nothing opened, the session stays.
+    let long = format!(
+        "https://example.com/{}",
+        "x".repeat(omnilinkd::link::MAX_URL)
+    );
+    for bad in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "-x",
+        long.as_str(),
+        "https://example.com/a b",
+        "",
+    ] {
+        phone.conn.send(&open_url(bad)).await.unwrap();
+        let error: v1::Error = phone.receive().await;
+        assert_eq!(error.code(), v1::ErrorCode::Invalid, "{bad}");
+        assert!(error.message.contains("invalid link"), "{}", error.message);
+        phone.conn.ping(&phone.registry).await.unwrap();
+    }
+
+    // Locked: refused, nothing opened.
+    fake.lock(true);
+    phone
+        .conn
+        .send(&open_url("https://example.com/"))
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    assert!(error.message.contains("locked"), "{}", error.message);
+    phone.conn.ping(&phone.registry).await.unwrap();
+    assert_eq!(fake.opened().len(), 1);
+}
+
+#[tokio::test]
+async fn link_from_desktop_reaches_the_phone() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    omnilinkd::link::send(&desktop, &phone.id, "https://example.com/")
+        .await
+        .unwrap();
+    assert_eq!(
+        phone.receive::<v1::OpenUrl>().await.url,
+        "https://example.com/"
+    );
+    // Invalid links and unknown devices are refused; nothing is pushed.
+    assert!(
+        omnilinkd::link::send(&desktop, &phone.id, "file:///x")
+            .await
+            .is_err()
+    );
+    assert!(
+        omnilinkd::link::send(&desktop, "nobody", "https://example.com/")
+            .await
+            .is_err()
+    );
+    phone.got_nothing(&desktop).await;
+    assert!(fake.opened().is_empty());
+}
+
 /// A private bus for one test, so tests never touch the user's session bus.
 struct Bus {
     process: std::process::Child,
@@ -675,6 +762,46 @@ async fn dbus_api() {
     assert_eq!(args.0, phone_id);
     assert!(clipboard_of(&phone_id).await);
     assert_eq!(fake.set(), ["hi"]);
+
+    // Links: an opened one is signalled without its URL; SendLink (and
+    // `send-link`, which calls it) pushes OpenUrl to the phone.
+    conn.send(&open_url("https://example.com/")).await.unwrap();
+    let opened = signal(&mut signals, "LinkOpened").await;
+    let args: (String,) = opened.body().deserialize().unwrap();
+    assert_eq!(args.0, phone_id);
+    assert_eq!(fake.opened(), ["https://example.com/"]);
+    let link = ("https://example.com/b", phone_id.as_str());
+    call(&client, "SendLink", &(link.1, link.0)).await.unwrap();
+    assert_eq!(
+        conn.receive::<v1::OpenUrl>(&registry).await.unwrap().url,
+        link.0
+    );
+    let name = omnilinkd::link::request(&client, link.0, Some(&phone_id[..8]))
+        .await
+        .unwrap();
+    assert_eq!(name, "phone");
+    assert_eq!(
+        conn.receive::<v1::OpenUrl>(&registry).await.unwrap().url,
+        link.0
+    );
+    omnilinkd::link::request(&client, link.0, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        conn.receive::<v1::OpenUrl>(&registry).await.unwrap().url,
+        link.0
+    );
+    assert!(call(&client, "SendLink", &(link.1, "-x")).await.is_err());
+    assert!(
+        call(&client, "SendLink", &("nobody", link.0))
+            .await
+            .is_err()
+    );
+    assert!(
+        omnilinkd::link::request(&client, link.0, Some("zz"))
+            .await
+            .is_err()
+    );
 
     // Unpairing tells the phone and forgets it and its reading.
     call(&client, "Unpair", &phone_id).await.unwrap();

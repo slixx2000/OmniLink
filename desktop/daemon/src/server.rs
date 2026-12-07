@@ -1,6 +1,7 @@
 use crate::{
     battery, clipboard, device_info,
     identity::{Identity, fingerprint},
+    link,
     pairing::{self, Prompt},
     registry::Registry,
     tls, wire,
@@ -48,6 +49,8 @@ pub enum Event {
     Battery(String, Option<battery::Reading>),
     /// The desktop clipboard was set from this device's `ClipboardText`.
     ClipboardReceived(String),
+    /// A link from this device's `OpenUrl` was opened.
+    LinkOpened(String),
 }
 
 /// A live connection to a paired device.
@@ -68,10 +71,12 @@ pub struct Daemon {
     events: broadcast::Sender<Event>,
     pub battery: battery::Readings,
     pub clipboard: clipboard::Clipboard,
+    /// Clipboard, lock state and browser; a fake in tests.
+    pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
 
 impl Daemon {
-    /// Pairing mode starts off. The clipboard is the real Wayland one; see
+    /// Pairing mode starts off. The desktop is the real Wayland one; see
     /// `with_desktop`.
     pub fn new(identity: Identity, registry: Registry, name: String) -> Self {
         Self {
@@ -82,13 +87,15 @@ impl Daemon {
             sessions: Mutex::default(),
             events: broadcast::channel(16).0,
             battery: battery::Readings::default(),
-            clipboard: clipboard::Clipboard::new(Arc::new(clipboard::Wayland::from_env())),
+            clipboard: clipboard::Clipboard::default(),
+            desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
 
-    /// Replaces the desktop clipboard and lock state (tests use a fake).
+    /// Replaces the desktop clipboard, lock state and browser (tests use a
+    /// fake).
     pub fn with_desktop(mut self, desktop: Arc<dyn clipboard::Desktop>) -> Self {
-        self.clipboard = clipboard::Clipboard::new(desktop);
+        self.desktop = desktop;
         self
     }
 
@@ -423,6 +430,10 @@ async fn dispatch(daemon: &Daemon, peer_id: &str, envelope: &v1::Envelope) -> Re
     }
     if kind == v1::ClipboardText::full_name() {
         clipboard::received(daemon, peer_id, wire::unpack(envelope)?).await?;
+        return Ok(true);
+    }
+    if kind == v1::OpenUrl::full_name() {
+        link::received(daemon, peer_id, wire::unpack(envelope)?).await?;
         return Ok(true);
     }
     Ok(false)

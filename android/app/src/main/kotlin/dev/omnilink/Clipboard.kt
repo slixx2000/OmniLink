@@ -64,10 +64,10 @@ class Clipboard(private val app: OmniLinkApp) {
 
     /** Sends [text] to every connected desktop with clipboard sync on, reporting the outcome in a Toast. */
     fun send(text: CharSequence?, sensitive: Boolean) {
-        refusal(text, sensitive)?.let { return toast(it) }
+        refusal(text, sensitive)?.let { return app.toast(it) }
         val states = app.linkStates.value
         val targets = app.paired.value.filter { it.clipboardSync && states[it.id] is LinkState.Connected }
-        if (targets.isEmpty()) return toast("No computer with clipboard sync is connected")
+        if (targets.isEmpty()) return app.toast("No computer with clipboard sync is connected")
         val message = clipboardText { this.text = text.toString() }
         scope.launch {
             val sent = targets.filter { device ->
@@ -78,15 +78,16 @@ class Clipboard(private val app: OmniLinkApp) {
                     false
                 }
             }
-            toast(
+            app.toast(
                 if (sent.isEmpty()) "Could not reach ${targets.joinToString { it.name }}"
                 else "Sent to ${sent.joinToString { it.name }}",
             )
         }
     }
-
-    private fun toast(text: String) = app.mainExecutor.execute { Toast.makeText(app, text, Toast.LENGTH_SHORT).show() }
 }
+
+/** Shows a short Toast from any thread. */
+fun OmniLinkApp.toast(text: String) = mainExecutor.execute { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
 
 /** Whether clipboard sync is on for [deviceId]: the current value, then each change. */
 fun clipboardSetting(paired: Flow<List<PairedDevice>>, deviceId: String): Flow<Boolean> =

@@ -61,16 +61,20 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 
 type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The desktop's clipboard and lock state: the seam tests replace.
+/// The desktop's clipboard, lock state and browser: the seam tests replace.
+/// Shared by the features that touch the desktop (`Daemon::with_desktop`).
 pub trait Desktop: Send + Sync {
     /// Replaces the clipboard with `text`.
     fn set_clipboard<'a>(&'a self, text: &'a str) -> Pending<'a, Result<()>>;
     /// Whether the screen is locked right now.
     fn locked(&self) -> Pending<'_, bool>;
+    /// Opens `url`, already checked by `link::validate`, in the default
+    /// browser.
+    fn open_url<'a>(&'a self, url: &'a str) -> Pending<'a, Result<()>>;
 }
 
+#[derive(Default)]
 pub struct Clipboard {
-    desktop: Arc<dyn Desktop>,
     /// Enabled devices → the last text exchanged with each, either way. A
     /// desktop change equal to it is not sent: that is the echo of text the
     /// device itself sent, or a repeat it already has.
@@ -81,13 +85,6 @@ pub struct Clipboard {
 }
 
 impl Clipboard {
-    pub fn new(desktop: Arc<dyn Desktop>) -> Self {
-        Self {
-            desktop,
-            enabled: Mutex::default(),
-        }
-    }
-
     /// Whether the device has clipboard sync on for its current session.
     pub fn enabled(&self, device_id: &str) -> bool {
         self.enabled.lock().unwrap().contains_key(device_id)
@@ -119,7 +116,7 @@ pub async fn received(daemon: &Daemon, device_id: &str, message: v1::ClipboardTe
         text.len() <= MAX_TEXT,
         "clipboard text is over {MAX_TEXT} bytes"
     );
-    if clipboard.desktop.locked().await {
+    if daemon.desktop.locked().await {
         info!(peer = %device_id, "screen locked: clipboard text dropped");
         return Ok(());
     }
@@ -128,7 +125,7 @@ pub async fn received(daemon: &Daemon, device_id: &str, message: v1::ClipboardTe
     if let Some(last) = clipboard.enabled.lock().unwrap().get_mut(device_id) {
         *last = Some(text.clone());
     }
-    clipboard
+    daemon
         .desktop
         .set_clipboard(&text)
         .await
@@ -161,7 +158,7 @@ pub async fn changed(daemon: &Daemon, types: &[String], data: &[u8]) {
     if !clipboard.enabled.lock().unwrap().values().any(wanted) {
         return;
     }
-    if clipboard.desktop.locked().await {
+    if daemon.desktop.locked().await {
         info!("screen locked: clipboard change not sent");
         return;
     }
@@ -208,7 +205,7 @@ pub fn wayland_display() -> Option<String> {
 
 /// The real desktop: wl-clipboard for the clipboard; the Omarchy shell for
 /// the lock state, or logind's `LockedHint` where that shell is missing or
-/// does not answer.
+/// does not answer; `xdg-open` for links.
 pub struct Wayland {
     display: Option<String>,
 }
@@ -261,6 +258,24 @@ impl Desktop for Wayland {
                 .await
                 .context("wl-copy timed out")??;
             ensure!(status.success(), "wl-copy failed: {status}");
+            Ok(())
+        })
+    }
+
+    fn open_url<'a>(&'a self, url: &'a str) -> Pending<'a, Result<()>> {
+        Box::pin(async move {
+            // xdg-open may stay until the browser it started exits; then it
+            // is left running (tokio reaps it) and the link counts as opened.
+            let mut child = self
+                .command("xdg-open")
+                .arg(url)
+                .kill_on_drop(false)
+                .spawn()
+                .context("xdg-open")?;
+            if let Ok(status) = timeout(COMMAND_TIMEOUT, child.wait()).await {
+                let status = status?;
+                ensure!(status.success(), "xdg-open failed: {status}");
+            }
             Ok(())
         })
     }

@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use omnilinkd::{
     DEFAULT_PORT, clipboard, dbus, discovery,
     identity::Identity,
+    link,
     pairing::Prompt,
     registry::Registry,
     server::{self, Approver, Daemon},
@@ -29,6 +30,11 @@ Usage:
   omnilinkd unpair ID        Revoke a paired device (an id prefix is enough).
   omnilinkd status           Ask the running daemon for phone status, as one
                              JSON object for a status bar.
+  omnilinkd send-link URL [ID]
+                             Have the running daemon send an http(s) link to
+                             a connected phone, which offers to open it. ID
+                             (a prefix is enough) is needed only when more
+                             than one phone is connected.
 ";
 
 fn data_dir() -> Result<PathBuf> {
@@ -111,6 +117,16 @@ async fn main() -> Result<()> {
             "status" => {
                 let bus = zbus::Connection::session().await.ok();
                 println!("{}", status::query(bus.as_ref()).await);
+                return Ok(());
+            }
+            "send-link" => {
+                let url = args.next().context("send-link needs a URL")?;
+                let prefix = args.next();
+                let bus = zbus::Connection::session()
+                    .await
+                    .context("no D-Bus session bus; is the daemon running?")?;
+                let name = link::request(&bus, &url, prefix.as_deref()).await?;
+                println!("Sent to {name}");
                 return Ok(());
             }
             "-h" | "--help" => {

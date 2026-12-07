@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Link sharing (feature 2.5): a URL to open on the receiving device.
+// Sent unsolicited, in either direction, only when a user asks.
+//
+// Only absolute http and https URLs of at most 8 KiB are valid; the receiver
+// answers anything else with Error{INVALID}.
+// The desktop opens the URL in the default browser, unless its screen is
+// locked (then Error{INVALID}). The phone never opens a URL by itself: it
+// posts a notification that opens it when tapped.
+message OpenUrl {
+  string url = 1;
+}

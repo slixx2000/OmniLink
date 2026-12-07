@@ -8,6 +8,7 @@
 use crate::{
     battery::Reading,
     identity::hex,
+    link,
     pairing::Prompt,
     server::{Approver, Daemon, Event},
     wire,
@@ -97,6 +98,15 @@ impl Api {
         self.daemon.clipboard.enabled(id)
     }
 
+    /// Sends `url` to a connected device, which offers to open it. Refused
+    /// (InvalidArgs) unless it is an http(s) link of at most 8 KiB with no
+    /// whitespace, and the device is connected.
+    async fn send_link(&self, id: &str, url: &str) -> fdo::Result<()> {
+        link::send(&self.daemon, id, url)
+            .await
+            .map_err(|error| fdo::Error::InvalidArgs(format!("{error:#}")))
+    }
+
     /// A device connected, disconnected, paired or was unpaired.
     #[zbus(signal)]
     async fn devices_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -126,6 +136,11 @@ impl Api {
     /// goes over D-Bus.
     #[zbus(signal)]
     async fn clipboard_received(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
+
+    /// A link from the device was opened in the browser. The URL itself
+    /// never goes over D-Bus.
+    #[zbus(signal)]
+    async fn link_opened(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
 }
 
 fn battery_args(reading: Option<Reading>) -> (bool, u32, bool) {
@@ -196,6 +211,7 @@ async fn forward(daemon: Arc<Daemon>, emitter: SignalEmitter<'static>) {
                 Api::battery_changed(&emitter, &id, known, percent, charging).await
             }
             Ok(Event::ClipboardReceived(id)) => Api::clipboard_received(&emitter, &id).await,
+            Ok(Event::LinkOpened(id)) => Api::link_opened(&emitter, &id).await,
             Err(RecvError::Closed) => return,
         };
         if let Err(error) = sent {
