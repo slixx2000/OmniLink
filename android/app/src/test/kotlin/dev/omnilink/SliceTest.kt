@@ -367,4 +367,10 @@ class SliceTest {
         assertEquals("desk.local" to 5000, parseAddress("desk.local:5000"))
         assertEquals("fe80::1" to DEFAULT_PORT, parseAddress("fe80::1"))
     }
+
+    @Test
+    fun reflowsTheLicence() {
+        val text = "---\nTITLE Version 1\n---\n\nDISCLAIMER\nTHE SOFTWARE IS\nPROVIDED.\n\nPlain text\nwraps."
+        assertEquals("TITLE Version 1\n\nDISCLAIMER\nTHE SOFTWARE IS PROVIDED.\n\nPlain text wraps.", reflow(text))
+    }
 }

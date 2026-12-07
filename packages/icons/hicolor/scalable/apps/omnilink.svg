@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- OmniLink: the wire walker, a chameleon on a wire between two nodes. -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#0d1110"/>
+  <g fill="#7ce3b6" stroke="#7ce3b6" stroke-linecap="round" stroke-linejoin="round" transform="translate(64 64) scale(1.22) translate(-53.4 -55.5)">
+    <path d="M31 75 H79" fill="none" stroke-width="5"/>
+    <circle cx="30" cy="75" r="5" stroke="none"/>
+    <circle cx="80" cy="75" r="5" stroke="none"/>
+    <path stroke="none" fill-rule="evenodd" d="M41 64 C40 48 50 39 61 41 L66 31 L86 51 L79 57 L72 62 C62 66 50 66 41 64 Z M73 48.5 m-5.5 0 a5.5 5.5 0 1 0 11 0 a5.5 5.5 0 1 0 -11 0 Z"/>
+    <circle cx="74" cy="48.5" r="2.3" stroke="none"/>
+    <path d="M50 64 L46 69 L48 74 M68 63 L72 68 L70 74" fill="none" stroke-width="4.5"/>
+    <path d="M43 60 C35 54 23 56 23 63.5 C23 69 31 70 33 65 C34.5 61.5 30.5 60 28.5 62.5" fill="none" stroke-width="4.5"/>
+  </g>
+</svg>

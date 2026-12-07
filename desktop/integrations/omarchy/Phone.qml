@@ -1,30 +1,103 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
-// OmniLink phone status: a phone glyph with the battery percent (and a bolt
-// while charging) when a phone is connected, dimmed while a paired phone is
-// out of reach, hidden when the daemon is not running or nothing is paired.
-// Everything comes from `omnilinkd status`, which must be on the shell's PATH.
+// OmniLink phone status: OmniLink's chameleon with the battery percent (and a
+// bolt while charging) when a phone is connected, dimmed while a paired phone
+// is out of reach, hidden when the daemon is not running or nothing is
+// paired. A click opens a popup in the style of Omarchy's own panels: the
+// phone, its battery and clipboard sync, then the actions (pair a phone, send
+// a link). Everything comes from `omnilinkd status`, which must be on the
+// shell's PATH; `omarchy-shell omnilink.phone toggle` opens it too.
 //
 // Quickshell has no general D-Bus client, so `gdbus monitor` watches the
 // daemon's signals and its bus name coming and going; every line it prints
-// triggers a re-read. A slow poll covers anything the monitor misses.
-BarWidget {
+// triggers a re-read. A slow poll covers anything the monitor misses (and
+// clipboard sync, which has no signal of its own); opening the popup re-reads.
+Panel {
   id: root
   moduleName: "omnilink.phone"
+  ipcTarget: "omnilink.phone"
 
   property var status: ({})
   readonly property string kind: status["class"] || "stopped"
   readonly property bool charging: kind === "charging"
   readonly property string percentText: status.percentage === undefined
     ? "" : (charging ? "\u{f140b}" : "") + status.percentage + "%"
+  readonly property var phones: status.phones || []
+  // The phone the popup is about: the first connected one, else the first.
+  readonly property var phone: {
+    for (var i = 0; i < phones.length; i++) if (phones[i].connected) return phones[i]
+    return phones.length > 0 ? phones[0] : null
+  }
+  readonly property var others: phones.filter(function(p) { return p !== root.phone })
+  readonly property bool connected: !!phone && phone.connected
+
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property color dim: Qt.darker(foreground, 1.4)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+
+  // Popup state: the keyboard cursor over the two actions, the link field,
+  // and the last send's outcome.
+  property bool cursorActive: false
+  property int actionIndex: 0
+  property bool linking: false
+  property string linkResult: ""
+  property bool linkFailed: false
 
   function refresh() {
     if (statusProc.running) settle.restart()
     else statusProc.running = true
+  }
+
+  function stateText(p) {
+    if (!p) return ""
+    if (!p.connected) return "Not connected"
+    return p.charging ? "Connected · charging" : "Connected"
+  }
+
+  function pair() {
+    Quickshell.execDetached(["omarchy-launch-tui", "omnilinkd", "pair"])
+    root.close()
+  }
+
+  function startLink() {
+    if (!connected) return
+    linking = true
+    linkResult = ""
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.linkField.forceActiveFocus() })
+  }
+
+  function stopLink() {
+    linking = false
+    if (panel.loadedContent) panel.loadedContent.forceActiveFocus()
+  }
+
+  function sendLink(url) {
+    url = String(url || "").trim()
+    if (url === "" || !connected || sendProc.running) return
+    sendProc.command = ["omnilinkd", "send-link", url, phone.id]
+    sendProc.running = true
+  }
+
+  function activateCursor() {
+    if (actionIndex === 0) pair()
+    else startLink()
+  }
+
+  onOpenedChanged: if (opened) {
+    cursorActive = false
+    actionIndex = 0
+    linking = false
+    linkResult = ""
+    if (panel.loadedContent) panel.loadedContent.linkField.text = ""
+    refresh()
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
   }
 
   Process {
@@ -38,6 +111,26 @@ BarWidget {
         } catch (e) {
           root.status = ({})
         }
+      }
+    }
+  }
+
+  Process {
+    id: sendProc
+    stderr: StdioCollector { id: sendErrors; waitForEnd: true }
+    onExited: function(code) {
+      root.linkFailed = code !== 0
+      if (code === 0) {
+        root.linkResult = "Sent to " + (root.phone ? root.phone.name : "the phone")
+        if (panel.loadedContent) panel.loadedContent.linkField.text = ""
+        root.stopLink()
+      } else {
+        // anyhow prints "Error: <message>" and then "Caused by:" and the
+        // causes; make one line of them. The D-Bus error name adds nothing.
+        var lines = String(sendErrors.text || "").split("\n").map(function(l) { return l.trim() })
+          .filter(function(l) { return l !== "" && l !== "Caused by:" })
+        var text = lines.join(": ").replace(/^Error:\s*/, "").replace(/^.*InvalidArgs:\s*/, "")
+        root.linkResult = text || "Could not send the link"
       }
     }
   }
@@ -78,22 +171,274 @@ BarWidget {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  TextMetrics {
-    id: labelMetrics
-    font.family: button.fontFamily
-    font.pixelSize: button.fontSize
-    text: button.labelText
-  }
-
-  BarIconButton {
+  // The mark is drawn here rather than through BarIconButton's iconComponent:
+  // that fits an icon's longer side to the bar's icon size, which leaves a
+  // wide mark like this one too small to read. Here it takes the icon height.
+  WidgetButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "\u{f011c}"
-    labelText: root.vertical ? "" : root.percentText
-    slotSize: Style.bar.iconSlot + (labelText !== "" ? labelMetrics.advanceWidth + Style.space(4) : 0)
+    text: ""
+    hasVisualContent: true
+    readonly property bool vertical: root.bar && root.bar.vertical
+    fixedWidth: vertical ? -1 : barContent.width + Style.bar.iconSlot - Style.bar.iconSize
+    fixedHeight: vertical ? Style.bar.iconSlot : -1
     dimmed: root.kind === "disconnected"
-    pressable: false
-    tooltipText: root.status.tooltip || ""
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.LeftButton) root.toggle()
+    }
+
+    Row {
+      id: barContent
+      anchors.centerIn: parent
+      spacing: Style.space(6)
+      scale: button.pressScale
+
+      Text {
+        visible: text !== ""
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: button.vertical ? "" : root.percentText
+        color: button.foreground
+        font.family: button.fontFamily
+        font.pixelSize: Style.bar.iconFont
+        renderType: Text.NativeRendering
+      }
+
+      Mark {
+        anchors.verticalCenter: parent.verticalCenter
+        height: Style.bar.iconSize
+        width: Math.round(height * 4 / 3)
+        color: button.foreground
+      }
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(340))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
+
+    content: PanelKeyCatcher {
+      id: keyCatcher
+      property alias linkField: linkField
+      anchors.fill: parent
+      implicitHeight: column.implicitHeight
+      blocked: linkField.activeFocus
+      onMoveRequested: function(dx, dy) {
+        if (!root.cursorActive) { root.cursorActive = true; return }
+        var delta = dx !== 0 ? dx : dy
+        root.actionIndex = Math.max(0, Math.min(1, root.actionIndex + delta))
+      }
+      onActivateRequested: if (root.cursorActive) root.activateCursor()
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+
+      Column {
+        id: column
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        spacing: Style.space(14)
+
+        // ---------- State: the phone, its connection, its battery ----------
+        PanelHero {
+          width: parent.width
+          title: root.phone ? root.phone.name : "No phone"
+          meta: root.stateText(root.phone)
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          iconOpacity: root.connected ? 1.0 : 0.45
+          iconComponent: Component {
+            Mark {
+              implicitWidth: Math.round(implicitHeight * 4 / 3)
+              implicitHeight: Style.font.display
+              color: root.foreground
+            }
+          }
+          trailingControl: Component {
+            Text {
+              textFormat: Text.PlainText
+              visible: root.connected && root.phone.percentage !== null
+              text: root.connected && root.phone.percentage !== null ? root.phone.percentage + "%" : ""
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.displayLarge
+              font.bold: true
+            }
+          }
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.spacing.labelGap
+
+          InfoPair {
+            label: "Clipboard sync"
+            value: root.connected ? (root.phone.clipboard ? "On" : "Off") : "—"
+          }
+
+          Repeater {
+            model: root.others
+            InfoPair {
+              required property var modelData
+              label: modelData.name
+              value: !modelData.connected ? "Not connected"
+                : modelData.percentage !== null ? modelData.percentage + "%" : "Connected"
+            }
+          }
+        }
+
+        PanelSeparator {
+          foreground: root.foreground
+        }
+
+        // ---------- Actions ----------
+        Row {
+          id: actionRow
+          width: parent.width
+          spacing: Style.space(6)
+          readonly property real cellWidth: (width - spacing) / 2
+
+          Button {
+            width: actionRow.cellWidth
+            iconText: "\u{f0121}"
+            text: "Pair a phone"
+            fontSize: Style.font.bodySmall
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
+            bordered: true
+            hasCursor: root.cursorActive && root.actionIndex === 0
+            onClicked: root.pair()
+            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 0 } }
+          }
+
+          Button {
+            width: actionRow.cellWidth
+            enabled: root.connected
+            opacity: enabled ? 1 : 0.45
+            iconText: "\u{f0339}"
+            text: "Send a link"
+            fontSize: Style.font.bodySmall
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
+            bordered: true
+            active: root.linking
+            hasCursor: root.cursorActive && root.actionIndex === 1
+            onClicked: root.linking ? root.stopLink() : root.startLink()
+            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 1 } }
+          }
+        }
+
+        TextField {
+          id: linkField
+          visible: root.linking
+          width: parent.width
+          placeholderText: "https://… then Enter"
+          foreground: root.foreground
+          font.family: root.fontFamily
+          inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
+          onAccepted: root.sendLink(text)
+          Keys.onEscapePressed: root.stopLink()
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: root.linkResult !== ""
+          width: parent.width
+          text: root.linkResult
+          color: root.linkFailed ? root.urgent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.WordWrap
+        }
+      }
+    }
+  }
+
+  // OmniLink's mark, the wire walker: a chameleon on a wire between two
+  // nodes, from packages/icons (108-unit canvas), in one colour.
+  component Mark: Item {
+    id: mark
+    property color color: Commons.Color.foreground
+    // The art spans x 20.75-86 and y 31-80 of the canvas; fit that box.
+    readonly property real fit: Math.min(width / 65.25, height / 49)
+
+    Shape {
+      preferredRendererType: Shape.CurveRenderer
+      transformOrigin: Item.TopLeft
+      scale: mark.fit
+      x: (mark.width - 65.25 * mark.fit) / 2 - 20.75 * mark.fit
+      y: (mark.height - 49 * mark.fit) / 2 - 31 * mark.fit
+
+      ShapePath {
+        fillColor: "transparent"
+        strokeColor: mark.color
+        strokeWidth: 5
+        capStyle: ShapePath.RoundCap
+        PathSvg { path: "M31 75 H79" }
+      }
+      ShapePath {
+        fillColor: mark.color
+        strokeWidth: -1
+        fillRule: ShapePath.OddEvenFill
+        PathSvg {
+          path: "M41 64 C40 48 50 39 61 41 L66 31 L86 51 L79 57 L72 62 C62 66 50 66 41 64 Z "
+            + "M67.5 48.5 a5.5 5.5 0 1 0 11 0 a5.5 5.5 0 1 0 -11 0 Z"
+        }
+      }
+      ShapePath {
+        fillColor: mark.color
+        strokeWidth: -1
+        PathSvg {
+          path: "M25 75 a5 5 0 1 0 10 0 a5 5 0 1 0 -10 0 Z M75 75 a5 5 0 1 0 10 0 a5 5 0 1 0 -10 0 Z "
+            + "M71.7 48.5 a2.3 2.3 0 1 0 4.6 0 a2.3 2.3 0 1 0 -4.6 0 Z"
+        }
+      }
+      ShapePath {
+        fillColor: "transparent"
+        strokeColor: mark.color
+        strokeWidth: 4.5
+        capStyle: ShapePath.RoundCap
+        joinStyle: ShapePath.RoundJoin
+        PathSvg {
+          path: "M50 64 L46 69 L48 74 M68 63 L72 68 L70 74 "
+            + "M43 60 C35 54 23 56 23 63.5 C23 69 31 70 33 65 C34.5 61.5 30.5 60 28.5 62.5"
+        }
+      }
+    }
+  }
+
+  component InfoPair: Row {
+    property string label: ""
+    property string value: ""
+
+    width: parent.width
+    spacing: Style.space(8)
+
+    Text {
+      textFormat: Text.PlainText
+      text: parent.label
+      color: root.foreground
+      opacity: 0.6
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Item { width: Math.max(0, parent.width - parent.children[0].implicitWidth - parent.children[2].implicitWidth - parent.spacing * 2); height: 1 }
+    Text {
+      textFormat: Text.PlainText
+      text: parent.value
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      elide: Text.ElideRight
+    }
   }
 }

@@ -774,6 +774,9 @@ async fn dbus_api() {
     assert_eq!(args.0, phone_id);
     assert!(clipboard_of(&phone_id).await);
     assert_eq!(fake.set(), ["hi"]);
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["phones"][0]["id"], phone_id.as_str());
+    assert_eq!(status["phones"][0]["clipboard"], true);
 
     // Links: an opened one is signalled without its URL; SendLink (and
     // `send-link`, which calls it) pushes OpenUrl to the phone.

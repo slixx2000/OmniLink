@@ -29,6 +29,7 @@ val Coral = Color(0xFFFF8A80) // errors, disconnected (8.3:1)
 // Panel, 4.4:1 on VioletTint, all above the 3:1 needed for icons; never body text on Raised, where it is 4.3:1).
 val Violet = Color(0xFF8B6CFF)
 val VioletTint = Color(0xFF221D33)
+val MintTint = Color(0xFF173A2F) // a switched-on quick action (Paper 10.5:1, Mint 8.0:1, Dim 4.7:1 on it)
 private val Edge = Color(0xFF617069) // control outlines (3.0:1 or more, the non-text minimum)
 
 /** Headings, labels, codes, addresses and status lines. */
@@ -40,11 +41,11 @@ val Mono = FontFamily(
 private val colors = darkColorScheme(
     primary = Mint,
     onPrimary = Ink,
-    primaryContainer = Color(0xFF173A2F),
+    primaryContainer = MintTint,
     onPrimaryContainer = Mint,
     secondary = Mint,
     onSecondary = Ink,
-    secondaryContainer = Color(0xFF173A2F),
+    secondaryContainer = MintTint,
     onSecondaryContainer = Mint,
     tertiary = Amber,
     background = Ink,

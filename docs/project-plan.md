@@ -46,7 +46,7 @@ A native desktop control centre providing:
 -   Connection and troubleshooting information.
 -   Quick actions.
 
-**Proposed UI:** GTK4 with Rust bindings.
+**UI:** Qt Quick (C++ and QML), the way Omarchy's own apps are built; it talks to the daemon over D-Bus with QtDBus and follows the Omarchy theme (chosen 2026-12-07, replacing the proposed GTK4).
 
 ### 2.2 Linux background daemon
 
@@ -203,7 +203,7 @@ points and supersedes the Waybar and Walker items above.
   --------------------- ----------------------
   Linux core            Rust
   Async runtime         Tokio
-  Desktop UI            GTK4
+  Desktop UI            Qt Quick
   Desktop IPC           D-Bus using zbus
   Android               Kotlin
   Android UI            Jetpack Compose
@@ -256,7 +256,7 @@ LINUX DAEMON
           | D-Bus
           |
 LINUX INTEGRATIONS
-  GTK4 desktop UI
+  Qt Quick desktop UI
   Waybar / Walker
   Hyprland
   Notifications
@@ -714,7 +714,7 @@ synchronization. - \[ \] Link sharing. - \[ \] Battery monitoring.
 controls. - \[ \] Basic remote actions. - \[ \] Custom desktop
 shortcuts.
 
-**Applications** - \[ \] GTK4 desktop dashboard. - \[ \] Android
+**Applications** - \[ \] Qt Quick desktop dashboard. - \[ \] Android
 companion. - \[ \] Background Linux daemon. - \[ \] Android background
 connection handling.
 
@@ -878,7 +878,7 @@ Build the communication engine before elaborate interfaces.
 Recommended workstreams:
 
 **Linux engineering** - Rust daemon. - Networking. - Pairing and
-security. - D-Bus. - GTK4 desktop interface.
+security. - D-Bus. - Qt Quick desktop interface.
 
 **Android engineering** - Kotlin application. - Discovery and pairing. -
 Networking. - Background connection handling. - Mobile features.
@@ -895,7 +895,7 @@ synchronization.
 ## 18. Reference documentation
 
 -   Omarchy: https://github.com/omacom/omarchy
--   GTK4 Rust bindings: https://docs.rs/gtk4/latest/gtk4/
+-   Qt Quick: https://doc.qt.io/qt-6/qtquick-index.html
 -   Rust mDNS: https://docs.rs/mdns-sd/latest/mdns_sd/
 -   Android foreground services:
     https://developer.android.com/develop/background-work/services/fgs
@@ -1076,7 +1076,8 @@ with sessions that carry messages in both directions.
         send, ring                20.1                          
 
   4.4   Follow the live theme in  Theme tokens                  candidate
-        GTK4 app and bar widget   (`docs/theming.md`)           
+        the Qt Quick app and bar  (`docs/theming.md`)           
+        widget                                                  
 
   4.5   Clean install and removal Follow the optional-app       building
         with desktop entry,       install pattern               

@@ -15,7 +15,8 @@ pub const INTERFACE: &str = "org.freedesktop.Notifications";
 /// (`packages/desktop-entry/omnilink-pair.desktop`).
 const APP: &str = "OmniLink";
 const DESKTOP_ENTRY: &str = "omnilink-pair";
-const ICON: &str = "phone";
+/// The app icon, `packages/icons/hicolor/scalable/apps/omnilink.svg`.
+const ICON: &str = "omnilink";
 pub const ACCEPT: &str = "accept";
 pub const REJECT: &str = "reject";
 

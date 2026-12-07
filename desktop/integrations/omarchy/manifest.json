@@ -4,7 +4,7 @@
   "name": "OmniLink phone",
   "version": "0.1.0",
   "author": "OmniLink",
-  "description": "Connected phone and its battery, from the OmniLink daemon",
+  "description": "Connected phone, its battery and quick actions, from the OmniLink daemon",
   "kinds": [
     "bar-widget"
   ],
@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "OmniLink phone",
-    "description": "Phone connection and battery; hidden when nothing is paired",
+    "description": "Phone connection and battery, with a popup to pair a phone or send a link; hidden when nothing is paired",
     "category": "Status",
     "defaultSection": "right",
     "allowMultiple": false

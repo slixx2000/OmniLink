@@ -59,10 +59,12 @@ class OmniLinkApp : Application() {
     private val identity: Identity by lazy { loadIdentity() }
     /** This phone's device id, for display. Slow on first use, like [identity]: read it off the main thread. */
     val deviceId: String get() = identity.deviceId
+    /** The name computers know this phone by: what pairing and Hello send. */
+    val deviceName: String = Build.MODEL
     private val own: DeviceInfo by lazy {
         deviceInfo {
             deviceId = identity.deviceId
-            name = Build.MODEL
+            name = deviceName
             type = DeviceType.DEVICE_TYPE_PHONE
             protocolVersion = PROTOCOL_VERSION
         }

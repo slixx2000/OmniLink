@@ -1,7 +1,6 @@
 package dev.omnilink
 
 import android.content.Intent
-import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -82,7 +81,8 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
 
     /** One computer's status word and its colour, as the detail screen shows it. */
     fun forDevice(device: PairedDevice, access: Boolean) = when {
-        !switchable -> "always on" to Mint
+        // Dim: not a choice, so it should not draw the eye like a switch the user turned on.
+        !switchable -> "always on" to Dim
         !enabled(device) -> "off" to Dim
         this == NOTIFICATIONS && !access -> "no access" to Amber
         else -> "on" to Mint
@@ -96,7 +96,6 @@ fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugi
     val paired by app.paired.collectAsState()
     val access by app.notifications.access.collectAsState()
     Page("Plugins", menu) {
-        Text("Built-in features. Each one's page has its switches and settings.", color = Dim, style = MaterialTheme.typography.bodyMedium)
         Rows(Plugin.entries) { plugin ->
             Row(
                 Modifier.fillMaxWidth().clickable { onOpen(plugin) }.heightIn(min = 72.dp).padding(16.dp),
@@ -125,7 +124,7 @@ fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugi
 private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boolean) {
     val on = paired.count(plugin::enabled)
     when {
-        !plugin.switchable -> Dot("always on", Mint)
+        !plugin.switchable -> Dot("always on", Dim)
         paired.isEmpty() -> Dot("no computer paired", Dim)
         on == 0 -> Dot("off", Dim)
         plugin == Plugin.NOTIFICATIONS && !access -> Dot("needs notification access", Amber)
@@ -160,8 +159,8 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
             Plugin.CLIPBOARD -> Explain(
                 "how it works",
                 "Text a computer copies lands on this phone's clipboard. Android lets only the app in front read the " +
-                    "clipboard, so the phone sends its text when you ask: the Send clipboard action on the OmniLink " +
-                    "notification, the Send clipboard Quick Settings tile, or sharing text to Send to computer.",
+                    "clipboard, so the phone sends its text when you ask: Send clipboard on the home screen or on the " +
+                    "OmniLink notification, the Send clipboard Quick Settings tile, or sharing text to Send to computer.",
             )
             Plugin.NOTIFICATIONS -> {
                 SectionLabel("notification access")
@@ -288,7 +287,7 @@ fun SettingsScreen(app: OmniLinkApp, menu: @Composable () -> Unit) {
         SectionLabel("this phone")
         Card {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Field("name", Build.MODEL)
+                Field("name", app.deviceName)
                 Field("id", id?.let { it.take(16).chunked(4).joinToString(" ") + " …" } ?: "…")
             }
         }
@@ -329,10 +328,12 @@ fun AboutScreen(app: OmniLinkApp, version: String, menu: @Composable () -> Unit)
     }
 }
 
-/** Joins the hard-wrapped lines of each paragraph so the text wraps to the screen; all-caps headings keep their line. */
-private fun reflow(text: String) = text.trim().split(Regex("\n\\s*\n")).joinToString("\n\n") { paragraph ->
-    paragraph.lines().map(String::trim).reduce { acc, line ->
-        val last = acc.substringAfterLast('\n')
-        if (last == last.uppercase()) "$acc\n$line" else "$acc $line"
-    }
+/**
+ * Joins the hard-wrapped lines of each paragraph so the text wraps to the screen. An all-caps first line is a
+ * heading and keeps its own line; the dashed rules around the title are dropped, as they would wrap on a phone.
+ */
+internal fun reflow(text: String) = text.trim().split(Regex("\n\\s*\n")).joinToString("\n\n") { paragraph ->
+    val lines = paragraph.lines().map(String::trim).filterNot { it.matches(Regex("-+")) }
+    val heading = lines.first().takeIf { lines.size > 1 && it == it.uppercase() }
+    if (heading == null) lines.joinToString(" ") else heading + "\n" + lines.drop(1).joinToString(" ")
 }

@@ -14,9 +14,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import dev.omnilink.ui.Ink
+import dev.omnilink.ui.MintTint
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
@@ -228,7 +238,7 @@ private fun App(app: OmniLinkApp) {
                         else -> {
                             // An unpaired device's screen falls back to Home.
                             if (target != HOME) LaunchedEffect(target) { route = HOME }
-                            HomeScreen(app, states, menu) { route = DEVICE + it }
+                            HomeScreen(app, states, menu, onPair = { route = PAIR }) { route = DEVICE + it }
                         }
                     }
                 }
@@ -287,7 +297,13 @@ private fun Drawer(version: String, selected: String, onGo: (String) -> Unit) {
 // ---- Home --------------------------------------------------------------------------------------
 
 @Composable
-private fun HomeScreen(app: OmniLinkApp, states: Map<String, LinkState>, menu: @Composable () -> Unit, onOpen: (String) -> Unit) {
+private fun HomeScreen(
+    app: OmniLinkApp,
+    states: Map<String, LinkState>,
+    menu: @Composable () -> Unit,
+    onPair: () -> Unit,
+    onOpen: (String) -> Unit,
+) {
     val paired by app.paired.collectAsState()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -311,11 +327,7 @@ private fun HomeScreen(app: OmniLinkApp, states: Map<String, LinkState>, menu: @
             } else {
                 SectionLabel("computers")
                 paired.forEach { device -> DeviceCard(device, states[device.id]) { onOpen(device.id) } }
-                Spacer(Modifier.size(8.dp))
-                TerminalCard {
-                    Tagline()
-                    Prompt()
-                }
+                QuickActions(app, paired, states, onPair)
             }
         }
     }
@@ -359,24 +371,105 @@ private fun DeviceCard(device: PairedDevice, state: LinkState?, onOpen: () -> Un
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(device.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 StateLine(state, brief = true)
-                Text(
-                    buildAnnotatedString {
-                        feature("clipboard", device.clipboardSync)
-                        append(" · ")
-                        feature("notifications", device.notificationSync)
-                    },
-                    color = Dim,
-                    style = MaterialTheme.typography.labelMedium,
-                )
             }
             Chevron()
         }
     }
 }
 
-private fun AnnotatedString.Builder.feature(name: String, on: Boolean) {
-    append("$name ")
-    if (on) withStyle(SpanStyle(color = Mint)) { append("on") } else append("off")
+/**
+ * The few things done most often, for one computer: the connected one, or the one picked when several are
+ * paired. Everything else stays on the computer's and the plugins' pages.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: Map<String, LinkState>, onPair: () -> Unit) {
+    val access by app.notifications.access.collectAsState()
+    val context = LocalContext.current
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    val connected = paired.filter { states[it.id] is LinkState.Connected }
+    val device = paired.find { it.id == picked } ?: connected.firstOrNull() ?: paired.first()
+    // Send clipboard goes where the notification action and the tile send it: every connected computer with sync on.
+    val targets = connected.filter { it.clipboardSync }
+    val (sendDetail, sendColor) = when {
+        connected.isEmpty() -> "not connected" to Dim
+        targets.isEmpty() -> "sync is off" to Dim
+        targets.size == 1 -> "to ${targets[0].name}" to Ink
+        else -> "to ${targets.size} computers" to Ink
+    }
+
+    SectionLabel("quick actions")
+    if (paired.size > 1) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            paired.forEach { d ->
+                FilterChip(
+                    selected = d.id == device.id,
+                    onClick = { picked = d.id },
+                    label = { Text(d.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val enabled = targets.isNotEmpty()
+            ActionTile(
+                "->", "Send clipboard", sendDetail, sendColor,
+                Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled) {
+                    context.startActivity(SendClipboardActivity.intent(context))
+                },
+                look = if (enabled) TileLook.PRIMARY else TileLook.DISABLED,
+            )
+            val (word, color) = Plugin.NOTIFICATIONS.forDevice(device, access)
+            ToggleTile("!", "Notifications", word, color, device.notificationSync, Modifier.weight(1f)) {
+                app.setNotificationSync(device.id, it)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ToggleTile("[]", "Clipboard sync", if (device.clipboardSync) "on" else "off", if (device.clipboardSync) Mint else Dim, device.clipboardSync, Modifier.weight(1f)) {
+                app.setClipboardSync(device.id, it)
+            }
+            ActionTile(
+                "+", "Pair", "another computer", Dim,
+                Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(onClick = onPair),
+            )
+        }
+    }
+}
+
+private enum class TileLook { PLAIN, ON, PRIMARY, DISABLED }
+
+@Composable
+private fun ToggleTile(glyph: String, title: String, detail: String, detailColor: Color, on: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) =
+    ActionTile(
+        glyph, title, detail, detailColor,
+        modifier.clip(MaterialTheme.shapes.medium).toggleable(on, role = Role.Switch, onValueChange = onChange),
+        look = if (on) TileLook.ON else TileLook.PLAIN,
+    )
+
+/** A quick action: glyph, name, and its state or why it is unavailable. [modifier] carries the click. */
+@Composable
+private fun ActionTile(glyph: String, title: String, detail: String, detailColor: Color, modifier: Modifier, look: TileLook = TileLook.PLAIN) {
+    val (container, edge) = when (look) {
+        TileLook.PRIMARY -> Mint to Mint
+        TileLook.ON -> MintTint to Mint.copy(alpha = 0.4f)
+        TileLook.PLAIN -> Panel to Line
+        // Unfilled, so it reads as unavailable rather than as one more button.
+        TileLook.DISABLED -> Ink to Line
+    }
+    val (glyphColor, titleColor) = when (look) {
+        TileLook.PRIMARY -> Ink to Ink
+        TileLook.ON -> Mint to Paper
+        TileLook.PLAIN -> Violet to Paper
+        TileLook.DISABLED -> Dim to Dim
+    }
+    Surface(modifier.border(1.dp, edge, MaterialTheme.shapes.medium), shape = MaterialTheme.shapes.medium, color = container) {
+        Column(Modifier.heightIn(min = 88.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(glyph, Modifier.padding(bottom = 6.dp).clearAndSetSemantics {}, color = glyphColor, style = MaterialTheme.typography.titleMedium)
+            Text(title, color = titleColor, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = detailColor, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }
 
 // ---- Pairing -----------------------------------------------------------------------------------

@@ -39,10 +39,13 @@ After rebuilding, `systemctl --user restart omnilink`. Logs: `journalctl --user 
 
 ### Pair a phone
 
-Open **Pair a phone (OmniLink)** from the app launcher, or run `omnilinkd pair`. Either turns pairing mode on in the running daemon until one phone pairs or 2 minutes pass, and shows the computer's addresses for connecting by hand. When the phone asks, a notification "Pair with <phone>?" shows a 6-digit code: choose **Accept** only if the phone shows the same code (closing the notification rejects). "Paired with <phone>" confirms it. To add the launcher entry:
+Open **Pair a phone (OmniLink)** from the app launcher, or run `omnilinkd pair`. Either turns pairing mode on in the running daemon until one phone pairs or 2 minutes pass, and shows the computer's addresses for connecting by hand. When the phone asks, a notification "Pair with <phone>?" shows a 6-digit code: choose **Accept** only if the phone shows the same code (closing the notification rejects). "Paired with <phone>" confirms it. To add the launcher entry and OmniLink's icon (used by the entry and the notifications):
 
 ```bash
 ln -s "$(git rev-parse --show-toplevel)/packages/desktop-entry/omnilink-pair.desktop" ~/.local/share/applications/
+mkdir -p ~/.local/share/icons/hicolor/scalable/apps
+ln -s "$(git rev-parse --show-toplevel)"/packages/icons/hicolor/scalable/apps/omnilink*.svg ~/.local/share/icons/hicolor/scalable/apps/
+gtk-update-icon-cache -q ~/.local/share/icons/hicolor 2>/dev/null || true   # only matters if that theme directory has a cache
 ```
 
 Other programs can drive pairing over D-Bus: `SetPairing`, the `PairingRequested` signal answered with `AnswerPairing`, and `PairingEnded`.
@@ -55,7 +58,7 @@ sudo ufw allow 47821/tcp comment OmniLink
 
 ## Phone status in the Omarchy bar
 
-`desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows the connected phone and its battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
+`desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows OmniLink's chameleon and the connected phone's battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. A click opens a popup in Omarchy's style with the phone's state, battery and clipboard sync, and two actions: **Pair a phone** and **Send a link** (type or paste a link, Enter sends it to the phone). `omarchy-shell omnilink.phone toggle` opens it from a script or key binding. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
 
 ```bash
 cd desktop && cargo build
@@ -65,7 +68,7 @@ omarchy-shell shell rescanPlugins
 omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 ```
 
-`omnilinkd status` prints the same information as JSON for other bars and scripts, e.g. `{"class":"charging","percentage":55,"text":"󰄜 55%󱐋","tooltip":"Pixel: 55%, charging"}`. `omarchy plugin disable omnilink.phone` removes the widget.
+`omnilinkd status` prints the same information as JSON for other bars and scripts, e.g. `{"class":"charging","percentage":55,"text":"󰄜 55%󱐋","tooltip":"Pixel: 55%, charging","phones":[{"id":"…","name":"Pixel","connected":true,"percentage":55,"charging":true,"clipboard":true}]}`. After changing the plugin's QML, run `omarchy-restart-shell`: the shell does not notice edits behind the symlink. `omarchy plugin disable omnilink.phone` removes the widget.
 
 ## Layout
 
@@ -75,7 +78,7 @@ omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 | `protocol/testdata/` | Golden encodings shared by the Rust and Kotlin tests |
 | `desktop/` | Rust workspace: `olp` (generated protocol crate), `omnilinkd` (daemon and its library) |
 | `desktop/integrations/omarchy/` | Omarchy shell bar widget |
-| `packages/` | systemd user service and launcher entry |
+| `packages/` | systemd user service, launcher entry and icons |
 | `android/` | Android companion app (Kotlin, Jetpack Compose) |
 
 ## Prerequisites
