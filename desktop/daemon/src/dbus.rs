@@ -4,19 +4,28 @@
 //! A feature extends it in place: a method or property on `Api`, and, when
 //! daemon state changes on its own (a phone reports its battery), a
 //! `server::Event` variant turned into a signal in `forward`.
+//!
+//! Pairing approval lives here: a request is announced as `PairingRequested`
+//! and as a desktop notification (`notify`) with Accept and Reject; whichever
+//! answers first (`AnswerPairing` or the notification) decides, and the other
+//! is withdrawn.
 
 use crate::{
     battery::Reading,
+    clipboard::Desktop,
     identity::hex,
     link,
+    notify::{self, Reply},
     pairing::Prompt,
     server::{Approver, Daemon, Event},
     wire,
 };
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use futures_util::StreamExt;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::sync::{broadcast::error::RecvError, oneshot};
 use tracing::warn;
@@ -27,12 +36,37 @@ pub const PATH: &str = "/dev/omnilink/Daemon";
 /// For clients; `#[interface]` below needs the literal.
 pub const INTERFACE: &str = "dev.omnilink.Daemon1";
 
-/// Pairing prompts waiting for `AnswerPairing`, by request id.
-type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
+/// A pairing request the D-Bus approver asked about, kept until it ends
+/// (`Event::PairingEnded`).
+struct Request {
+    device_id: String,
+    device_name: String,
+    /// Taken by whichever answer comes first.
+    answer: Option<oneshot::Sender<bool>>,
+    /// The notification asking, while it shows.
+    notification: Option<u32>,
+}
+
+/// By request id.
+type Pending = Arc<Mutex<HashMap<String, Request>>>;
+
+/// Takes the answer and the notification of the request `pick` selects.
+fn take(
+    pending: &Pending,
+    pick: impl Fn(&String, &Request) -> bool,
+) -> (Option<oneshot::Sender<bool>>, Option<u32>) {
+    let mut pending = pending.lock().unwrap();
+    match pending.iter_mut().find(|(id, request)| pick(id, request)) {
+        Some((_, request)) => (request.answer.take(), request.notification.take()),
+        None => (None, None),
+    }
+}
 
 struct Api {
     daemon: Arc<Daemon>,
     pending: Pending,
+    /// How long `SetPairing(true)` lasts if nothing pairs.
+    window: Duration,
 }
 
 #[interface(name = "dev.omnilink.Daemon1")]
@@ -65,19 +99,35 @@ impl Api {
         self.daemon.pairing()
     }
 
-    async fn set_pairing(
-        &self,
-        enabled: bool,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> fdo::Result<()> {
-        self.daemon.set_pairing(enabled);
-        Ok(self.pairing_changed(&emitter).await?)
+    /// On: until one device pairs or the window (2 minutes) passes. The
+    /// `Pairing` property changes when it ends.
+    fn set_pairing(&self, enabled: bool) {
+        if enabled {
+            self.daemon.open_pairing(self.window);
+        } else {
+            self.daemon.set_pairing(false);
+        }
     }
 
-    /// Answers a `PairingRequested` signal: does the code match?
-    fn answer_pairing(&self, request_id: &str, accept: bool) -> fdo::Result<()> {
-        let waiting = self.pending.lock().unwrap().remove(request_id);
-        match waiting.map(|answer| answer.send(accept)) {
+    /// Answers a `PairingRequested` signal: does the code match? Withdraws
+    /// the request's notification.
+    async fn answer_pairing(
+        &self,
+        request_id: &str,
+        accept: bool,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        let name = self
+            .pending
+            .lock()
+            .unwrap()
+            .get(request_id)
+            .map(|r| r.device_name.clone());
+        let (answer, shown) = take(&self.pending, |id, _| id == request_id);
+        if let (Some(id), Some(name)) = (shown, name) {
+            withdraw(bus, &*self.daemon.desktop, id, &name).await;
+        }
+        match answer.map(|answer| answer.send(accept)) {
             Some(Ok(())) => Ok(()),
             _ => Err(fdo::Error::InvalidArgs(format!(
                 "no pending pairing request {request_id}"
@@ -121,6 +171,17 @@ impl Api {
         code: &str,
     ) -> zbus::Result<()>;
 
+    /// A pairing request has ended: `paired`, or rejected on either side,
+    /// timed out or abandoned by the device. Comes before the `Pairing`
+    /// property turns off because of it.
+    #[zbus(signal)]
+    async fn pairing_ended(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        device_name: &str,
+        paired: bool,
+    ) -> zbus::Result<()>;
+
     /// A device reported its battery, or its reading was forgotten because
     /// it disconnected (`known` false).
     #[zbus(signal)]
@@ -151,17 +212,31 @@ fn failed(error: anyhow::Error) -> fdo::Error {
     fdo::Error::Failed(format!("{error:#}"))
 }
 
+/// Closes a pairing request's notification.
+async fn withdraw(bus: &zbus::Connection, desktop: &dyn Desktop, id: u32, device_name: &str) {
+    if let Err(error) = notify::close(bus, id).await {
+        warn!("could not close the pairing notification: {error}");
+    }
+    desktop
+        .dismiss_notification(&notify::request_summary(device_name))
+        .await;
+}
+
 /// Serves the API on the bus `builder` connects to (`Builder::session()` in
-/// the daemon). Keep the returned connection alive; the approver asks D-Bus
-/// clients to confirm pairing codes.
+/// the daemon), and posts notifications on that bus. Keep the returned
+/// connection alive. The approver asks the user to confirm pairing codes in
+/// a notification and D-Bus clients. `window`: how long `SetPairing(true)`
+/// lasts (`server::PAIRING_WINDOW`).
 pub async fn serve(
     daemon: Arc<Daemon>,
     builder: connection::Builder<'_>,
+    window: Duration,
 ) -> Result<(zbus::Connection, Approver)> {
     let pending = Pending::default();
     let api = Api {
         daemon: daemon.clone(),
         pending: pending.clone(),
+        window,
     };
     // A second daemon (a test run, say) must not take over the user's.
     let connection = builder
@@ -172,34 +247,104 @@ pub async fn serve(
         .build()
         .await?;
     let emitter = SignalEmitter::new(&connection, PATH)?.into_owned();
-    tokio::spawn(forward(daemon, emitter.clone()));
+    let desktop = daemon.desktop.clone();
+    tokio::spawn(forward(
+        daemon,
+        emitter.clone(),
+        connection.clone(),
+        pending.clone(),
+    ));
+    tokio::spawn(answer_from_notifications(
+        connection.clone(),
+        pending.clone(),
+    ));
 
+    let bus = connection.clone();
     let approver: Approver = Arc::new(move |prompt: Prompt| {
-        let (pending, emitter) = (pending.clone(), emitter.clone());
+        let (pending, emitter, bus) = (pending.clone(), emitter.clone(), bus.clone());
+        let desktop = desktop.clone();
         Box::pin(async move {
             let request_id = hex(&wire::random::<8>());
             let (answer, answered) = oneshot::channel();
-            {
-                let mut pending = pending.lock().unwrap();
-                // Requests whose pairing timed out are no longer awaited.
-                pending.retain(|_, waiting| !waiting.is_closed());
-                pending.insert(request_id.clone(), answer);
-            }
+            let request = Request {
+                device_id: prompt.device_id.clone(),
+                device_name: prompt.device_name.clone(),
+                answer: Some(answer),
+                notification: None,
+            };
+            pending.lock().unwrap().insert(request_id.clone(), request);
             let asked =
                 Api::pairing_requested(&emitter, &request_id, &prompt.device_name, &prompt.code);
             if let Err(error) = asked.await {
                 warn!("could not ask for pairing approval: {error}");
                 return false;
             }
+            // A task of its own: this future is dropped when the phone gives
+            // up, and a notification posted then must still be recorded (so
+            // it is closed when the request ends) or closed now.
+            let pending = pending.clone();
+            tokio::spawn(async move {
+                let posted = notify::pairing_request(&bus, &prompt.device_name, &prompt.code);
+                let id = match posted.await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        return warn!(
+                            "no desktop notification for the pairing request ({error}); \
+                             it can still be answered over D-Bus (AnswerPairing)"
+                        );
+                    }
+                };
+                let answered = match pending.lock().unwrap().get_mut(&request_id) {
+                    Some(request) if request.answer.is_some() => {
+                        request.notification = Some(id);
+                        false
+                    }
+                    _ => true,
+                };
+                // Answered over D-Bus, or over, while it was on its way.
+                if answered {
+                    withdraw(&bus, &*desktop, id, &prompt.device_name).await;
+                }
+            });
             answered.await.unwrap_or(false)
         })
     });
     Ok((connection, approver))
 }
 
-/// Turns daemon events into signals.
-async fn forward(daemon: Arc<Daemon>, emitter: SignalEmitter<'static>) {
+/// Accept, Reject, or closing a pairing notification answers its request.
+async fn answer_from_notifications(bus: zbus::Connection, pending: Pending) {
+    let mut replies = match notify::replies(&bus).await {
+        Ok(replies) => Box::pin(replies),
+        Err(error) => {
+            warn!("cannot follow desktop notifications: {error}");
+            return;
+        }
+    };
+    while let Some(reply) = replies.next().await {
+        let (id, accept) = match &reply {
+            Reply::Action(id, action) if action == notify::ACCEPT => (*id, true),
+            Reply::Action(id, action) if action == notify::REJECT => (*id, false),
+            Reply::Action(..) => continue,
+            Reply::Closed(id) => (*id, false),
+        };
+        let (answer, _) = take(&pending, |_, request| request.notification == Some(id));
+        if let Some(answer) = answer {
+            let _ = answer.send(accept);
+        }
+    }
+}
+
+/// Turns daemon events into signals, and tells the user how a pairing they
+/// were asked about ended.
+async fn forward(
+    daemon: Arc<Daemon>,
+    emitter: SignalEmitter<'static>,
+    bus: zbus::Connection,
+    pending: Pending,
+) {
     let mut events = daemon.subscribe();
+    let desktop = daemon.desktop.clone();
     drop(daemon);
     loop {
         let sent = match events.recv().await {
@@ -212,10 +357,103 @@ async fn forward(daemon: Arc<Daemon>, emitter: SignalEmitter<'static>) {
             }
             Ok(Event::ClipboardReceived(id)) => Api::clipboard_received(&emitter, &id).await,
             Ok(Event::LinkOpened(id)) => Api::link_opened(&emitter, &id).await,
+            Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
+            Ok(Event::PairingEnded {
+                device_id,
+                name,
+                paired,
+            }) => {
+                let asked: Vec<_> = {
+                    let mut pending = pending.lock().unwrap();
+                    let ended: Vec<_> = pending
+                        .iter()
+                        .filter(|(_, request)| request.device_id == device_id)
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    ended.iter().filter_map(|id| pending.remove(id)).collect()
+                };
+                // Withdraw a request still showing (timed out, or the device
+                // gave up); only requests this approver asked about get a result.
+                for request in &asked {
+                    if let Some(id) = request.notification {
+                        withdraw(&bus, &*desktop, id, &request.device_name).await;
+                    }
+                }
+                if !asked.is_empty() {
+                    let told = notify::pairing_result(&bus, &name, paired).await;
+                    if let Err(error) = told {
+                        warn!("could not post the pairing result: {error}");
+                    }
+                }
+                Api::pairing_ended(&emitter, &device_id, &name, paired).await
+            }
             Err(RecvError::Closed) => return,
         };
         if let Err(error) = sent {
             warn!("D-Bus signal failed: {error}");
+        }
+    }
+}
+
+/// PropertiesChanged for `Pairing`, with its current value.
+async fn pairing_changed(bus: &zbus::Connection) -> zbus::Result<()> {
+    let api = bus.object_server().interface::<_, Api>(PATH).await?;
+    api.get().await.pairing_changed(api.signal_emitter()).await
+}
+
+async fn pairing_property(bus: &zbus::Connection) -> Result<bool> {
+    let props = Some("org.freedesktop.DBus.Properties");
+    let reply = bus
+        .call_method(Some(NAME), PATH, props, "Get", &(INTERFACE, "Pairing"))
+        .await?;
+    let value: zbus::OwnedVariant = reply.body().deserialize()?;
+    Ok(bool::try_from(value)?)
+}
+
+/// `omnilinkd pair`: turns pairing mode on in the running daemon on `bus`,
+/// calls `started`, and waits until pairing mode ends. Returns the name of
+/// the device that paired, or `None` when it ended without one (time ran
+/// out, or it was turned off). The user approves the code in the daemon's
+/// notification, not here.
+pub async fn pair(bus: &zbus::Connection, started: impl FnOnce()) -> Result<Option<String>> {
+    let rule = format!("type='signal',path='{PATH}'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), bus, None).await?;
+    bus.call_method(Some(NAME), PATH, Some(INTERFACE), "SetPairing", &true)
+        .await
+        .context("is the daemon running?")?;
+    started();
+    loop {
+        let Ok(next) = tokio::time::timeout(Duration::from_secs(5), signals.next()).await else {
+            // Quiet for a while: is the daemon still there, still pairing?
+            if !pairing_property(bus)
+                .await
+                .context("the daemon went away")?
+            {
+                return Ok(None);
+            }
+            continue;
+        };
+        let Some(message) = next else {
+            bail!("lost the D-Bus connection");
+        };
+        let message = message?;
+        let body = message.body();
+        match message.header().member().map(|m| m.as_str()) {
+            Some("PairingEnded") => {
+                let (_, name, paired): (String, String, bool) = body.deserialize()?;
+                if paired {
+                    return Ok(Some(name));
+                }
+            }
+            Some("PropertiesChanged") => {
+                type Changed = (String, HashMap<String, zbus::OwnedVariant>, Vec<String>);
+                let (interface, changed, _): Changed = body.deserialize()?;
+                let pairing = changed.get("Pairing").map(|v| bool::try_from(v.clone()));
+                if interface == INTERFACE && matches!(pairing, Some(Ok(false))) {
+                    return Ok(None);
+                }
+            }
+            _ => {}
         }
     }
 }

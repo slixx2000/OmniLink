@@ -10,8 +10,9 @@ On the computer:
 
 ```bash
 cd desktop
-cargo run -p omnilinkd -- --pair      # prints a code when a phone asks to pair; answer y if it matches
-cargo run -p omnilinkd                # normal run, no new pairings accepted
+cargo run -p omnilinkd                # run the daemon
+cargo run -p omnilinkd -- pair        # in another terminal: accept one new phone for 2 minutes
+cargo run -p omnilinkd -- --pair      # development: pairing stays on, codes confirmed on this terminal
 cargo run -p omnilinkd -- devices     # list paired devices
 cargo run -p omnilinkd -- unpair ID   # revoke one (an id prefix is enough)
 cargo run -p omnilinkd -- status      # phone connection and battery, as JSON
@@ -34,7 +35,17 @@ systemctl --user daemon-reload
 systemctl --user enable --now omnilink.service
 ```
 
-After rebuilding, `systemctl --user restart omnilink`. Logs: `journalctl --user -u omnilink`. To pair a new phone while the service runs, there is no desktop UI yet: either stop the service and run `omnilinkd --pair` in a terminal, or use D-Bus (`busctl --user call dev.omnilink.Daemon /dev/omnilink/Daemon dev.omnilink.Daemon1 SetPairing b true`, then answer the `PairingRequested` signal with `AnswerPairing`).
+After rebuilding, `systemctl --user restart omnilink`. Logs: `journalctl --user -u omnilink`.
+
+### Pair a phone
+
+Open **Pair a phone (OmniLink)** from the app launcher, or run `omnilinkd pair`. Either turns pairing mode on in the running daemon until one phone pairs or 2 minutes pass, and shows the computer's addresses for connecting by hand. When the phone asks, a notification "Pair with <phone>?" shows a 6-digit code: choose **Accept** only if the phone shows the same code (closing the notification rejects). "Paired with <phone>" confirms it. To add the launcher entry:
+
+```bash
+ln -s "$(git rev-parse --show-toplevel)/packages/desktop-entry/omnilink-pair.desktop" ~/.local/share/applications/
+```
+
+Other programs can drive pairing over D-Bus: `SetPairing`, the `PairingRequested` signal answered with `AnswerPairing`, and `PairingEnded`.
 
 On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it from your local network; discovery often hands the phone an IPv6 link-local address, so both rules are needed:
 
@@ -65,6 +76,7 @@ omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 | `protocol/testdata/` | Golden encodings shared by the Rust and Kotlin tests |
 | `desktop/` | Rust workspace: `olp` (generated protocol crate), `omnilinkd` (daemon and its library) |
 | `desktop/integrations/omarchy/` | Omarchy shell bar widget |
+| `packages/` | systemd user service and launcher entry |
 | `android/` | Android companion app (Kotlin, Jetpack Compose) |
 
 ## Prerequisites

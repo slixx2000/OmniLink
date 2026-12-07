@@ -5,10 +5,10 @@ use omnilinkd::{
     link,
     pairing::Prompt,
     registry::Registry,
-    server::{self, Approver, Daemon},
+    server::{self, Approver, Daemon, PAIRING_WINDOW},
     status,
 };
-use std::{env, fs, path::PathBuf, sync::Arc};
+use std::{env, fs, path::PathBuf, process::ExitCode, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     net::TcpListener,
@@ -23,8 +23,12 @@ omnilinkd — OmniLink daemon
 Usage:
   omnilinkd [--pair] [--port N] [--name NAME] [--no-mdns]
       Run the daemon. It serves dev.omnilink.Daemon on the D-Bus session bus,
-      where clients turn pairing mode on and confirm codes. With --pair,
-      pairing mode starts on and codes are confirmed on this terminal.
+      where clients turn pairing mode on; codes are confirmed in a desktop
+      notification or over D-Bus. With --pair, pairing mode starts on, stays
+      on, and codes are confirmed on this terminal.
+  omnilinkd pair             Have the running daemon accept one new phone for
+                             up to 2 minutes. Prints how to connect and waits;
+                             confirm the code in the notification that appears.
   omnilinkd id               Print this device's id.
   omnilinkd devices          List paired devices.
   omnilinkd unpair ID        Revoke a paired device (an id prefix is enough).
@@ -67,8 +71,73 @@ fn terminal_approver() -> Approver {
     })
 }
 
+/// The global IPv4 addresses of this computer, with their interfaces, from
+/// `ip` (iproute2). Empty if it is not installed.
+fn ipv4_addresses() -> Vec<String> {
+    let output = std::process::Command::new("ip")
+        .args(["-o", "-4", "addr", "show", "scope", "global"])
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    // "2: wlan0    inet 192.168.1.5/24 brd ... scope global dynamic wlan0 ..."
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace().skip(1);
+            let interface = words.next()?;
+            let address = words.skip_while(|w| *w != "inet").nth(1)?;
+            let address = address.split('/').next()?;
+            Some(format!("{address} ({interface})"))
+        })
+        .collect()
+}
+
+/// `omnilinkd pair`: exit 0 once a phone paired, 1 when pairing mode ended
+/// without one.
+async fn pair_cli(port: u16) -> Result<ExitCode> {
+    let bus = zbus::Connection::session()
+        .await
+        .context("no D-Bus session bus; is the daemon running?")?;
+    let started = || {
+        let minutes = PAIRING_WINDOW.as_secs() / 60;
+        println!("Pairing mode is on for {minutes} minutes, or until a phone pairs.");
+        println!("On the phone, open OmniLink and tap Pair next to this computer.");
+        let addresses = ipv4_addresses();
+        if !addresses.is_empty() {
+            println!("If it is not listed, connect by address (port {port}):");
+            for address in addresses {
+                println!("  {address}");
+            }
+        }
+        println!("Then confirm the code in the notification on this computer.");
+    };
+    let mut hangup = signal(SignalKind::hangup())?;
+    let outcome = tokio::select! {
+        outcome = dbus::pair(&bus, started) => outcome?,
+        // Closing the terminal or Ctrl-C ends pairing mode too.
+        _ = tokio::signal::ctrl_c() => None,
+        _ = hangup.recv() => None,
+    };
+    match outcome {
+        Some(name) => {
+            println!("Paired with {name}");
+            Ok(ExitCode::SUCCESS)
+        }
+        None => {
+            let (dest, path, iface) = (Some(dbus::NAME), dbus::PATH, Some(dbus::INTERFACE));
+            // Already off unless interrupted; turning it off again is harmless.
+            let _ = bus
+                .call_method(dest, path, iface, "SetPairing", &false)
+                .await;
+            println!("Pairing mode ended");
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
@@ -89,13 +158,13 @@ async fn main() -> Result<()> {
             "--name" => name = args.next().context("--name needs a value")?,
             "id" => {
                 println!("{}", Identity::load_or_create(&dir)?.device_id);
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             "devices" => {
                 for (id, device) in registry.list()? {
                     println!("{id}  {}", device.name);
                 }
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             "unpair" => {
                 let prefix = args.next().context("unpair needs a device id")?;
@@ -112,12 +181,12 @@ async fn main() -> Result<()> {
                     [] => bail!("no paired device matches {prefix}"),
                     _ => bail!("{prefix} matches more than one device"),
                 }
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             "status" => {
                 let bus = zbus::Connection::session().await.ok();
                 println!("{}", status::query(bus.as_ref()).await);
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             "send-link" => {
                 let url = args.next().context("send-link needs a URL")?;
@@ -127,11 +196,12 @@ async fn main() -> Result<()> {
                     .context("no D-Bus session bus; is the daemon running?")?;
                 let name = link::request(&bus, &url, prefix.as_deref()).await?;
                 println!("Sent to {name}");
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
+            "pair" => return pair_cli(port).await,
             "-h" | "--help" => {
                 print!("{USAGE}");
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             other => bail!("unknown argument {other}\n\n{USAGE}"),
         }
@@ -158,7 +228,8 @@ async fn main() -> Result<()> {
     tokio::spawn(clipboard::watch(daemon.clone()));
     // Without a session bus (CI, a bare SSH login) the daemon still runs; it
     // just cannot pair unless started with --pair, which answers here instead.
-    let dbus = match dbus::serve(daemon.clone(), zbus::connection::Builder::session()).await {
+    let session = zbus::connection::Builder::session();
+    let dbus = match dbus::serve(daemon.clone(), session, PAIRING_WINDOW).await {
         Ok(served) => Some(served),
         Err(error) => {
             warn!("D-Bus API unavailable: {error}");
@@ -174,8 +245,9 @@ async fn main() -> Result<()> {
     // clipboard watcher) and withdraws the mDNS advertisement.
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
-        result = server::serve(daemon, listener, approver) => result,
-        _ = tokio::signal::ctrl_c() => Ok(()),
-        _ = terminate.recv() => Ok(()),
+        result = server::serve(daemon, listener, approver) => result?,
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
     }
+    Ok(ExitCode::SUCCESS)
 }

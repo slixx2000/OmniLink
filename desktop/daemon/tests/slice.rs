@@ -667,7 +667,8 @@ async fn dbus_api() {
         )
         .with_desktop(fake.clone()),
     );
-    let (_served, approver) = omnilinkd::dbus::serve(desktop.clone(), bus.connect())
+    let window = server::PAIRING_WINDOW;
+    let (_served, approver) = omnilinkd::dbus::serve(desktop.clone(), bus.connect(), window)
         .await
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -682,7 +683,8 @@ async fn dbus_api() {
     let (identity, registry) = phone();
     let phone_id = identity.device_id.clone();
 
-    // Pairing mode is off until a client turns it on.
+    // Pairing mode is off until a client turns it on. No notification
+    // server runs on this bus: pairing still works over D-Bus alone.
     assert!(!pairing_mode(&client).await);
     call(&client, "SetPairing", &true).await.unwrap();
     assert!(pairing_mode(&client).await);
@@ -716,6 +718,11 @@ async fn dbus_api() {
     assert!(paired);
     assert_eq!(*phone_code.lock().unwrap(), code);
     signal(&mut signals, "DevicesChanged").await;
+    let ended = signal(&mut signals, "PairingEnded").await;
+    let args: (String, String, bool) = ended.body().deserialize().unwrap();
+    assert_eq!(args, (phone_id.clone(), "phone".into(), true));
+    // One device paired, so pairing mode is over.
+    assert!(!pairing_mode(&client).await);
     assert_eq!(
         devices(&client).await,
         vec![(phone_id.clone(), "phone".into(), false)]
@@ -816,4 +823,343 @@ async fn dbus_api() {
     assert!(conn.receive::<v1::Pong>(&registry).await.is_err());
     assert!(!registry.is_trusted(&desktop.identity.device_id));
     assert!(call(&client, "Unpair", &phone_id).await.is_err());
+}
+
+/// What the daemon asked of the fake notification server.
+#[derive(Debug)]
+enum Call {
+    Notify(Notification),
+    Close(u32),
+}
+
+#[derive(Debug)]
+struct Notification {
+    id: u32,
+    app: String,
+    replaces: u32,
+    summary: String,
+    body: String,
+    actions: Vec<String>,
+    hints: std::collections::HashMap<String, zbus::OwnedVariant>,
+    expire: i32,
+}
+
+/// Stands in for the desktop's `org.freedesktop.Notifications`.
+struct FakeNotifications {
+    calls: tokio::sync::mpsc::UnboundedSender<Call>,
+    next_id: std::sync::atomic::AtomicU32,
+}
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl FakeNotifications {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app: String,
+        replaces: u32,
+        _icon: String,
+        summary: String,
+        body: String,
+        actions: Vec<String>,
+        hints: std::collections::HashMap<String, zbus::OwnedVariant>,
+        expire: i32,
+    ) -> u32 {
+        let id = match replaces {
+            0 => {
+                1 + self
+                    .next_id
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            }
+            id => id,
+        };
+        let notification = Notification {
+            id,
+            app,
+            replaces,
+            summary,
+            body,
+            actions,
+            hints,
+            expire,
+        };
+        self.calls.send(Call::Notify(notification)).unwrap();
+        id
+    }
+
+    async fn close_notification(
+        &self,
+        id: u32,
+        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.calls.send(Call::Close(id)).unwrap();
+        Ok(Self::notification_closed(&emitter, id, 3).await?)
+    }
+
+    #[zbus(signal)]
+    async fn notification_closed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        reason: u32,
+    ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn action_invoked(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        action: &str,
+    ) -> zbus::Result<()>;
+}
+
+/// A daemon serving D-Bus on a private bus that also has a fake
+/// notification server. `window`: how long `SetPairing(true)` lasts.
+struct NotifyingDesktop {
+    _bus: Bus,
+    _served: zbus::Connection,
+    _server: zbus::Connection,
+    addr: SocketAddr,
+    client: zbus::Connection,
+    emitter: zbus::object_server::SignalEmitter<'static>,
+    calls: tokio::sync::mpsc::UnboundedReceiver<Call>,
+}
+
+impl NotifyingDesktop {
+    async fn start(window: Duration) -> Option<Self> {
+        let Some(bus) = Bus::start() else {
+            eprintln!("dbus-daemon not installed; skipping");
+            return None;
+        };
+        let (calls, received) = tokio::sync::mpsc::unbounded_channel();
+        let fake = FakeNotifications {
+            calls,
+            next_id: Default::default(),
+        };
+        let path = "/org/freedesktop/Notifications";
+        let server = bus
+            .connect()
+            .name("org.freedesktop.Notifications")
+            .serve_at(path, fake)
+            .build()
+            .await
+            .unwrap();
+        let emitter = zbus::object_server::SignalEmitter::new(&server, path)
+            .unwrap()
+            .into_owned();
+        let dir = temp_dir();
+        let desktop = Arc::new(
+            Daemon::new(
+                Identity::load_or_create(&dir).unwrap(),
+                Registry::new(dir.join("devices.json")),
+                "desktop".into(),
+            )
+            .with_desktop(Arc::new(FakeDesktop::default())),
+        );
+        let (served, approver) = omnilinkd::dbus::serve(desktop.clone(), bus.connect(), window)
+            .await
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(server::serve(desktop, listener, approver));
+        let client = bus.connect().build().await.unwrap();
+        Some(Self {
+            _bus: bus,
+            _served: served,
+            _server: server,
+            addr,
+            client,
+            emitter,
+            calls: received,
+        })
+    }
+
+    async fn next_call(&mut self) -> Call {
+        timeout(Duration::from_secs(5), self.calls.recv())
+            .await
+            .expect("no call to the notification server")
+            .unwrap()
+    }
+
+    async fn next_notification(&mut self) -> Notification {
+        match self.next_call().await {
+            Call::Notify(notification) => notification,
+            call => panic!("expected a notification, got {call:?}"),
+        }
+    }
+
+    /// A new phone asks to pair and accepts on its side; returns the task
+    /// (paired?, the code it showed) and the notification the user got.
+    async fn phone_asks(&mut self) -> (tokio::task::JoinHandle<(bool, String)>, Notification) {
+        let addr = self.addr;
+        let phone = tokio::spawn(async move {
+            let (identity, registry) = phone();
+            let mut conn = Connection::connect(&identity, "phone", addr).await.unwrap();
+            let code = Arc::new(Mutex::new(String::new()));
+            let shown = code.clone();
+            let paired = conn
+                .pair(&registry, |prompt| async move {
+                    *shown.lock().unwrap() = prompt.code;
+                    true
+                })
+                .await
+                .unwrap_or(false);
+            let code = code.lock().unwrap().clone();
+            (paired, code)
+        });
+        let request = self.next_notification().await;
+        (phone, request)
+    }
+
+    /// The result notification that follows a request.
+    async fn result(&mut self, expected: &str) {
+        let result = self.next_notification().await;
+        assert_eq!(result.summary, expected);
+        assert_eq!(result.replaces, 0);
+        assert!(result.actions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn pairing_is_approved_in_a_notification() {
+    let Some(mut desktop) = NotifyingDesktop::start(Duration::from_secs(30)).await else {
+        return;
+    };
+    let client = desktop.client.clone();
+
+    // `omnilinkd pair` turns pairing mode on and waits for a phone.
+    let waiting = tokio::spawn(async move { omnilinkd::dbus::pair(&client, || ()).await });
+    timeout(Duration::from_secs(5), async {
+        while !pairing_mode(&desktop.client).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // The request: critical, never expires, the phone's code, two actions.
+    let (phone, request) = desktop.phone_asks().await;
+    assert_eq!(request.app, "OmniLink");
+    assert_eq!(request.replaces, 0);
+    assert_eq!(request.summary, "Pair with phone?");
+    assert_eq!(request.actions, ["accept", "Accept", "reject", "Reject"]);
+    assert_eq!(request.expire, 0);
+    assert_eq!(u8::try_from(request.hints["urgency"].clone()).unwrap(), 2);
+    let entry = String::try_from(request.hints["desktop-entry"].clone()).unwrap();
+    assert_eq!(entry, "omnilink-pair");
+
+    // Accept, then the server closes it, as real ones do.
+    let emitter = &desktop.emitter.clone();
+    FakeNotifications::action_invoked(emitter, request.id, "accept")
+        .await
+        .unwrap();
+    FakeNotifications::notification_closed(emitter, request.id, 2)
+        .await
+        .unwrap();
+    let (paired, code) = phone.await.unwrap();
+    assert!(paired);
+    assert!(
+        request.body.contains(&format!("Code {code}")),
+        "{}",
+        request.body
+    );
+    desktop.result("Paired with phone").await;
+    // One phone paired: pairing mode is over and `pair` reports it.
+    let outcome = timeout(Duration::from_secs(5), waiting).await.unwrap();
+    assert_eq!(outcome.unwrap().unwrap().as_deref(), Some("phone"));
+    assert!(!pairing_mode(&desktop.client).await);
+
+    // Reject: not paired, and pairing mode stays on.
+    call(&desktop.client, "SetPairing", &true).await.unwrap();
+    let (phone, request) = desktop.phone_asks().await;
+    FakeNotifications::action_invoked(emitter, request.id, "reject")
+        .await
+        .unwrap();
+    assert!(!phone.await.unwrap().0);
+    desktop.result("Pairing with phone was cancelled").await;
+    assert!(pairing_mode(&desktop.client).await);
+
+    // Closed without choosing: rejected.
+    let (phone, request) = desktop.phone_asks().await;
+    FakeNotifications::notification_closed(emitter, request.id, 2)
+        .await
+        .unwrap();
+    assert!(!phone.await.unwrap().0);
+    desktop.result("Pairing with phone was cancelled").await;
+
+    // Answered over D-Bus: the notification is withdrawn.
+    let rule = format!("type='signal',interface='{IFACE}',member='PairingRequested'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), &desktop.client, None)
+        .await
+        .unwrap();
+    let (phone, request) = desktop.phone_asks().await;
+    let asked = signal(&mut signals, "PairingRequested").await;
+    let (request_id, _, _): (String, String, String) = asked.body().deserialize().unwrap();
+    call(
+        &desktop.client,
+        "AnswerPairing",
+        &(request_id.as_str(), true),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(desktop.next_call().await, Call::Close(id) if id == request.id));
+    assert!(phone.await.unwrap().0);
+    desktop.result("Paired with phone").await;
+    assert!(!pairing_mode(&desktop.client).await);
+}
+
+#[tokio::test]
+async fn phone_cancelling_withdraws_the_request() {
+    let Some(mut desktop) = NotifyingDesktop::start(Duration::from_secs(30)).await else {
+        return;
+    };
+    call(&desktop.client, "SetPairing", &true).await.unwrap();
+    // The phone's user rejects the code while the desktop's is still asking:
+    // the request is withdrawn at once.
+    let addr = desktop.addr;
+    let (reject, rejected) = tokio::sync::oneshot::channel::<()>();
+    let phone = tokio::spawn(async move {
+        let (identity, registry) = phone();
+        let mut conn = Connection::connect(&identity, "phone", addr).await.unwrap();
+        let approve = |_| async {
+            let _ = rejected.await;
+            false
+        };
+        conn.pair(&registry, approve).await.unwrap()
+    });
+    let request = desktop.next_notification().await;
+    // Time for the daemon to get the notification's id back.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    reject.send(()).unwrap();
+    assert!(!phone.await.unwrap());
+    assert!(matches!(desktop.next_call().await, Call::Close(id) if id == request.id));
+    desktop.result("Pairing with phone was cancelled").await;
+    assert!(pairing_mode(&desktop.client).await);
+
+    // The phone accepts, then goes away before the desktop answers.
+    let (phone, request) = desktop.phone_asks().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    phone.abort();
+    assert!(matches!(desktop.next_call().await, Call::Close(id) if id == request.id));
+    desktop.result("Pairing with phone was cancelled").await;
+}
+
+#[tokio::test]
+async fn pairing_mode_ends_after_its_window() {
+    let Some(desktop) = NotifyingDesktop::start(Duration::from_millis(300)).await else {
+        return;
+    };
+    // Well before `pair`'s 5 s fallback check: PropertiesChanged ended it.
+    let outcome = timeout(
+        Duration::from_secs(3),
+        omnilinkd::dbus::pair(&desktop.client, || ()),
+    )
+    .await
+    .expect("pairing mode did not end");
+    assert_eq!(outcome.unwrap(), None);
+    assert!(!pairing_mode(&desktop.client).await);
+
+    // A request after the window is declined.
+    let (identity, registry) = phone();
+    let mut conn = Connection::connect(&identity, "phone", desktop.addr)
+        .await
+        .unwrap();
+    assert!(conn.pair(&registry, |_| async { true }).await.is_err());
 }

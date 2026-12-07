@@ -64,7 +64,9 @@ Pairing proves to both users that nobody sits between the two devices, using a s
 
 Because the initiator commits before seeing the responder's nonce, an attacker relaying between the devices cannot search for values that make the two codes match; each attempt succeeds with probability one in a million and is visible to the users as a mismatch.
 
-The daemon accepts pairing requests only while pairing mode is on: turned on over D-Bus (`SetPairing`), or from the start with `--pair`. Otherwise it answers `PairingResponse{accepted: false}`.
+The daemon accepts pairing requests only while pairing mode is on. Otherwise it answers `PairingResponse{accepted: false}`. Pairing mode is turned on over D-Bus (`SetPairing(true)`, which `omnilinkd pair` and the "Pair a phone (OmniLink)" launcher entry call) and then lasts until one device pairs successfully or 2 minutes pass, whichever comes first; a rejected or failed attempt does not end it. `SetPairing(false)` ends it early. With `--pair` (development) it is on from the start and stays on. A request already in progress when pairing mode ends runs to its end (at most 2 minutes).
+
+On the desktop the user confirms the code in a desktop notification (`org.freedesktop.Notifications`, critical urgency, no expiry) titled "Pair with <name>?" with the code in the body and Accept and Reject buttons; closing it without choosing rejects. Local D-Bus clients get `PairingRequested` and may answer with `AnswerPairing` instead; whichever answer comes first counts and the notification is closed. The daemon keeps reading the connection while it waits for its user, so when the phone's `PairingConfirm{false}` arrives first, or the phone disconnects, the desktop prompt is withdrawn at once (the daemon still sends its own `PairingConfirm{false}` after a rejection). Every request then ends with a notification "Paired with <name>" or "Pairing with <name> was cancelled", and the D-Bus signal `PairingEnded(id, name, paired)`. Without a notification server pairing still works through D-Bus.
 
 ## Session
 

@@ -13,6 +13,7 @@ pub mod dbus;
 pub mod discovery;
 pub mod identity;
 pub mod link;
+pub mod notify;
 pub mod pairing;
 pub mod registry;
 pub mod server;

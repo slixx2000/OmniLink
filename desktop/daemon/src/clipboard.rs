@@ -71,6 +71,11 @@ pub trait Desktop: Send + Sync {
     /// Opens `url`, already checked by `link::validate`, in the default
     /// browser.
     fn open_url<'a>(&'a self, url: &'a str) -> Pending<'a, Result<()>>;
+    /// Takes a notification we closed off the screen where closing is not
+    /// enough (`Wayland` on Omarchy). Nothing by default.
+    fn dismiss_notification<'a>(&'a self, _summary: &'a str) -> Pending<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 #[derive(Default)]
@@ -293,6 +298,17 @@ impl Desktop for Wayland {
                 ensure!(status.success(), "xdg-open failed: {status}");
             }
             Ok(())
+        })
+    }
+
+    /// Omarchy's notification server leaves a card on screen when its sender
+    /// closes it, without its buttons, and a critical one never expires.
+    fn dismiss_notification<'a>(&'a self, summary: &'a str) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let args = ["-q", "notifications", "dismiss", summary];
+            if on_path("omarchy-shell") {
+                self.output("omarchy-shell", &args).await;
+            }
         })
     }
 

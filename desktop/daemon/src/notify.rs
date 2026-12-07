@@ -1,0 +1,111 @@
+//! Desktop notifications: a client of `org.freedesktop.Notifications` on the
+//! session bus. The daemon asks the user to approve a pairing code in one
+//! (`dbus.rs` wires it to the pairing approver), so a phone pairs without a
+//! terminal.
+
+use futures_util::{Stream, StreamExt};
+use std::collections::HashMap;
+use zbus::Variant;
+
+pub const NAME: &str = "org.freedesktop.Notifications";
+pub const PATH: &str = "/org/freedesktop/Notifications";
+pub const INTERFACE: &str = "org.freedesktop.Notifications";
+/// The sender's name, and the `desktop-entry` hint naming the launcher entry
+/// (`packages/desktop-entry/omnilink-pair.desktop`).
+const APP: &str = "OmniLink";
+const DESKTOP_ENTRY: &str = "omnilink-pair";
+const ICON: &str = "phone";
+pub const ACCEPT: &str = "accept";
+pub const REJECT: &str = "reject";
+
+/// A new notification. Critical ones never expire on their own and have
+/// the server's urgent look.
+async fn notify(
+    bus: &zbus::Connection,
+    summary: &str,
+    body: &str,
+    actions: &[&str],
+    critical: bool,
+) -> zbus::Result<u32> {
+    let mut hints = HashMap::from([("desktop-entry", Variant::from(DESKTOP_ENTRY))]);
+    if critical {
+        hints.insert("urgency", Variant::from(2u8));
+    }
+    let expire: i32 = if critical { 0 } else { -1 };
+    let args = (APP, 0u32, ICON, summary, body, actions, hints, expire);
+    let reply = bus
+        .call_method(Some(NAME), PATH, Some(INTERFACE), "Notify", &args)
+        .await?;
+    reply.body().deserialize()
+}
+
+/// Asks whether `code` matches the one on the device, with Accept and Reject.
+/// The body mentions "code" next to it, which also lets Omarchy's
+/// notification server show it through Do Not Disturb as a verification code.
+pub async fn pairing_request(
+    bus: &zbus::Connection,
+    device_name: &str,
+    code: &str,
+) -> zbus::Result<u32> {
+    let summary = request_summary(device_name);
+    let body = format!("Code {code}\nAccept only if the phone shows the same code.");
+    let actions = [ACCEPT, "Accept", REJECT, "Reject"];
+    notify(bus, &summary, &body, &actions, true).await
+}
+
+pub fn request_summary(device_name: &str) -> String {
+    format!("Pair with {device_name}?")
+}
+
+/// Tells how a pairing ended.
+pub async fn pairing_result(
+    bus: &zbus::Connection,
+    device_name: &str,
+    paired: bool,
+) -> zbus::Result<u32> {
+    let summary = if paired {
+        format!("Paired with {device_name}")
+    } else {
+        format!("Pairing with {device_name} was cancelled")
+    };
+    notify(bus, &summary, "", &[], false).await
+}
+
+pub async fn close(bus: &zbus::Connection, id: u32) -> zbus::Result<()> {
+    bus.call_method(Some(NAME), PATH, Some(INTERFACE), "CloseNotification", &id)
+        .await?;
+    Ok(())
+}
+
+/// What the user did with a notification.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// Chose an action (`ActionInvoked`).
+    Action(u32, String),
+    /// It closed (`NotificationClosed`): dismissed, expired or closed by us.
+    Closed(u32),
+}
+
+/// Every notification's replies, ours among them; callers match the ids.
+// ponytail: not filtered by sender, so any session-bus client could forge
+// one; it could call AnswerPairing just as well. Filter on the server's
+// unique name if the D-Bus API ever gets access control.
+pub async fn replies(bus: &zbus::Connection) -> zbus::Result<impl Stream<Item = Reply> + use<>> {
+    let rule = format!("type='signal',interface='{INTERFACE}',path='{PATH}'");
+    let signals = zbus::MessageStream::for_match_rule(rule.as_str(), bus, None).await?;
+    Ok(signals.filter_map(|message| async move {
+        let message = message.ok()?;
+        let body = message.body();
+        match message.header().member()?.as_str() {
+            "ActionInvoked" => {
+                let (id, action): (u32, String) = body.deserialize().ok()?;
+                Some(Reply::Action(id, action))
+            }
+            "NotificationClosed" => {
+                let (id, _reason): (u32, u32) = body.deserialize().ok()?;
+                Some(Reply::Closed(id))
+            }
+            _ => None,
+        }
+    }))
+}

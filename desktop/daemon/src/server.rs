@@ -12,10 +12,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
     pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -30,6 +27,8 @@ use tracing::{info, warn};
 /// A peer that sends nothing for this long is considered gone. Clients ping
 /// every `client::PING_INTERVAL`.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long pairing mode lasts when turned on over D-Bus if no device pairs.
+pub const PAIRING_WINDOW: Duration = Duration::from_secs(120);
 /// Pairing waits on two humans.
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 /// Outgoing messages queued per session before `send_to` waits.
@@ -51,6 +50,25 @@ pub enum Event {
     ClipboardReceived(String),
     /// A link from this device's `OpenUrl` was opened.
     LinkOpened(String),
+    /// Pairing mode turned on or off.
+    Pairing(bool),
+    /// A pairing request that pairing mode let in has ended: the device
+    /// paired, or the code was rejected on either side, the request timed
+    /// out or the device hung up.
+    PairingEnded {
+        device_id: String,
+        name: String,
+        paired: bool,
+    },
+}
+
+#[derive(Default)]
+struct PairingMode {
+    on: bool,
+    /// Ends when a device pairs (`Daemon::open_pairing`).
+    once: bool,
+    /// Bumped on every change, so a stale window timer does nothing.
+    generation: u64,
 }
 
 /// A live connection to a paired device.
@@ -66,7 +84,7 @@ pub struct Daemon {
     pub identity: Identity,
     pub registry: Registry,
     pub name: String,
-    pairing: AtomicBool,
+    pairing: Mutex<PairingMode>,
     sessions: Mutex<HashMap<String, Session>>,
     events: broadcast::Sender<Event>,
     pub battery: battery::Readings,
@@ -83,7 +101,7 @@ impl Daemon {
             identity,
             registry,
             name,
-            pairing: AtomicBool::new(false),
+            pairing: Mutex::default(),
             sessions: Mutex::default(),
             events: broadcast::channel(16).0,
             battery: battery::Readings::default(),
@@ -105,13 +123,56 @@ impl Daemon {
 
     /// Whether pairing requests are answered. Off, they are declined.
     pub fn pairing(&self) -> bool {
-        self.pairing.load(Ordering::Relaxed)
+        self.pairing.lock().unwrap().on
     }
 
-    // ponytail: stays on until turned off. Add an auto-off timer if users
-    // leave it on; each pairing still needs the code confirmed on both sides.
+    /// Pairing mode on until turned off (`--pair`, tests), or off.
     pub fn set_pairing(&self, enabled: bool) {
-        self.pairing.store(enabled, Ordering::Relaxed);
+        if enabled {
+            self.start_pairing(false);
+        } else {
+            self.end_pairing(|_| true);
+        }
+    }
+
+    /// Pairing mode for one device (D-Bus `SetPairing`): on until a device
+    /// pairs or `window` passes, whichever comes first.
+    pub fn open_pairing(self: &Arc<Self>, window: Duration) {
+        let generation = self.start_pairing(true);
+        let daemon = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(window).await;
+            if let Some(daemon) = daemon.upgrade() {
+                daemon.end_pairing(|mode| mode.generation == generation);
+            }
+        });
+    }
+
+    fn start_pairing(&self, once: bool) -> u64 {
+        let mut mode = self.pairing.lock().unwrap();
+        let was_on = mode.on;
+        mode.on = true;
+        mode.once = once;
+        mode.generation += 1;
+        let generation = mode.generation;
+        drop(mode);
+        if !was_on {
+            self.emit(Event::Pairing(true));
+        }
+        generation
+    }
+
+    /// Turns pairing mode off if it is on and `ends` says so.
+    fn end_pairing(&self, ends: impl FnOnce(&PairingMode) -> bool) {
+        let mut mode = self.pairing.lock().unwrap();
+        if !mode.on || !ends(&mode) {
+            return;
+        }
+        mode.on = false;
+        mode.once = false;
+        mode.generation += 1;
+        drop(mode);
+        self.emit(Event::Pairing(false));
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -285,22 +346,42 @@ async fn handle(
             wire::send(&mut stream, own_id, &first.message_id, &declined).await?;
             return Ok(());
         }
-        let request = wire::unpack(&first)?;
-        let pairing = pairing::respond(
-            &mut stream,
-            request,
-            &own,
-            &daemon.identity.cert_der,
-            &peer_cert,
-            |prompt| approver(prompt),
-        );
-        let Some(peer) = timeout(PAIRING_TIMEOUT, pairing).await?? else {
+        let request: v1::PairingRequest = wire::unpack(&first)?;
+        let name = request.device.clone().unwrap_or_default().name;
+        let outcome = async {
+            let pairing = pairing::respond(
+                &mut stream,
+                request,
+                &own,
+                &daemon.identity.cert_der,
+                &peer_cert,
+                |prompt| approver(prompt),
+            );
+            let peer = timeout(PAIRING_TIMEOUT, pairing).await??;
+            if let Some(peer) = &peer {
+                daemon.registry.trust(&peer_id, &peer.name)?;
+            }
+            anyhow::Ok(peer.is_some())
+        }
+        .await;
+        let paired = matches!(outcome, Ok(true));
+        if paired {
+            info!(peer = %peer_id, %name, "paired");
+            daemon.emit(Event::DevicesChanged);
+        }
+        // Before pairing mode ends, so `omnilinkd pair` learns why it ended.
+        daemon.emit(Event::PairingEnded {
+            device_id: peer_id.clone(),
+            name,
+            paired,
+        });
+        if paired {
+            daemon.end_pairing(|mode| mode.once);
+        }
+        if !outcome? {
             info!(peer = %peer_id, "pairing rejected");
             return Ok(());
-        };
-        daemon.registry.trust(&peer_id, &peer.name)?;
-        info!(peer = %peer_id, name = %peer.name, "paired");
-        daemon.emit(Event::DevicesChanged);
+        }
         first = timeout(IDLE_TIMEOUT, wire::read(&mut stream)).await??;
     }
 

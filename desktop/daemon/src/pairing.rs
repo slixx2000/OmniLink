@@ -138,10 +138,42 @@ where
         device_name: peer.name.clone(),
         code: code(peer_cert, own_cert, &reveal.nonce, &nonce),
     };
-    let accepted = approve(prompt).await;
-    Ok(confirm(stream, &own.device_id, accepted)
-        .await?
-        .then_some(peer))
+    // The initiator sends its confirmation when its user answers and then
+    // waits for ours, so keep reading while our user decides: a rejection or
+    // a hang-up withdraws our prompt at once instead of leaving it up until
+    // answered or timed out. (A select drops the losing branch's future, so
+    // dropping `ours` cancels the prompt.)
+    let (mut reader, mut writer) = tokio::io::split(&mut *stream);
+    let mut ours = Box::pin(async {
+        let accepted = approve(prompt).await;
+        let confirm = v1::PairingConfirm {
+            confirmed: accepted,
+        };
+        wire::send(&mut writer, &own.device_id, "", &confirm).await?;
+        anyhow::Ok(accepted)
+    });
+    let theirs = tokio::select! {
+        theirs = read_confirm(&mut reader) => theirs?,
+        ours = &mut ours => return Ok((ours? && read_confirm(&mut reader).await?).then_some(peer)),
+    };
+    let paired = if theirs {
+        tokio::select! {
+            ours = &mut ours => ours?,
+            _ = wire::read(&mut reader) => bail!("the device left before the pairing was confirmed"),
+        }
+    } else {
+        // Still answer, so the initiator is not left waiting.
+        drop(ours);
+        let reject = v1::PairingConfirm { confirmed: false };
+        wire::send(&mut writer, &own.device_id, "", &reject).await?;
+        false
+    };
+    Ok(paired.then_some(peer))
+}
+
+async fn read_confirm<R: AsyncRead + Unpin>(reader: &mut R) -> Result<bool> {
+    let theirs: v1::PairingConfirm = wire::unpack(&wire::read(reader).await?)?;
+    Ok(theirs.confirmed)
 }
 
 #[cfg(test)]
