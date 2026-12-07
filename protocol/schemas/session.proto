@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package olp.v1;
+
+import "device.proto";
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// First message in each direction on a connection between paired devices.
+// device.device_id must equal the fingerprint of the sender's TLS certificate.
+message Hello {
+  DeviceInfo device = 1;
+}
+
+// Liveness check. The receiver answers with Pong, request_id set to the
+// Ping's message_id.
+message Ping {}
+
+message Pong {}

@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package olp.v1;
+
+import "device.proto";
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Pairing runs over a TLS 1.3 connection in which both sides presented a
+// self-signed certificate that the other does not yet trust. It proves to
+// both users that no one sits between the two devices, using a short
+// authentication string with a commitment (see docs/protocol.md).
+//
+//   initiator                          responder
+//   PairingRequest{commitment}   ->
+//                                <-    PairingResponse{nonce}
+//   PairingReveal{nonce}         ->
+//   both show the same 6-digit code; each user confirms
+//   PairingConfirm               <->   PairingConfirm
+
+// Sent by the device that initiates pairing.
+message PairingRequest {
+  DeviceInfo device = 1;
+  // SHA-256 of the initiator's 32-byte nonce.
+  bytes commitment = 2;
+}
+
+// Sent by the device that receives a PairingRequest.
+message PairingResponse {
+  // False when the responder is not accepting pairing requests.
+  bool accepted = 1;
+  DeviceInfo device = 2;
+  // The responder's 32-byte nonce.
+  bytes nonce = 3;
+}
+
+// The initiator's 32-byte nonce, matching PairingRequest.commitment.
+message PairingReveal {
+  bytes nonce = 1;
+}
+
+// Sent by each side once its user has accepted or rejected the code.
+message PairingConfirm {
+  bool confirmed = 1;
+}
+
+// The sender no longer trusts the receiver; stored credentials are invalid.
+message Revoke {}

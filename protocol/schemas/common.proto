@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// OmniLink Protocol version, semantic versioning.
+// Major: breaking. Minor: backward-compatible capabilities. Patch: corrections.
+message ProtocolVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+  uint32 patch = 3;
+}
+
+// Every OLP message travels inside an Envelope.
+message Envelope {
+  // Unique per message; receivers use it for duplicate detection.
+  string message_id = 1;
+  // On a response or Ack: the message_id being answered. Empty otherwise.
+  string request_id = 2;
+  ProtocolVersion protocol_version = 3;
+  // Fully-qualified proto name of the payload, e.g. "olp.v1.DeviceInfo".
+  string message_type = 4;
+  // Device id of the sender.
+  string sender_id = 5;
+  // Unix time in milliseconds.
+  int64 timestamp = 6;
+  // The encoded message named by message_type.
+  bytes payload = 7;
+}
+
+// Acknowledges the message named by Envelope.request_id.
+message Ack {}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_UNSUPPORTED_VERSION = 1;
+  ERROR_CODE_UNSUPPORTED_MESSAGE = 2;
+  ERROR_CODE_UNAUTHORIZED = 3;
+  ERROR_CODE_INVALID = 4;
+  ERROR_CODE_INTERNAL = 5;
+}
+
+// Reports failure of the message named by Envelope.request_id.
+message Error {
+  ErrorCode code = 1;
+  string message = 2;
+}

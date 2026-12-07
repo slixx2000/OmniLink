@@ -1,0 +1,109 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Current state
+
+Phase 1 (connection) is built: discovery, pairing, mutually authenticated TLS sessions, reconnect and revocation work between the Rust daemon and the Android app. Phase 2 foundations on the desktop: sessions carry messages both ways and the daemon has a D-Bus API. No feature (files, clipboard, notifications) exists yet, and there is no desktop UI. `docs/project-plan.md` is the source of truth for scope and roadmap; `docs/protocol.md` describes the protocol as implemented and must be updated with any wire change. Stack choices in the plan that are not yet in the code are still *proposed*.
+
+## Commands
+
+`cargo` lives in `~/.cargo/bin`, which may not be on `PATH` in non-interactive shells.
+
+`````
+# desktop/ (Rust workspace: crates `olp` and `omnilinkd`)
+cargo test                                  # all tests
+cargo test -p olp envelope_matches_golden   # a single test
+cargo fmt --check && cargo clippy --all-targets -- -D warnings
+cargo run -p omnilinkd
+OLP_UPDATE_GOLDEN=1 cargo test -p olp       # rewrite protocol/testdata/envelope.bin after an intended schema change
+
+cargo run -p omnilinkd -- --pair            # also: devices | unpair ID | id; flags --port N --name X --no-mdns
+busctl --user call dev.omnilink.Daemon /dev/omnilink/Daemon dev.omnilink.Daemon1 Devices   # talk to a running daemon
+
+# android/
+./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest --tests 'dev.omnilink.SliceTest'   # a single test class
+`````
+
+`SliceTest` spawns `desktop/target/debug/omnilinkd` and silently skips its daemon tests if that binary is missing, so run `cargo build` in `desktop/` before the Android tests. The daemon honours `XDG_DATA_HOME`; always point it at a scratch directory when running it for a test, never at the user's real data.
+
+The JVM tests cannot exercise the AndroidKeyStore identity or NSD discovery. To check the real app, boot the `Pixel_9` AVD (`~/Android/Sdk/emulator/emulator -avd Pixel_9 -no-window`), install the debug APK, run the daemon with `--pair`, and connect to `10.0.2.2` (the host as seen from the emulator). The emulator cannot see mDNS, so discovery itself needs a real phone.
+
+CI (`.github/workflows/ci.yml`) runs the same Rust and Android commands.
+
+## Protocol code generation
+
+- `protocol/schemas/*.proto` (package `olp.v1`) is the source of truth. Both builds pick up every `.proto` file in that directory; nothing generated is committed.
+- Rust: `desktop/protocol/build.rs` runs prost-build; the code is exposed as `olp::v1`. Needs `protoc` installed.
+- Android: the protobuf Gradle plugin in `android/app/build.gradle.kts` generates Java-lite plus Kotlin DSL builders into package `dev.omnilink.protocol.v1`.
+- `PROTOCOL_VERSION` is defined twice (`desktop/protocol/src/lib.rs` and `android/app/src/main/kotlin/dev/omnilink/net/Wire.kt`) and must change together.
+- Adding a message means: the `.proto`, a constant in `Types` (`Wire.kt`; Kotlin has no generated type names), and handling on both sides. Rust gets the name from `Message::full_name()`.
+- `protocol/testdata/envelope.bin` is a golden encoding checked by a Rust test and a Kotlin test that build the same fixed message. When a schema or the fixed message changes, update both tests and regenerate the file from the Rust side.
+- Never reuse or renumber proto fields.
+
+## What OmniLink is
+
+A local-first Linux–Android device-integration ecosystem (discovery, pairing, file transfer, clipboard/notification sync, remote control). No account, cloud service or internet connection may be required. Omarchy / Arch is the first-class desktop target, but the core must have no Omarchy-only dependencies.
+
+## Architecture
+
+Data flow: Android ⇄ (OLP over mutually authenticated TLS 1.3 on TCP) ⇄ Linux daemon. The phone is always the TLS client; the daemon listens (default port 47821) and advertises `_omnilink._tcp` over mDNS.
+
+**Trust model (read this before touching networking).** Every device has a self-signed certificate; its device id is the SHA-256 fingerprint of that certificate. TLS accepts any certificate on both sides — the "accept anything" verifiers in `desktop/daemon/src/tls.rs` and `android/.../net/Identity.kt` are deliberate, not a bug. Trust is decided after the handshake by looking the peer's fingerprint up in the paired-device list. Pairing puts a device on that list after both users confirm a 6-digit code (commit-then-reveal short authentication string; `pairing.rs` and `Pairing.kt` must compute it identically). An unpaired peer may only send `PairingRequest`.
+
+**Daemon** (`desktop/daemon`, library + `omnilinkd` binary):
+
+- `server.rs` — per-connection state machine: optional pairing, then `Hello`, then the session. A session is a reader loop plus a writer task fed by an mpsc queue; `Daemon` keeps live sessions by device id (`connected()`, `send_to(id, &msg)`, `unpair(id)`), one per device, newest wins. Incoming feature messages go to `server::dispatch`, one statically wired arm per feature. The loop re-checks the registry on every message so revocation cuts live connections. State changes are broadcast as `server::Event`s.
+- `dbus.rs` — `dev.omnilink.Daemon1` at `/dev/omnilink/Daemon` on the session bus (name `dev.omnilink.Daemon`, never taken over from a running daemon): `Devices`, `Unpair`, `SetPairing`/`Pairing`, `AnswerPairing`, signals `DevicesChanged` and `PairingRequested`. A feature adds its method/property to `Api` and, if needed, an `Event` forwarded as a signal. Without a session bus the daemon runs anyway, logging a warning.
+- `client.rs` — the connecting side, used by the integration tests and later for desktop-to-desktop.
+- `registry.rs` — paired devices as a JSON file, re-read on every lookup so `omnilinkd unpair` in another process takes effect without IPC.
+- `server::Approver` is the seam where the user confirms a pairing code: the D-Bus approver (signal + `AnswerPairing`) normally, the terminal prompt in `main.rs` with `--pair` (development, Android `SliceTest`).
+- `tests/slice.rs` runs server and client in-process over loopback; its D-Bus test spawns a private `dbus-daemon` and skips if that binary is missing.
+
+**Android** (`android/app`, single module):
+
+- `net/` is pure JVM (no Android imports) so it can be unit-tested against the real daemon: `OlpConnection` (one TLS connection: pairing, then `openSession()`), `Session` (one reader loop dispatching Pong/Revoke/Error and feature messages to handlers, a Mutex-guarded send path, the 10 s ping), `Link` (keeps a session alive with reconnect and backoff; features use `link.send(type, msg)` and `link.on(type) { envelope -> }`), `Identity`, `Wire`, `Pairing`. Keep it Android-free. `SessionTest` tests dispatch with channels in place of the socket.
+- `Platform.kt` holds the Android implementations: AndroidKeyStore identity, `PrefsTrustStore`, NSD discovery.
+- `LinkService` is a `connectedDevice` foreground service that runs one `Link` per paired device while any is paired, with a low-importance "Connected to …" notification. It is started from `MainActivity.onStart`, after pairing, and by `BootReceiver` (boot and app update), and stops itself when the last device is unpaired. Starting it from the background is not allowed, so `OmniLinkApp.ensureService()` is only called from those places.
+- `OmniLinkApp` holds the shared state as `StateFlow`s (paired devices, link states, pairing prompt) and does pairing and unpairing; `MainActivity` is a single Compose screen over that state.
+- The AndroidKeyStore key must allow `DIGEST_NONE`, or TLS client authentication fails with an unhelpful "I/O error during system call".
+
+Comments starting `ponytail:` mark deliberate shortcuts with their upgrade path (JSON registry → SQLite, SharedPreferences → Room, key file → Secret Service). Follow that convention.
+
+Not built yet, per the plan: the GTK4 app (`desktop/app`, a D-Bus client of the daemon), `desktop/integrations/` (Omarchy shell plugin, Hyprland, PipeWire, V4L2), feature plugins beyond the `dispatch` seam, and the split of Android into feature modules. Create directories when they hold code, not ahead of time.
+
+## Invariants
+
+These come from the plan and constrain every design decision:
+
+- The UI must not own network connections. Closing the UI must not stop the daemon or in-flight operations.
+- mDNS/DNS-SD discovery only finds devices; it is never proof of trust. Advertise only non-sensitive information. QR and manual connection are the fallback when multicast is blocked.
+- Pairing requires explicit approval on both devices. Every connection authenticates the remote device. Unpaired devices get no access to device services, and no unauthenticated remote-command interface may exist.
+- Use established crypto (Rustls, TLS 1.3). No custom cryptographic algorithms.
+- Permissions are per device and per capability. Clipboard and notification sync are opt-in with exclusions. Camera and microphone use needs explicit activation and a visible indicator.
+- File contents go over a separate streaming channel, not inside ordinary messages.
+- Every message uses the common envelope: `message_id`, `request_id`, `protocol_version`, `message_type`, `sender_id`, `timestamp`, `payload`. Messages support acks, timeouts, safe retries and duplicate detection.
+- OLP uses semver and every connection negotiates compatibility. An unsupported capability is disabled gracefully; it must not fail the whole connection.
+- No arbitrary third-party native plugin code in the first release. A sandboxed (possibly WebAssembly) model is deferred until the core is stable.
+- Android must not need Google Play Services for core local-network functionality. Design around background-execution limits and foreground-service types. Minimum Android version (Android 10 proposed) is not finalized.
+- Use real XDG paths for config, data and cache.
+- Normal operation never requires elevated privileges.
+
+## Build order
+
+Start with one vertical slice before any feature work or elaborate UI: discover a device → pair securely → establish an encrypted connection → exchange a test message → reconnect after a network interruption. File transfers and sync come only after that works.
+
+Milestones run M0 (foundation, CI, schemas generating Rust and Kotlin) → M1 (communication) → M2 (files, clipboard, battery, links) → M3 (notifications, media, actions) → M4 (Omarchy integration, Arch package) → M5 (webcam, microphone) → M6 (public release). Webcam and microphone are deliberately out of the 0.1 beta.
+
+## Feature workflow
+
+`docs/project-plan.md` section 20 is the feature backlog. Entries are candidates until the user picks them; do not build an unpicked candidate. Build one feature at a time and finish its gate (schema + Rust/Kotlin protocol tests, a logic test on each side, an end-to-end run on real devices including its failure case, permission gating) before starting the next. Update the status column when a feature changes state.
+
+## Omarchy integration
+
+Omarchy (checked at 4.5.0) no longer uses Waybar, Walker or Mako. Its desktop is a Quickshell "Omarchy shell" with a plugin system; third-party plugins live in `~/.config/omarchy/plugins/<id>/`. OmniLink's bar widget, menu entry and launcher actions are a shell plugin talking to the daemon over D-Bus. The shell docs are not installed with Omarchy; read `docs/omarchy-shell.md` in a checkout of https://github.com/omacom/omarchy (there is one at `~/Projects/omarchy`, possibly stale) and treat the installed code in `/usr/share/omarchy/shell/` as the truth. `~/.config/omarchy/plugins/local.omen-mode/` is a working example of a user bar widget.
+
+Check integration points against the current https://github.com/omacom/omarchy repository and maintainer conventions before writing adapters. Do not imply official Omarchy endorsement or use its branding as OmniLink's identity.
+
+Do not add Co-Authored-By or other Claude attribution to commits or PRs.

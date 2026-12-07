@@ -1,0 +1,103 @@
+package dev.omnilink.net
+
+import com.google.protobuf.ByteString
+import com.google.protobuf.MessageLite
+import dev.omnilink.protocol.v1.Envelope
+import dev.omnilink.protocol.v1.Error
+import dev.omnilink.protocol.v1.ErrorCode
+import dev.omnilink.protocol.v1.ProtocolVersion
+import dev.omnilink.protocol.v1.envelope
+import dev.omnilink.protocol.v1.protocolVersion
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+/**
+ * The protocol version this build speaks. Keep in step with `PROTOCOL_VERSION`
+ * in the Rust `olp` crate; the golden test fails if they drift.
+ */
+val PROTOCOL_VERSION: ProtocolVersion = protocolVersion {
+    major = 0
+    minor = 1
+    patch = 0
+}
+
+/**
+ * Values of Envelope.message_type. Spelled out rather than derived from class
+ * names, which code shrinking would rename.
+ */
+object Types {
+    const val ERROR = "olp.v1.Error"
+    const val HELLO = "olp.v1.Hello"
+    const val PING = "olp.v1.Ping"
+    const val PONG = "olp.v1.Pong"
+    const val PAIRING_REQUEST = "olp.v1.PairingRequest"
+    const val PAIRING_RESPONSE = "olp.v1.PairingResponse"
+    const val PAIRING_REVEAL = "olp.v1.PairingReveal"
+    const val PAIRING_CONFIRM = "olp.v1.PairingConfirm"
+    const val REVOKE = "olp.v1.Revoke"
+}
+
+/** The peer told us we are no longer (or never were) paired with it. */
+class RevokedException : IOException("The other device is no longer paired with this one")
+
+/** Control messages are small. File contents never travel in an Envelope. */
+const val MAX_FRAME = 1024 * 1024
+
+private val random = SecureRandom()
+
+fun randomBytes(size: Int): ByteArray = ByteArray(size).also(random::nextBytes)
+
+fun sha256(vararg parts: ByteArray): ByteArray =
+    MessageDigest.getInstance("SHA-256").apply { parts.forEach(::update) }.digest()
+
+fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+/** The device id belonging to a certificate. */
+fun fingerprint(certDer: ByteArray): String = sha256(certDer).toHex()
+
+/** Wraps [message] in an Envelope. [requestId] is the message being answered, or empty. */
+fun pack(senderId: String, type: String, message: MessageLite, requestId: String = ""): Envelope =
+    envelope {
+        messageId = randomBytes(16).toHex()
+        this.requestId = requestId
+        protocolVersion = PROTOCOL_VERSION
+        messageType = type
+        this.senderId = senderId
+        timestamp = System.currentTimeMillis()
+        payload = message.toByteString()
+    }
+
+/** Framing: a 4-byte big-endian length followed by the encoded Envelope. */
+fun DataOutputStream.writeEnvelope(envelope: Envelope) {
+    val body = envelope.toByteArray()
+    if (body.size > MAX_FRAME) throw IOException("frame too large")
+    writeInt(body.size)
+    write(body)
+    flush()
+}
+
+fun DataInputStream.readEnvelope(): Envelope {
+    val length = readInt()
+    if (length < 0 || length > MAX_FRAME) throw IOException("frame too large: $length bytes")
+    val body = ByteArray(length)
+    readFully(body)
+    return Envelope.parseFrom(body)
+}
+
+/** Returns the payload if the envelope carries [type]; otherwise explains why not. */
+fun Envelope.expect(type: String): ByteString {
+    if (protocolVersion.major != PROTOCOL_VERSION.major) {
+        throw IOException("Unsupported protocol version ${protocolVersion.major}.${protocolVersion.minor}")
+    }
+    if (messageType == Types.REVOKE) throw RevokedException()
+    if (messageType == Types.ERROR && type != Types.ERROR) {
+        val error = Error.parseFrom(payload)
+        if (error.code == ErrorCode.ERROR_CODE_UNAUTHORIZED) throw RevokedException()
+        throw IOException("The other device reported ${error.code}: ${error.message}")
+    }
+    if (messageType != type) throw IOException("expected $type, got $messageType")
+    return payload
+}

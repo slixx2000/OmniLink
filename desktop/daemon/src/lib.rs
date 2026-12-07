@@ -1,0 +1,33 @@
+//! OmniLink daemon library: identity, transport, pairing and sessions.
+//!
+//! Trust model: every device has a self-signed certificate and its device id
+//! is the SHA-256 fingerprint of that certificate. TLS 1.3 with mutual
+//! certificates encrypts every connection; TLS itself accepts any certificate
+//! and the application decides what the peer may do by looking its
+//! fingerprint up in the registry of paired devices.
+
+pub mod client;
+pub mod dbus;
+pub mod discovery;
+pub mod identity;
+pub mod pairing;
+pub mod registry;
+pub mod server;
+pub mod tls;
+pub mod wire;
+
+use olp::v1;
+
+/// Default TCP port. Discovery advertises the real one; this is what a user
+/// types for a manual connection.
+pub const DEFAULT_PORT: u16 = 47821;
+
+pub fn device_info(id: &str, name: &str) -> v1::DeviceInfo {
+    v1::DeviceInfo {
+        device_id: id.into(),
+        name: name.into(),
+        r#type: v1::DeviceType::Desktop as i32,
+        protocol_version: Some(olp::PROTOCOL_VERSION),
+        capabilities: vec![],
+    }
+}

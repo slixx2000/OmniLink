@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package olp.v1;
+
+import "common.proto";
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+enum DeviceType {
+  DEVICE_TYPE_UNSPECIFIED = 0;
+  DEVICE_TYPE_DESKTOP = 1;
+  DEVICE_TYPE_LAPTOP = 2;
+  DEVICE_TYPE_PHONE = 3;
+  DEVICE_TYPE_TABLET = 4;
+}
+
+message DeviceInfo {
+  // Persistent device identity.
+  string device_id = 1;
+  // User-visible name.
+  string name = 2;
+  DeviceType type = 3;
+  ProtocolVersion protocol_version = 4;
+  // Capability identifiers this device supports, e.g. "transfer", "clipboard".
+  // A peer ignores identifiers it does not know.
+  repeated string capabilities = 5;
+}
+
+message BatteryStatus {
+  // 0-100.
+  uint32 percent = 1;
+  bool charging = 2;
+}

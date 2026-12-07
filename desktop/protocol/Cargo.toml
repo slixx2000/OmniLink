@@ -1,0 +1,11 @@
+[package]
+name = "olp"
+description = "OmniLink Protocol messages, generated from protocol/schemas"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+prost.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true

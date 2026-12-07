@@ -1,0 +1,396 @@
+use crate::{
+    device_info,
+    identity::{Identity, fingerprint},
+    pairing::{self, Prompt},
+    registry::Registry,
+    tls, wire,
+};
+use anyhow::{Context, Result, ensure};
+use olp::{Message, Name, v1};
+use std::{
+    collections::{BTreeMap, HashMap},
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncWriteExt, ReadHalf, WriteHalf},
+    net::{TcpListener, TcpStream},
+    sync::{broadcast, mpsc, oneshot},
+    time::timeout,
+};
+use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use tracing::{info, warn};
+
+/// A peer that sends nothing for this long is considered gone. Clients ping
+/// every `client::PING_INTERVAL`.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pairing waits on two humans.
+const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
+/// Outgoing messages queued per session before `send_to` waits.
+const SEND_QUEUE: usize = 64;
+
+/// Asks the local user whether the pairing code matches.
+pub type Approver = Arc<dyn Fn(Prompt) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+/// Something the D-Bus API (or a test) may want to tell its clients about.
+/// A feature whose state changes on its own adds a variant here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A device connected, disconnected, paired or was unpaired.
+    DevicesChanged,
+}
+
+/// A live connection to a paired device.
+struct Session {
+    name: String,
+    outgoing: mpsc::Sender<v1::Envelope>,
+    /// Dropping this ends the connection: a newer one replaced it, or the
+    /// device was unpaired.
+    _stop: oneshot::Sender<()>,
+}
+
+pub struct Daemon {
+    pub identity: Identity,
+    pub registry: Registry,
+    pub name: String,
+    pairing: AtomicBool,
+    sessions: Mutex<HashMap<String, Session>>,
+    events: broadcast::Sender<Event>,
+}
+
+impl Daemon {
+    /// Pairing mode starts off.
+    pub fn new(identity: Identity, registry: Registry, name: String) -> Self {
+        Self {
+            identity,
+            registry,
+            name,
+            pairing: AtomicBool::new(false),
+            sessions: Mutex::default(),
+            events: broadcast::channel(16).0,
+        }
+    }
+
+    pub fn info(&self) -> v1::DeviceInfo {
+        device_info(&self.identity.device_id, &self.name)
+    }
+
+    /// Whether pairing requests are answered. Off, they are declined.
+    pub fn pairing(&self) -> bool {
+        self.pairing.load(Ordering::Relaxed)
+    }
+
+    // ponytail: stays on until turned off. Add an auto-off timer if users
+    // leave it on; each pairing still needs the code confirmed on both sides.
+    pub fn set_pairing(&self, enabled: bool) {
+        self.pairing.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    fn emit(&self, event: Event) {
+        // No subscriber is fine.
+        let _ = self.events.send(event);
+    }
+
+    /// Connected devices: device id → the name it sent in `Hello`.
+    pub fn connected(&self) -> BTreeMap<String, String> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .iter()
+            .map(|(id, session)| (id.clone(), session.name.clone()))
+            .collect()
+    }
+
+    /// Queues `message` for a connected device. Fails if it is not connected.
+    // ponytail: fire-and-forget, no Ack or retry. Add both when a feature
+    // needs delivery guarantees (the envelope already has request_id for it).
+    pub async fn send_to<M: Message + Name>(&self, device_id: &str, message: &M) -> Result<()> {
+        let outgoing = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(device_id)
+            .map(|session| session.outgoing.clone())
+            .context("device is not connected")?;
+        let envelope = wire::pack(&self.identity.device_id, "", message);
+        outgoing
+            .send(envelope)
+            .await
+            .ok()
+            .context("connection closed")
+    }
+
+    /// Revokes a paired device, telling it so if it is connected. Returns
+    /// whether it was paired.
+    pub fn unpair(&self, device_id: &str) -> Result<bool> {
+        let removed = self.registry.revoke(device_id)?;
+        let session = self.sessions.lock().unwrap().remove(device_id);
+        if let Some(session) = session {
+            let revoke = wire::pack(&self.identity.device_id, "", &v1::Revoke {});
+            // Queued before the session is dropped, so it goes out before the
+            // connection closes. A full queue means the peer is stuck; it
+            // learns on its next connection instead.
+            let _ = session.outgoing.try_send(revoke);
+        }
+        if removed {
+            self.emit(Event::DevicesChanged);
+        }
+        Ok(removed)
+    }
+
+    /// Records a new session, ending any older one from the same device.
+    fn register(
+        &self,
+        device_id: &str,
+        name: &str,
+        outgoing: mpsc::Sender<v1::Envelope>,
+    ) -> oneshot::Receiver<()> {
+        let (stop, stopped) = oneshot::channel();
+        let session = Session {
+            name: name.into(),
+            outgoing,
+            _stop: stop,
+        };
+        let older = self
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(device_id.into(), session);
+        if older.is_some() {
+            info!(peer = %device_id, "newer connection replaces the older one");
+        }
+        self.emit(Event::DevicesChanged);
+        stopped
+    }
+
+    /// Forgets a session unless a newer one already took its place.
+    fn unregister(&self, device_id: &str, outgoing: &mpsc::Sender<v1::Envelope>) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions
+            .get(device_id)
+            .is_some_and(|session| session.outgoing.same_channel(outgoing))
+        {
+            sessions.remove(device_id);
+            drop(sessions);
+            self.emit(Event::DevicesChanged);
+        }
+    }
+}
+
+/// Accepts connections until the task is dropped. Pairing requests are
+/// answered through `approver` while `Daemon::pairing` is on.
+pub async fn serve(daemon: Arc<Daemon>, listener: TcpListener, approver: Approver) -> Result<()> {
+    let acceptor = TlsAcceptor::from(tls::server_config(&daemon.identity)?);
+    loop {
+        let (tcp, addr) = listener.accept().await?;
+        let (daemon, acceptor, approver) = (daemon.clone(), acceptor.clone(), approver.clone());
+        tokio::spawn(async move {
+            match handle(&daemon, tcp, acceptor, approver).await {
+                Ok(()) => {}
+                // The peer hanging up is the normal way a connection ends.
+                Err(error) if is_hangup(&error) => info!(%addr, "peer disconnected: {error:#}"),
+                Err(error) => warn!(%addr, "connection ended: {error:#}"),
+            }
+        });
+    }
+}
+
+fn is_hangup(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof)
+}
+
+async fn handle(
+    daemon: &Daemon,
+    tcp: TcpStream,
+    acceptor: TlsAcceptor,
+    approver: Approver,
+) -> Result<()> {
+    tcp.set_nodelay(true)?;
+    let mut stream = timeout(IDLE_TIMEOUT, acceptor.accept(tcp))
+        .await?
+        .context("TLS handshake")?;
+    let peer_cert = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .context("peer sent no certificate")?
+        .to_vec();
+    let peer_id = fingerprint(&peer_cert);
+    let own = daemon.info();
+    let own_id = own.device_id.as_str();
+
+    let mut first = timeout(IDLE_TIMEOUT, wire::read(&mut stream)).await??;
+    if let Err(error) = wire::check_version(&first) {
+        let code = v1::ErrorCode::UnsupportedVersion;
+        wire::send_error(
+            &mut stream,
+            own_id,
+            &first.message_id,
+            code,
+            &error.to_string(),
+        )
+        .await?;
+        return Err(error);
+    }
+
+    if first.message_type == v1::PairingRequest::full_name() {
+        if !daemon.pairing() {
+            let declined = v1::PairingResponse::default();
+            wire::send(&mut stream, own_id, &first.message_id, &declined).await?;
+            return Ok(());
+        }
+        let request = wire::unpack(&first)?;
+        let pairing = pairing::respond(
+            &mut stream,
+            request,
+            &own,
+            &daemon.identity.cert_der,
+            &peer_cert,
+            |prompt| approver(prompt),
+        );
+        let Some(peer) = timeout(PAIRING_TIMEOUT, pairing).await?? else {
+            info!(peer = %peer_id, "pairing rejected");
+            return Ok(());
+        };
+        daemon.registry.trust(&peer_id, &peer.name)?;
+        info!(peer = %peer_id, name = %peer.name, "paired");
+        daemon.emit(Event::DevicesChanged);
+        first = timeout(IDLE_TIMEOUT, wire::read(&mut stream)).await??;
+    }
+
+    // Everything below is a device service: paired devices only.
+    if !daemon.registry.is_trusted(&peer_id) {
+        let code = v1::ErrorCode::Unauthorized;
+        wire::send_error(&mut stream, own_id, &first.message_id, code, "not paired").await?;
+        return Ok(());
+    }
+
+    let hello: v1::Hello = wire::unpack(&first)?;
+    let peer = hello.device.unwrap_or_default();
+    ensure!(
+        peer.device_id == peer_id,
+        "device id does not match certificate"
+    );
+    // From here on, messages flow both ways: a writer task drains the
+    // session's queue, which replies and `Daemon::send_to` both feed. The
+    // Hello reply goes first, and the session is registered before it is
+    // sent, so a peer that has its Hello can already be reached.
+    let (outgoing, queue) = mpsc::channel(SEND_QUEUE);
+    let reply = v1::Hello {
+        device: Some(own.clone()),
+    };
+    outgoing
+        .send(wire::pack(own_id, &first.message_id, &reply))
+        .await?;
+    let stop = daemon.register(&peer_id, &peer.name, outgoing.clone());
+    info!(peer = %peer_id, name = %peer.name, "connected");
+    let (mut reader, writer) = tokio::io::split(stream);
+    let writer = tokio::spawn(write_queue(writer, queue));
+    let result = session(daemon, &peer_id, &mut reader, &outgoing, stop).await;
+    daemon.unregister(&peer_id, &outgoing);
+    drop(outgoing);
+    // Let queued messages (a final Revoke) go out before the connection closes.
+    let _ = timeout(IDLE_TIMEOUT, writer).await;
+    result
+}
+
+async fn write_queue(
+    mut writer: WriteHalf<TlsStream<TcpStream>>,
+    mut queue: mpsc::Receiver<v1::Envelope>,
+) -> Result<()> {
+    while let Some(envelope) = queue.recv().await {
+        wire::write(&mut writer, &envelope).await?;
+    }
+    writer.shutdown().await?;
+    Ok(())
+}
+
+fn error(code: v1::ErrorCode, message: &str) -> v1::Error {
+    v1::Error {
+        code: code as i32,
+        message: message.into(),
+    }
+}
+
+/// Reads and answers messages until the peer goes away, is revoked, or the
+/// session is stopped.
+async fn session(
+    daemon: &Daemon,
+    peer_id: &str,
+    reader: &mut ReadHalf<TlsStream<TcpStream>>,
+    outgoing: &mpsc::Sender<v1::Envelope>,
+    mut stop: oneshot::Receiver<()>,
+) -> Result<()> {
+    let own_id = daemon.identity.device_id.as_str();
+    loop {
+        let envelope = tokio::select! {
+            read = timeout(IDLE_TIMEOUT, wire::read(reader)) => read??,
+            // Cancelling a half-read frame is fine: the connection is ending.
+            _ = &mut stop => {
+                info!(peer = %peer_id, "session ended by the daemon");
+                return Ok(());
+            }
+        };
+        let id = envelope.message_id.as_str();
+        // Checked on every message so revocation cuts off a live connection.
+        if !daemon.registry.is_trusted(peer_id) {
+            outgoing
+                .send(wire::pack(own_id, id, &v1::Revoke {}))
+                .await?;
+            info!(peer = %peer_id, "disconnected revoked device");
+            return Ok(());
+        }
+        let kind = envelope.message_type.as_str();
+        let answer = if kind == v1::Ping::full_name() {
+            wire::pack(own_id, id, &v1::Pong {})
+        } else if kind == v1::Revoke::full_name() {
+            daemon.registry.revoke(peer_id)?;
+            daemon.emit(Event::DevicesChanged);
+            info!(peer = %peer_id, "peer revoked the pairing");
+            return Ok(());
+        } else {
+            match dispatch(daemon, peer_id, &envelope).await {
+                Ok(true) => continue,
+                // An unknown message must not cost the peer its connection.
+                Ok(false) => {
+                    wire::pack(own_id, id, &error(v1::ErrorCode::UnsupportedMessage, kind))
+                }
+                Err(e) => wire::pack(
+                    own_id,
+                    id,
+                    &error(v1::ErrorCode::Invalid, &format!("{e:#}")),
+                ),
+            }
+        };
+        outgoing.send(answer).await?;
+    }
+}
+
+/// Feature messages from a connected, paired device. Each first-party
+/// feature adds one arm, e.g.
+///
+/// ```text
+/// if envelope.message_type == v1::BatteryStatus::full_name() {
+///     battery::received(daemon, peer_id, wire::unpack(envelope)?);
+///     return Ok(true);
+/// }
+/// ```
+///
+/// Returns false for a type no feature handles. A handler answers with
+/// `daemon.send_to(peer_id, ..)`; an error is reported to the peer as
+/// `Error{INVALID}` and the connection stays open.
+async fn dispatch(daemon: &Daemon, peer_id: &str, envelope: &v1::Envelope) -> Result<bool> {
+    let _ = (daemon, peer_id, envelope);
+    Ok(false)
+}

@@ -1,0 +1,159 @@
+package dev.omnilink
+
+import android.app.Application
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import dev.omnilink.net.Identity
+import dev.omnilink.net.Link
+import dev.omnilink.net.LinkState
+import dev.omnilink.net.OlpConnection
+import dev.omnilink.net.PROTOCOL_VERSION
+import dev.omnilink.net.PairingPrompt
+import dev.omnilink.net.Types
+import dev.omnilink.protocol.v1.DeviceInfo
+import dev.omnilink.protocol.v1.DeviceType
+import dev.omnilink.protocol.v1.Revoke
+import dev.omnilink.protocol.v1.deviceInfo
+import java.net.InetSocketAddress
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Manual connections use this port unless one is given. Matches the daemon's default. */
+const val DEFAULT_PORT = 47821
+
+data class PairingRequestUi(val prompt: PairingPrompt, val answer: CompletableDeferred<Boolean>)
+
+/**
+ * Shared state for the UI and [LinkService]. The service runs the links;
+ * this class pairs, unpairs and keeps the lists the UI shows.
+ */
+class OmniLinkApp : Application() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    lateinit var trust: PrefsTrustStore
+        private set
+    lateinit var discovered: StateFlow<Map<String, Found>>
+        private set
+
+    val paired = MutableStateFlow<List<PairedDevice>>(emptyList())
+    val linkStates = MutableStateFlow<Map<String, LinkState>>(emptyMap())
+    val pairingRequest = MutableStateFlow<PairingRequestUi?>(null)
+    /** Progress or the latest problem, shown under the device lists. */
+    val status = MutableStateFlow<String?>(null)
+
+    // The key store is slow on first use; only ever touched off the main thread.
+    private val identity: Identity by lazy { loadIdentity() }
+    private val own: DeviceInfo by lazy {
+        deviceInfo {
+            deviceId = identity.deviceId
+            name = Build.MODEL
+            type = DeviceType.DEVICE_TYPE_PHONE
+            protocolVersion = PROTOCOL_VERSION
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        trust = PrefsTrustStore(getSharedPreferences("paired-devices", MODE_PRIVATE))
+        discovered = discover(this)
+            .catch { status.value = it.message }
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+        paired.value = trust.list()
+    }
+
+    /**
+     * Starts [LinkService] if any device is paired. Android allows this only
+     * while the app is visible or from a few broadcasts such as boot.
+     */
+    fun ensureService() {
+        if (paired.value.isEmpty()) return
+        try {
+            startForegroundService(Intent(this, LinkService::class.java))
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException: the app is in the background.
+            Log.w("OmniLink", "could not start the link service", e)
+        }
+    }
+
+    /**
+     * Connects to a device by address. A device that is not yet paired is
+     * paired first, which asks the user to compare codes.
+     */
+    fun connect(host: String, port: Int) = scope.launch {
+        try {
+            status.value = "Connecting to $host…"
+            val peerId = OlpConnection.connect(identity, own, trust, host, port).use { connection ->
+                if (!trust.isTrusted(connection.peerId)) {
+                    val paired = connection.pair { prompt ->
+                        val answer = CompletableDeferred<Boolean>()
+                        pairingRequest.value = PairingRequestUi(prompt, answer)
+                        try {
+                            answer.await().also { if (it) status.value = "Waiting for the other device…" }
+                        } finally {
+                            pairingRequest.value = null
+                        }
+                    }
+                    if (!paired) {
+                        status.value = "Pairing was not completed"
+                        return@launch
+                    }
+                }
+                connection.peerId
+            }
+            trust.setAddress(peerId, host, port)
+            paired.value = trust.list()
+            status.value = null
+            ensureService()
+        } catch (e: Exception) {
+            Log.w("OmniLink", "connect to $host:$port failed", e)
+            status.value = e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    /** Revokes a pairing, telling the other device if it can be reached. */
+    fun unpair(deviceId: String) {
+        val address = currentAddress(deviceId)
+        // The service stops this device's link (and itself, if it was the last one).
+        paired.update { list -> list.filterNot { it.id == deviceId } }
+        if (address != null) scope.launch {
+            // Best effort: the desktop also learns of it when this phone next fails to authenticate.
+            runCatching {
+                withTimeoutOrNull(5_000) {
+                    OlpConnection.connect(identity, own, trust, address.hostString, address.port).use {
+                        if (it.peerId == deviceId) it.openSession().send(Types.REVOKE, Revoke.getDefaultInstance())
+                    }
+                }
+            }
+            forget(deviceId)
+        } else {
+            forget(deviceId)
+        }
+    }
+
+    fun forget(deviceId: String) {
+        trust.revoke(deviceId)
+        paired.value = trust.list()
+        linkStates.update { it - deviceId }
+    }
+
+    /** A fresh discovery result beats the address saved at pairing time. */
+    // ponytail: discovery only runs while the UI is open, so in the background a
+    // link uses the address saved at pairing. Run discovery from the service (or
+    // save each discovered address) if desktops change IP often.
+    private fun currentAddress(deviceId: String): InetSocketAddress? =
+        discovered.value[deviceId]?.let { InetSocketAddress.createUnresolved(it.host, it.port) }
+            ?: trust.address(deviceId)
+
+    fun newLink(deviceId: String) = Link(deviceId, identity, own, trust) { currentAddress(deviceId) }
+}

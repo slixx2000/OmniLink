@@ -1,0 +1,163 @@
+//! Pairing: a short authentication string with a commitment.
+//!
+//! Both devices show a 6-digit code derived from both certificates and two
+//! fresh nonces. The initiator commits to its nonce before seeing the
+//! responder's, so someone in the middle cannot search for values that make
+//! the two codes agree; they get one guess in a million per attempt.
+
+use crate::wire;
+use anyhow::{Result, bail, ensure};
+use olp::v1;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+const CODE_DOMAIN: &[u8] = b"OLP-PAIR-1";
+
+pub fn commitment(nonce: &[u8]) -> Vec<u8> {
+    Sha256::digest(nonce).to_vec()
+}
+
+/// The code both users compare. Inputs are the raw DER certificates each side
+/// saw in the TLS handshake, so the code is bound to this exact connection.
+pub fn code(
+    initiator_cert: &[u8],
+    responder_cert: &[u8],
+    initiator_nonce: &[u8],
+    responder_nonce: &[u8],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(CODE_DOMAIN);
+    hasher.update(Sha256::digest(initiator_cert));
+    hasher.update(Sha256::digest(responder_cert));
+    hasher.update(initiator_nonce);
+    hasher.update(responder_nonce);
+    let digest = hasher.finalize();
+    let number = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    format!("{number:06}")
+}
+
+/// What the user is asked to approve.
+#[derive(Clone, Debug)]
+pub struct Prompt {
+    pub device_id: String,
+    pub device_name: String,
+    pub code: String,
+}
+
+/// Exchanges confirmations. Returns true only if both users accepted.
+async fn confirm<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    own_id: &str,
+    accepted: bool,
+) -> Result<bool> {
+    wire::send(
+        stream,
+        own_id,
+        "",
+        &v1::PairingConfirm {
+            confirmed: accepted,
+        },
+    )
+    .await?;
+    let theirs: v1::PairingConfirm = wire::unpack(&wire::read(stream).await?)?;
+    Ok(accepted && theirs.confirmed)
+}
+
+/// Runs the initiating side. `approve` shows the code to the user.
+pub async fn initiate<S, F, Fut>(
+    stream: &mut S,
+    own: &v1::DeviceInfo,
+    own_cert: &[u8],
+    peer_cert: &[u8],
+    approve: F,
+) -> Result<Option<v1::DeviceInfo>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnOnce(Prompt) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let nonce = wire::random::<32>();
+    let request = v1::PairingRequest {
+        device: Some(own.clone()),
+        commitment: commitment(&nonce),
+    };
+    wire::send(stream, &own.device_id, "", &request).await?;
+
+    let response: v1::PairingResponse = wire::unpack(&wire::read(stream).await?)?;
+    ensure!(response.accepted, "peer is not accepting pairing requests");
+    ensure!(response.nonce.len() == 32, "bad pairing nonce");
+    let peer = response.device.unwrap_or_default();
+
+    let reveal = v1::PairingReveal {
+        nonce: nonce.to_vec(),
+    };
+    wire::send(stream, &own.device_id, "", &reveal).await?;
+
+    let prompt = Prompt {
+        device_id: crate::identity::fingerprint(peer_cert),
+        device_name: peer.name.clone(),
+        code: code(own_cert, peer_cert, &nonce, &response.nonce),
+    };
+    let accepted = approve(prompt).await;
+    Ok(confirm(stream, &own.device_id, accepted)
+        .await?
+        .then_some(peer))
+}
+
+/// Runs the responding side, given the already-received PairingRequest.
+pub async fn respond<S, F, Fut>(
+    stream: &mut S,
+    request: v1::PairingRequest,
+    own: &v1::DeviceInfo,
+    own_cert: &[u8],
+    peer_cert: &[u8],
+    approve: F,
+) -> Result<Option<v1::DeviceInfo>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnOnce(Prompt) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    ensure!(request.commitment.len() == 32, "bad pairing commitment");
+    let peer = request.device.unwrap_or_default();
+    let nonce = wire::random::<32>();
+    let response = v1::PairingResponse {
+        accepted: true,
+        device: Some(own.clone()),
+        nonce: nonce.to_vec(),
+    };
+    wire::send(stream, &own.device_id, "", &response).await?;
+
+    let reveal: v1::PairingReveal = wire::unpack(&wire::read(stream).await?)?;
+    if commitment(&reveal.nonce) != request.commitment {
+        bail!("pairing nonce does not match its commitment");
+    }
+
+    let prompt = Prompt {
+        device_id: crate::identity::fingerprint(peer_cert),
+        device_name: peer.name.clone(),
+        code: code(peer_cert, own_cert, &reveal.nonce, &nonce),
+    };
+    let accepted = approve(prompt).await;
+    Ok(confirm(stream, &own.device_id, accepted)
+        .await?
+        .then_some(peer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same vector is asserted in the Android tests (PairingTest.kt).
+    #[test]
+    fn code_matches_shared_vector() {
+        let got = code(b"initiator-cert", b"responder-cert", &[1u8; 32], &[2u8; 32]);
+        assert_eq!(got, SHARED_VECTOR);
+        assert_ne!(
+            got,
+            code(b"responder-cert", b"initiator-cert", &[1u8; 32], &[2u8; 32])
+        );
+    }
+
+    const SHARED_VECTOR: &str = "822509";
+}

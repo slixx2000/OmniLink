@@ -1,0 +1,59 @@
+# OmniLink
+
+Secure, local-first integration between a Linux computer and an Android phone: discovery, pairing, file sharing, synchronization and remote control, with no account or cloud service. Omarchy / Arch Linux is the first-class desktop target.
+
+**Status:** Phase 1 (connection). A phone and a computer can find each other, pair by comparing a 6-digit code, hold an encrypted connection, reconnect after it drops, and unpair. No features are built on the connection yet. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+
+## Try it
+
+On the computer:
+
+```bash
+cd desktop
+cargo run -p omnilinkd -- --pair      # prints a code when a phone asks to pair; answer y if it matches
+cargo run -p omnilinkd                # normal run, no new pairings accepted
+cargo run -p omnilinkd -- devices     # list paired devices
+cargo run -p omnilinkd -- unpair ID   # revoke one (an id prefix is enough)
+```
+
+On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it from your local network; discovery often hands the phone an IPv6 link-local address, so both rules are needed:
+
+```bash
+sudo ufw allow from 192.168.0.0/24 to any port 47821 proto tcp   # use your own subnet
+sudo ufw allow from fe80::/10 to any port 47821 proto tcp
+```
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `protocol/schemas/` | OmniLink Protocol (OLP) `.proto` files, the source of truth |
+| `protocol/testdata/` | Golden encodings shared by the Rust and Kotlin tests |
+| `desktop/` | Rust workspace: `olp` (generated protocol crate), `omnilinkd` (daemon and its library) |
+| `android/` | Android companion app (Kotlin, Jetpack Compose) |
+
+## Prerequisites
+
+- Rust (stable, edition 2024), `protoc`, and a C compiler (for the TLS library's crypto backend)
+- A JDK supported by Gradle 9.5 and the Android SDK with platform 37.1 (`ANDROID_HOME` set, or `android/local.properties`)
+
+## Build and test
+
+```bash
+# Linux
+cd desktop
+cargo test
+cargo run -p omnilinkd
+
+# Android
+cd android
+./gradlew testDebugUnitTest assembleDebug
+```
+
+The Android tests include `SliceTest`, which drives the real daemon binary; build the desktop side first or those tests skip themselves.
+
+After an intended schema change, regenerate the golden file from the Rust side and re-run both test suites:
+
+```bash
+cd desktop && OLP_UPDATE_GOLDEN=1 cargo test -p olp
+```
