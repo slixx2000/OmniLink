@@ -6,6 +6,7 @@
 //! and the application decides what the peer may do by looking its
 //! fingerprint up in the registry of paired devices.
 
+pub mod battery;
 pub mod client;
 pub mod dbus;
 pub mod discovery;
@@ -13,6 +14,7 @@ pub mod identity;
 pub mod pairing;
 pub mod registry;
 pub mod server;
+pub mod status;
 pub mod tls;
 pub mod wire;
 

@@ -42,6 +42,7 @@ class LinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val links = ConcurrentHashMap<String, Pair<Link, Job>>()
     private var started = false
+    private val battery = Battery(this)
     @Volatile private var text = "Not connected"
 
     private val network = object : ConnectivityManager.NetworkCallback() {
@@ -69,6 +70,7 @@ class LinkService : Service() {
         if (!started) {
             started = true
             val app = application as OmniLinkApp
+            battery.start()
             scope.launch { app.paired.collect { devices -> reconcile(app, devices.map { it.id }.toSet()) } }
             scope.launch {
                 combine(app.paired, app.linkStates) { devices, states ->
@@ -92,6 +94,7 @@ class LinkService : Service() {
         (links.keys - ids).forEach { links.remove(it)?.second?.cancel() }
         (ids - links.keys).forEach { id ->
             val link = app.newLink(id)
+            battery.reportOn(link)
             links[id] = link to scope.launch {
                 launch { link.state.collect { state -> app.linkStates.update { it + (id to state) } } }
                 link.run()
@@ -120,7 +123,10 @@ class LinkService : Service() {
     }
 
     override fun onDestroy() {
-        if (started) getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
+        if (started) {
+            getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
+            battery.stop()
+        }
         scope.cancel()
         super.onDestroy()
     }

@@ -2,7 +2,7 @@
 
 Secure, local-first integration between a Linux computer and an Android phone: discovery, pairing, file sharing, synchronization and remote control, with no account or cloud service. Omarchy / Arch Linux is the first-class desktop target.
 
-**Status:** Phase 1 (connection). A phone and a computer can find each other, pair by comparing a 6-digit code, hold an encrypted connection, reconnect after it drops, and unpair. No features are built on the connection yet. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+**Status:** Phase 1 (connection). A phone and a computer can find each other, pair by comparing a 6-digit code, hold an encrypted connection, reconnect after it drops, and unpair. The first feature, phone battery and connection status in the Omarchy bar, is being built. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
 
 ## Try it
 
@@ -14,6 +14,7 @@ cargo run -p omnilinkd -- --pair      # prints a code when a phone asks to pair;
 cargo run -p omnilinkd                # normal run, no new pairings accepted
 cargo run -p omnilinkd -- devices     # list paired devices
 cargo run -p omnilinkd -- unpair ID   # revoke one (an id prefix is enough)
+cargo run -p omnilinkd -- status      # phone connection and battery, as JSON
 ```
 
 On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it from your local network; discovery often hands the phone an IPv6 link-local address, so both rules are needed:
@@ -23,6 +24,20 @@ sudo ufw allow from 192.168.0.0/24 to any port 47821 proto tcp   # use your own 
 sudo ufw allow from fe80::/10 to any port 47821 proto tcp
 ```
 
+## Phone status in the Omarchy bar
+
+`desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows the connected phone and its battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
+
+```bash
+cd desktop && cargo build
+ln -s "$PWD/target/debug/omnilinkd" ~/.local/bin/omnilinkd
+ln -s "$PWD/integrations/omarchy" ~/.config/omarchy/plugins/omnilink.phone
+omarchy-shell shell rescanPlugins
+omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
+```
+
+`omnilinkd status` prints the same information as JSON for other bars and scripts, e.g. `{"class":"charging","percentage":55,"text":"󰄜 55%󱐋","tooltip":"Pixel: 55%, charging"}`. `omarchy plugin disable omnilink.phone` removes the widget.
+
 ## Layout
 
 | Path | Contents |
@@ -30,6 +45,7 @@ sudo ufw allow from fe80::/10 to any port 47821 proto tcp
 | `protocol/schemas/` | OmniLink Protocol (OLP) `.proto` files, the source of truth |
 | `protocol/testdata/` | Golden encodings shared by the Rust and Kotlin tests |
 | `desktop/` | Rust workspace: `olp` (generated protocol crate), `omnilinkd` (daemon and its library) |
+| `desktop/integrations/omarchy/` | Omarchy shell bar widget |
 | `android/` | Android companion app (Kotlin, Jetpack Compose) |
 
 ## Prerequisites

@@ -1,5 +1,5 @@
 use crate::{
-    device_info,
+    battery, device_info,
     identity::{Identity, fingerprint},
     pairing::{self, Prompt},
     registry::Registry,
@@ -39,10 +39,13 @@ pub type Approver = Arc<dyn Fn(Prompt) -> Pin<Box<dyn Future<Output = bool> + Se
 
 /// Something the D-Bus API (or a test) may want to tell its clients about.
 /// A feature whose state changes on its own adds a variant here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A device connected, disconnected, paired or was unpaired.
     DevicesChanged,
+    /// A device reported its battery (`Some`), or its reading was forgotten
+    /// because its session ended (`None`).
+    Battery(String, Option<battery::Reading>),
 }
 
 /// A live connection to a paired device.
@@ -61,6 +64,7 @@ pub struct Daemon {
     pairing: AtomicBool,
     sessions: Mutex<HashMap<String, Session>>,
     events: broadcast::Sender<Event>,
+    pub battery: battery::Readings,
 }
 
 impl Daemon {
@@ -73,6 +77,7 @@ impl Daemon {
             pairing: AtomicBool::new(false),
             sessions: Mutex::default(),
             events: broadcast::channel(16).0,
+            battery: battery::Readings::default(),
         }
     }
 
@@ -95,7 +100,7 @@ impl Daemon {
         self.events.subscribe()
     }
 
-    fn emit(&self, event: Event) {
+    pub(crate) fn emit(&self, event: Event) {
         // No subscriber is fine.
         let _ = self.events.send(event);
     }
@@ -143,6 +148,7 @@ impl Daemon {
         if removed {
             self.emit(Event::DevicesChanged);
         }
+        battery::forget(self, device_id);
         Ok(removed)
     }
 
@@ -174,13 +180,20 @@ impl Daemon {
     /// Forgets a session unless a newer one already took its place.
     fn unregister(&self, device_id: &str, outgoing: &mpsc::Sender<v1::Envelope>) {
         let mut sessions = self.sessions.lock().unwrap();
-        if sessions
+        let ours = sessions
             .get(device_id)
-            .is_some_and(|session| session.outgoing.same_channel(outgoing))
-        {
+            .is_some_and(|session| session.outgoing.same_channel(outgoing));
+        if ours {
             sessions.remove(device_id);
-            drop(sessions);
+        }
+        // Also when `unpair` removed the session while a reading was in flight.
+        let gone = !sessions.contains_key(device_id);
+        drop(sessions);
+        if ours {
             self.emit(Event::DevicesChanged);
+        }
+        if gone {
+            battery::forget(self, device_id);
         }
     }
 }
@@ -378,19 +391,16 @@ async fn session(
 }
 
 /// Feature messages from a connected, paired device. Each first-party
-/// feature adds one arm, e.g.
-///
-/// ```text
-/// if envelope.message_type == v1::BatteryStatus::full_name() {
-///     battery::received(daemon, peer_id, wire::unpack(envelope)?);
-///     return Ok(true);
-/// }
-/// ```
+/// feature adds one arm like the battery's.
 ///
 /// Returns false for a type no feature handles. A handler answers with
 /// `daemon.send_to(peer_id, ..)`; an error is reported to the peer as
 /// `Error{INVALID}` and the connection stays open.
 async fn dispatch(daemon: &Daemon, peer_id: &str, envelope: &v1::Envelope) -> Result<bool> {
-    let _ = (daemon, peer_id, envelope);
+    let kind = envelope.message_type.as_str();
+    if kind == v1::BatteryStatus::full_name() {
+        battery::received(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
     Ok(false)
 }

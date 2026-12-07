@@ -26,7 +26,7 @@ import org.junit.Test
 
 /** The session's reader and dispatch logic, with channels standing in for the socket. */
 class SessionTest {
-    private val battery = "olp.v1.BatteryStatus"
+    private val battery = Types.BATTERY_STATUS
 
     private class Peer(handlers: Map<String, Handler> = emptyMap()) {
         val incoming = Channel<Envelope>(Channel.UNLIMITED)

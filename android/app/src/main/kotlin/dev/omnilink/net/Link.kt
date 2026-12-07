@@ -5,10 +5,13 @@ import dev.omnilink.protocol.v1.DeviceInfo
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface LinkState {
@@ -36,6 +39,7 @@ class Link(
     val state: StateFlow<LinkState> = _state
 
     private val handlers = ConcurrentHashMap<String, Handler>()
+    private val sessionTasks = CopyOnWriteArrayList<suspend () -> Unit>()
     @Volatile private var session: Session? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -48,6 +52,16 @@ class Link(
      */
     fun on(type: String, handler: Handler) {
         handlers[type] = handler
+    }
+
+    /**
+     * Runs [task] alongside every session from now on, starting right after
+     * `Hello`; it is cancelled when the session ends. For features that push
+     * state: send the current value, then each change. An exception from
+     * [task] drops the connection, which then reconnects.
+     */
+    fun whileConnected(task: suspend () -> Unit) {
+        sessionTasks += task
     }
 
     /** Sends a message on the current connection; throws [IOException] if there is none. */
@@ -72,7 +86,10 @@ class Link(
                     backoffMs = 1_000L
                     session = current
                     try {
-                        current.run(pingIntervalMs) { _state.value = LinkState.Connected(it) }
+                        coroutineScope {
+                            sessionTasks.forEach { launch { it() } }
+                            current.run(pingIntervalMs) { _state.value = LinkState.Connected(it) }
+                        }
                     } finally {
                         session = null
                     }

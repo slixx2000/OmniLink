@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Phase 1 (connection) is built: discovery, pairing, mutually authenticated TLS sessions, reconnect and revocation work between the Rust daemon and the Android app. Phase 2 foundations on the desktop: sessions carry messages both ways and the daemon has a D-Bus API. No feature (files, clipboard, notifications) exists yet, and there is no desktop UI. `docs/project-plan.md` is the source of truth for scope and roadmap; `docs/protocol.md` describes the protocol as implemented and must be updated with any wire change. Stack choices in the plan that are not yet in the code are still *proposed*.
+Phase 1 (connection) is built: discovery, pairing, mutually authenticated TLS sessions, reconnect and revocation work between the Rust daemon and the Android app. Phase 2 foundations on the desktop: sessions carry messages both ways and the daemon has a D-Bus API. Feature 2.1 (phone battery in the Omarchy bar) is being built; no other feature (files, clipboard, notifications) exists yet, and there is no desktop app. `docs/project-plan.md` is the source of truth for scope and roadmap; `docs/protocol.md` describes the protocol as implemented and must be updated with any wire change. Stack choices in the plan that are not yet in the code are still *proposed*.
 
 ## Commands
 
@@ -19,6 +19,7 @@ cargo run -p omnilinkd
 OLP_UPDATE_GOLDEN=1 cargo test -p olp       # rewrite protocol/testdata/envelope.bin after an intended schema change
 
 cargo run -p omnilinkd -- --pair            # also: devices | unpair ID | id; flags --port N --name X --no-mdns
+cargo run -p omnilinkd -- status            # the running daemon's phone status as bar JSON (over D-Bus)
 busctl --user call dev.omnilink.Daemon /dev/omnilink/Daemon dev.omnilink.Daemon1 Devices   # talk to a running daemon
 
 # android/
@@ -55,23 +56,28 @@ Data flow: Android ⇄ (OLP over mutually authenticated TLS 1.3 on TCP) ⇄ Linu
 **Daemon** (`desktop/daemon`, library + `omnilinkd` binary):
 
 - `server.rs` — per-connection state machine: optional pairing, then `Hello`, then the session. A session is a reader loop plus a writer task fed by an mpsc queue; `Daemon` keeps live sessions by device id (`connected()`, `send_to(id, &msg)`, `unpair(id)`), one per device, newest wins. Incoming feature messages go to `server::dispatch`, one statically wired arm per feature. The loop re-checks the registry on every message so revocation cuts live connections. State changes are broadcast as `server::Event`s.
-- `dbus.rs` — `dev.omnilink.Daemon1` at `/dev/omnilink/Daemon` on the session bus (name `dev.omnilink.Daemon`, never taken over from a running daemon): `Devices`, `Unpair`, `SetPairing`/`Pairing`, `AnswerPairing`, signals `DevicesChanged` and `PairingRequested`. A feature adds its method/property to `Api` and, if needed, an `Event` forwarded as a signal. Without a session bus the daemon runs anyway, logging a warning.
+- `dbus.rs` — `dev.omnilink.Daemon1` at `/dev/omnilink/Daemon` on the session bus (name `dev.omnilink.Daemon`, never taken over from a running daemon): `Devices`, `Unpair`, `SetPairing`/`Pairing`, `AnswerPairing`, `Battery(s id) -> (b known, u percent, b charging)`, signals `DevicesChanged`, `PairingRequested` and `BatteryChanged(s id, b known, u percent, b charging)`. A feature adds its method/property to `Api` and, if needed, an `Event` forwarded as a signal. Without a session bus the daemon runs anyway, logging a warning.
+- `battery.rs` — feature 2.1: the latest `BatteryStatus` per connected device, forgotten when its session ends (`server::unregister`/`unpair` call `battery::forget`).
+- `status.rs` — `omnilinkd status`: asks the running daemon over D-Bus and prints one Waybar-style JSON object (`text`, `tooltip`, `class` = `stopped|unpaired|disconnected|connected|charging`, `percentage`).
 - `client.rs` — the connecting side, used by the integration tests and later for desktop-to-desktop.
 - `registry.rs` — paired devices as a JSON file, re-read on every lookup so `omnilinkd unpair` in another process takes effect without IPC.
 - `server::Approver` is the seam where the user confirms a pairing code: the D-Bus approver (signal + `AnswerPairing`) normally, the terminal prompt in `main.rs` with `--pair` (development, Android `SliceTest`).
 - `tests/slice.rs` runs server and client in-process over loopback; its D-Bus test spawns a private `dbus-daemon` and skips if that binary is missing.
+
+**Omarchy integration** (`desktop/integrations/omarchy`): the shell plugin `omnilink.phone`, a bar widget (`manifest.json` + `Phone.qml`). Quickshell has no general D-Bus client, so it runs `gdbus monitor --dest dev.omnilink.Daemon` and re-reads `omnilinkd status` (which must be on the shell's PATH) on every line, plus a 60 s poll. Installed by symlinking the directory to `~/.config/omarchy/plugins/omnilink.phone`. Shell logs: `/run/user/$UID/quickshell/by-pid/<pid>/log.log`.
 
 **Android** (`android/app`, single module):
 
 - `net/` is pure JVM (no Android imports) so it can be unit-tested against the real daemon: `OlpConnection` (one TLS connection: pairing, then `openSession()`), `Session` (one reader loop dispatching Pong/Revoke/Error and feature messages to handlers, a Mutex-guarded send path, the 10 s ping), `Link` (keeps a session alive with reconnect and backoff; features use `link.send(type, msg)` and `link.on(type) { envelope -> }`), `Identity`, `Wire`, `Pairing`. Keep it Android-free. `SessionTest` tests dispatch with channels in place of the socket.
 - `Platform.kt` holds the Android implementations: AndroidKeyStore identity, `PrefsTrustStore`, NSD discovery.
 - `LinkService` is a `connectedDevice` foreground service that runs one `Link` per paired device while any is paired, with a low-importance "Connected to …" notification. It is started from `MainActivity.onStart`, after pairing, and by `BootReceiver` (boot and app update), and stops itself when the last device is unpaired. Starting it from the background is not allowed, so `OmniLinkApp.ensureService()` is only called from those places.
+- Features that push state per session register on the link with `Link.whileConnected { … }`: the task starts after every `Hello` and is cancelled when the session ends, so a reconnect always resends. `Battery.kt` is the pattern (a `StateFlow` of readings collected inside `whileConnected`, sent with `link.send`), wired in `LinkService.reconcile`. Features that receive use `link.on(type) { … }`; handlers run on the reader loop, so launch slow work elsewhere. A handler that throws gets the desktop an `Error{INVALID}` and the session stays up.
 - `OmniLinkApp` holds the shared state as `StateFlow`s (paired devices, link states, pairing prompt) and does pairing and unpairing; `MainActivity` is a single Compose screen over that state.
 - The AndroidKeyStore key must allow `DIGEST_NONE`, or TLS client authentication fails with an unhelpful "I/O error during system call".
 
 Comments starting `ponytail:` mark deliberate shortcuts with their upgrade path (JSON registry → SQLite, SharedPreferences → Room, key file → Secret Service). Follow that convention.
 
-Not built yet, per the plan: the GTK4 app (`desktop/app`, a D-Bus client of the daemon), `desktop/integrations/` (Omarchy shell plugin, Hyprland, PipeWire, V4L2), feature plugins beyond the `dispatch` seam, and the split of Android into feature modules. Create directories when they hold code, not ahead of time.
+Not built yet, per the plan: the GTK4 app (`desktop/app`, a D-Bus client of the daemon), the rest of `desktop/integrations/` (menu and launcher entries, Hyprland, PipeWire, V4L2), feature plugins beyond the `dispatch` seam, and the split of Android into feature modules. Create directories when they hold code, not ahead of time.
 
 ## Invariants
 

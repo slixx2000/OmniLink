@@ -4,6 +4,7 @@
 
 use olp::v1;
 use omnilinkd::{
+    battery::Reading,
     client::Connection,
     identity::{Identity, hex},
     pairing::Prompt,
@@ -209,10 +210,53 @@ async fn unknown_message_keeps_the_session() {
     let (_desktop, addr, identity, registry) = paired().await;
     let mut conn = Connection::connect(&identity, "phone", addr).await.unwrap();
     conn.open_session(&registry).await.unwrap();
-    conn.send(&v1::BatteryStatus::default()).await.unwrap();
+    conn.send(&v1::DeviceInfo::default()).await.unwrap();
     let error: v1::Error = conn.receive(&registry).await.unwrap();
     assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
     conn.ping(&registry).await.unwrap();
+}
+
+fn battery(percent: u32, charging: bool) -> v1::BatteryStatus {
+    v1::BatteryStatus { percent, charging }
+}
+
+#[tokio::test]
+async fn battery_reading_lives_as_long_as_the_session() {
+    let (desktop, addr, identity, registry) = paired().await;
+    let phone_id = identity.device_id.as_str();
+    let mut conn = Connection::connect(&identity, "phone", addr).await.unwrap();
+    conn.open_session(&registry).await.unwrap();
+    assert_eq!(desktop.battery.get(phone_id), None);
+
+    // Stored without a reply; the ping's Pong is the next message.
+    let mut events = desktop.subscribe();
+    conn.send(&battery(85, true)).await.unwrap();
+    conn.ping(&registry).await.unwrap();
+    let reading = Some(Reading {
+        percent: 85,
+        charging: true,
+    });
+    assert_eq!(desktop.battery.get(phone_id), reading);
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Battery(phone_id.into(), reading)
+    );
+
+    // Out of range: rejected, the last good reading and the session stay.
+    conn.send(&battery(101, false)).await.unwrap();
+    let error: v1::Error = conn.receive(&registry).await.unwrap();
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    conn.ping(&registry).await.unwrap();
+    assert_eq!(desktop.battery.get(phone_id), reading);
+
+    // Disconnecting forgets it.
+    drop(conn);
+    assert_eq!(next_event(&mut events).await, Event::DevicesChanged);
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Battery(phone_id.into(), None)
+    );
+    assert_eq!(desktop.battery.get(phone_id), None);
 }
 
 /// A private bus for one test, so tests never touch the user's session bus.
@@ -367,11 +411,39 @@ async fn dbus_api() {
     conn.open_session(&registry).await.unwrap();
     signal(&mut signals, "DevicesChanged").await;
     assert!(devices(&client).await[0].2);
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["class"], "connected");
+    assert!(status.get("percentage").is_none());
 
-    // Unpairing tells the phone and forgets it.
+    // Battery: unknown until reported, then signalled and returned.
+    let battery_of = async |id: &str| -> (bool, u32, bool) {
+        call(&client, "Battery", &id)
+            .await
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap()
+    };
+    assert_eq!(battery_of(&phone_id).await, (false, 0, false));
+    conn.send(&battery(42, false)).await.unwrap();
+    let changed = signal(&mut signals, "BatteryChanged").await;
+    let args: (String, bool, u32, bool) = changed.body().deserialize().unwrap();
+    assert_eq!(args, (phone_id.clone(), true, 42, false));
+    assert_eq!(battery_of(&phone_id).await, (true, 42, false));
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["percentage"], 42);
+    assert_eq!(status["tooltip"], "phone: 42%");
+
+    // Unpairing tells the phone and forgets it and its reading.
     call(&client, "Unpair", &phone_id).await.unwrap();
     signal(&mut signals, "DevicesChanged").await;
+    let changed = signal(&mut signals, "BatteryChanged").await;
+    let args: (String, bool, u32, bool) = changed.body().deserialize().unwrap();
+    assert_eq!(args, (phone_id.clone(), false, 0, false));
+    assert_eq!(battery_of(&phone_id).await, (false, 0, false));
     assert!(devices(&client).await.is_empty());
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["class"], "unpaired");
     assert!(conn.receive::<v1::Pong>(&registry).await.is_err());
     assert!(!registry.is_trusted(&desktop.identity.device_id));
     assert!(call(&client, "Unpair", &phone_id).await.is_err());

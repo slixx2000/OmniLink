@@ -6,6 +6,7 @@
 //! `server::Event` variant turned into a signal in `forward`.
 
 use crate::{
+    battery::Reading,
     identity::hex,
     pairing::Prompt,
     server::{Approver, Daemon, Event},
@@ -22,6 +23,8 @@ use zbus::{connection, fdo, interface, object_server::SignalEmitter};
 
 pub const NAME: &str = "dev.omnilink.Daemon";
 pub const PATH: &str = "/dev/omnilink/Daemon";
+/// For clients; `#[interface]` below needs the literal.
+pub const INTERFACE: &str = "dev.omnilink.Daemon1";
 
 /// Pairing prompts waiting for `AnswerPairing`, by request id.
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
@@ -81,6 +84,13 @@ impl Api {
         }
     }
 
+    /// The latest battery reading of a device; `known` is false when there is
+    /// none (not connected, or not reported yet).
+    #[zbus(out_args("known", "percent", "charging"))]
+    fn battery(&self, id: &str) -> (bool, u32, bool) {
+        battery_args(self.daemon.battery.get(id))
+    }
+
     /// A device connected, disconnected, paired or was unpaired.
     #[zbus(signal)]
     async fn devices_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -94,6 +104,21 @@ impl Api {
         device_name: &str,
         code: &str,
     ) -> zbus::Result<()>;
+
+    /// A device reported its battery, or its reading was forgotten because
+    /// it disconnected (`known` false).
+    #[zbus(signal)]
+    async fn battery_changed(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        known: bool,
+        percent: u32,
+        charging: bool,
+    ) -> zbus::Result<()>;
+}
+
+fn battery_args(reading: Option<Reading>) -> (bool, u32, bool) {
+    reading.map_or((false, 0, false), |r| (true, r.percent, r.charging))
 }
 
 fn failed(error: anyhow::Error) -> fdo::Error {
@@ -154,6 +179,10 @@ async fn forward(daemon: Arc<Daemon>, emitter: SignalEmitter<'static>) {
         let sent = match events.recv().await {
             Ok(Event::DevicesChanged) | Err(RecvError::Lagged(_)) => {
                 Api::devices_changed(&emitter).await
+            }
+            Ok(Event::Battery(id, reading)) => {
+                let (known, percent, charging) = battery_args(reading);
+                Api::battery_changed(&emitter, &id, known, percent, charging).await
             }
             Err(RecvError::Closed) => return,
         };

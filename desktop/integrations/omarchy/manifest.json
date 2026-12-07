@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "omnilink.phone",
+  "name": "OmniLink phone",
+  "version": "0.1.0",
+  "author": "OmniLink",
+  "description": "Connected phone and its battery, from the OmniLink daemon",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Phone.qml"
+  },
+  "barWidget": {
+    "displayName": "OmniLink phone",
+    "description": "Phone connection and battery; hidden when nothing is paired",
+    "category": "Status",
+    "defaultSection": "right",
+    "allowMultiple": false
+  }
+}

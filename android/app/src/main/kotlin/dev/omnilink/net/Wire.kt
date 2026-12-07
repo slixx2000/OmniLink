@@ -38,6 +38,7 @@ object Types {
     const val PAIRING_REVEAL = "olp.v1.PairingReveal"
     const val PAIRING_CONFIRM = "olp.v1.PairingConfirm"
     const val REVOKE = "olp.v1.Revoke"
+    const val BATTERY_STATUS = "olp.v1.BatteryStatus"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

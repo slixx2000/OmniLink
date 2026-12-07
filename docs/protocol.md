@@ -80,6 +80,12 @@ A device has at most one session with the daemon: a newer connection from the sa
 
 Removing a device from the paired list revokes it. The daemon checks the list on every message, so a live connection is cut within one ping interval: the revoked peer receives `Revoke`, and on later attempts `Error{UNAUTHORIZED}`. Unpairing through the daemon itself (D-Bus `Unpair`) sends `Revoke` at once. Either answer makes the peer delete its side of the pairing. A device that unpairs sends `Revoke` to the other if it can reach it.
 
+## Battery
+
+`olp.v1.BatteryStatus{percent, charging}` (`device.proto`) goes from the phone to the daemon, unsolicited (empty `request_id`): once right after `Hello`, then whenever `percent` or `charging` changes. The daemon never asks for it and does not answer it, except that a `percent` above 100 gets `Error{INVALID}`; the session stays open and the previous reading stands.
+
+The daemon keeps only the latest reading per device, in memory, and forgets it when that device's session ends. Local clients read it over D-Bus (`Battery`, signal `BatteryChanged`).
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.
@@ -92,4 +98,4 @@ The pairing code has a shared test vector asserted in `desktop/daemon/src/pairin
 
 ## Not yet defined
 
-Capability negotiation beyond the version check, the file-transfer channel, and every feature message (clipboard, notifications, and so on).
+Capability negotiation beyond the version check, the file-transfer channel, and every feature message other than `BatteryStatus` (clipboard, notifications, and so on).

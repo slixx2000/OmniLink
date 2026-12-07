@@ -5,6 +5,7 @@ use omnilinkd::{
     pairing::Prompt,
     registry::Registry,
     server::{self, Approver, Daemon},
+    status,
 };
 use std::{env, fs, path::PathBuf, sync::Arc};
 use tokio::{
@@ -25,6 +26,8 @@ Usage:
   omnilinkd id               Print this device's id.
   omnilinkd devices          List paired devices.
   omnilinkd unpair ID        Revoke a paired device (an id prefix is enough).
+  omnilinkd status           Ask the running daemon for phone status, as one
+                             JSON object for a status bar.
 ";
 
 fn data_dir() -> Result<PathBuf> {
@@ -102,6 +105,11 @@ async fn main() -> Result<()> {
                     [] => bail!("no paired device matches {prefix}"),
                     _ => bail!("{prefix} matches more than one device"),
                 }
+                return Ok(());
+            }
+            "status" => {
+                let bus = zbus::Connection::session().await.ok();
+                println!("{}", status::query(bus.as_ref()).await);
                 return Ok(());
             }
             "-h" | "--help" => {

@@ -14,6 +14,7 @@ import dev.omnilink.protocol.v1.ErrorCode
 import dev.omnilink.protocol.v1.Ping
 import dev.omnilink.protocol.v1.Revoke
 import dev.omnilink.protocol.v1.DeviceType
+import dev.omnilink.protocol.v1.batteryStatus
 import dev.omnilink.protocol.v1.deviceInfo
 import java.io.File
 import java.net.InetSocketAddress
@@ -160,6 +161,38 @@ class SliceTest {
         assertEquals(0, omnilinkd("unpair", identity.deviceId).waitFor())
         withTimeout(20_000) { link.state.first { it is LinkState.Unpaired } }
         assertFalse(trust.isTrusted(desktopId))
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun batteryReachesDesktop() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val identity = testIdentity()
+        val trust = MemoryTrust()
+        val own = deviceInfo { deviceId = identity.deviceId; name = "Test Phone" }
+        val running = startDaemon("--pair")
+        val desktopId = OlpConnection.connect(identity, own, trust, "127.0.0.1", port).use { connection ->
+            assertTrue(connection.pair {
+                running.await("Code: ")
+                running.process.outputStream.apply { write("y\n".toByteArray()); flush() }
+                true
+            })
+            connection.peerId
+        }
+
+        // As Battery.reportOn does: a reading right after Hello. The desktop answers only a bad one.
+        val link = Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
+        val errors = Channel<Envelope>(Channel.UNLIMITED)
+        link.on(Types.ERROR) { errors.send(it) }
+        link.whileConnected { link.send(Types.BATTERY_STATUS, batteryStatus { percent = 80; charging = true }) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+        link.send(Types.BATTERY_STATUS, batteryStatus { percent = 150 })
+        // Errors arrive in order, so this is the answer to the bad reading, not the good one.
+        val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
+        assertEquals(ErrorCode.ERROR_CODE_INVALID, error.code)
+        assertTrue(link.state.value is LinkState.Connected)
         job.cancelAndJoin()
     }
 

@@ -1012,7 +1012,7 @@ with sessions that carry messages in both directions.
   ---------------------------------------------------------------------------
   \#    Feature                   Omarchy hook                  Status
   ----- ------------------------- ----------------------------- -------------
-  2.1   Phone battery and         Bar widget plugin             picked
+  2.1   Phone battery and         Bar widget plugin             done
         connection status                                       
 
   2.2   Clipboard sync, both      None needed; pauses while     picked
