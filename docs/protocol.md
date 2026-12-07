@@ -86,6 +86,20 @@ Removing a device from the paired list revokes it. The daemon checks the list on
 
 The daemon keeps only the latest reading per device, in memory, and forgets it when that device's session ends. Local clients read it over D-Bus (`Battery`, signal `BatteryChanged`).
 
+## Clipboard
+
+Text only, opt-in per device, chosen on the phone (`clipboard.proto`). Both messages are unsolicited (empty `request_id`).
+
+- **Enabling.** On every new session the daemon treats clipboard sync as off for that device until it receives `ClipboardSync{enabled: true}`; `ClipboardSync{enabled: false}` turns it off again. The phone sends `ClipboardSync` after every `Hello` and whenever its user changes the setting. The daemon never answers it.
+- **Desktop → phone.** When the desktop clipboard changes, the daemon sends `ClipboardText` to every connected device that has sync on. It skips a change that is not plain text (it must be offered as `text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING` or `TEXT`; images and offers that are only `text/html` or `text/uri-list` are ignored), files copied in a file manager (`x-special/gnome-copied-files`, `application/x-kde4-urilist` or `application/vnd.portal.files` offered), content a password manager marked as secret (`x-kde-passwordManagerHint`, used by KeePassXC, KDE apps and `wl-copy --sensitive`, or `org.nspasteboard.ConcealedType` offered), empty text, invalid UTF-8, and text over 256 KiB (262,144 bytes of UTF-8), which is dropped, not truncated. A device is not sent text equal to the last text exchanged with it in either direction.
+- **Phone → desktop.** `ClipboardText` from a device with sync on replaces the desktop clipboard (as `text/plain;charset=utf-8`), and local D-Bus clients get `ClipboardReceived(id)`. From a device with sync off, or over 256 KiB, it gets `Error{INVALID}` (never `UNAUTHORIZED`, which would make the phone unpair) and the session stays open.
+- **Echo.** Setting the clipboard from a phone makes the desktop clipboard change. That change is not sent back to the phone it came from, but it is forwarded to the other devices that have sync on, so text copied on one phone reaches all of them through the desktop.
+- **Locked screen.** While the desktop's screen is locked the daemon neither sends nor applies clipboard text. Incoming text is dropped silently (no `Error`, so the phone learns nothing about the lock state and has nothing to retry), and changes made while locked are not sent later. The lock state is checked at the moment of sending or applying: `omarchy-shell lock isLocked` on Omarchy. If `omarchy-shell` is installed but does not answer, the screen counts as locked (Omarchy's lock does not set logind's flag). Where it is not installed, logind's `LockedHint` for the user's session (`loginctl show-session auto`) decides; if that does not answer either, the screen counts as locked.
+
+Sync state and the last text exchanged are kept in memory only and forgotten when the device's session ends.
+
+**On the phone.** The setting is stored per paired desktop and deleted on unpair. The phone sends `ClipboardSync` after every `Hello` (including `false`) and on every change. It applies `ClipboardText` only while its own setting for that desktop is on. It never watches its clipboard (Android 10+ forbids background reads); it sends only when the user asks: the notification's "Send clipboard" button or the "Send clipboard" quick settings tile (both open a transparent activity that reads the clipboard once it has window focus), or "Send to computer" in the share menu (which receives the text directly). It refuses to send text marked `android.content.extra.IS_SENSITIVE` (`ClipDescription.EXTRA_IS_SENSITIVE`), empty text, or text over 256 KiB, and logs any `Error` reply. Known gap: text sent while the desktop is locked is dropped silently, so the phone still reports it as sent.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.
@@ -94,8 +108,8 @@ Three checks keep the two implementations in step.
 
 The pairing code has a shared test vector asserted in `desktop/daemon/src/pairing.rs` and in `SliceTest.kt`.
 
-`SliceTest.kt` runs the Kotlin client against the real `omnilinkd` binary over loopback TLS: pair, connect, reconnect after a daemon restart, and revoke from either side.
+`SliceTest.kt` runs the Kotlin client against the real `omnilinkd` binary over loopback TLS: pair, connect, reconnect after a daemon restart, revoke from either side, a battery report, and clipboard text refused while sync is off. Its daemons run without a Wayland display so they never read the user's clipboard.
 
 ## Not yet defined
 
-Capability negotiation beyond the version check, the file-transfer channel, and every feature message other than `BatteryStatus` (clipboard, notifications, and so on).
+Capability negotiation beyond the version check, the file-transfer channel, and every feature message other than `BatteryStatus` and the clipboard messages (notifications, and so on).

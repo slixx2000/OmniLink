@@ -9,12 +9,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.IBinder
 import android.util.Log
 import dev.omnilink.net.Link
 import dev.omnilink.net.LinkState
+import dev.omnilink.net.Types
+import dev.omnilink.protocol.v1.Error
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +98,12 @@ class LinkService : Service() {
         (ids - links.keys).forEach { id ->
             val link = app.newLink(id)
             battery.reportOn(link)
+            app.clipboard.attach(id, link)
+            // E.g. the desktop refusing clipboard text while its screen is locked; nothing to do but note it.
+            link.on(Types.ERROR) { envelope ->
+                val error = Error.parseFrom(envelope.payload)
+                Log.w("OmniLink", "$id answered ${envelope.requestId} with ${error.code}: ${error.message}")
+            }
             links[id] = link to scope.launch {
                 launch { link.state.collect { state -> app.linkStates.update { it + (id to state) } } }
                 link.run()
@@ -118,6 +127,13 @@ class LinkService : Service() {
             .setContentTitle("OmniLink")
             .setContentText(text)
             .setContentIntent(open)
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_menu_send),
+                    "Send clipboard",
+                    PendingIntent.getActivity(this, 1, SendClipboardActivity.intent(this), PendingIntent.FLAG_IMMUTABLE),
+                ).build(),
+            )
             .setOngoing(true)
             .build()
     }

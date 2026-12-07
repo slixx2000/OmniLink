@@ -51,6 +51,7 @@ class OmniLinkApp : Application() {
     val pairingRequest = MutableStateFlow<PairingRequestUi?>(null)
     /** Progress or the latest problem, shown under the device lists. */
     val status = MutableStateFlow<String?>(null)
+    val clipboard = Clipboard(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }
@@ -139,6 +140,11 @@ class OmniLinkApp : Application() {
         } else {
             forget(deviceId)
         }
+    }
+
+    fun setClipboardSync(deviceId: String, enabled: Boolean) {
+        trust.setClipboardSync(deviceId, enabled)
+        paired.value = trust.list()
     }
 
     fun forget(deviceId: String) {

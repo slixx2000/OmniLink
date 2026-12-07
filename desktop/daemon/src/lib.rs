@@ -8,6 +8,7 @@
 
 pub mod battery;
 pub mod client;
+pub mod clipboard;
 pub mod dbus;
 pub mod discovery;
 pub mod identity;

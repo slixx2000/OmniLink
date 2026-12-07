@@ -39,6 +39,8 @@ object Types {
     const val PAIRING_CONFIRM = "olp.v1.PairingConfirm"
     const val REVOKE = "olp.v1.Revoke"
     const val BATTERY_STATUS = "olp.v1.BatteryStatus"
+    const val CLIPBOARD_SYNC = "olp.v1.ClipboardSync"
+    const val CLIPBOARD_TEXT = "olp.v1.ClipboardText"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

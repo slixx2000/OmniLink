@@ -43,9 +43,18 @@ fun loadIdentity(): Identity {
     return Identity(keyStore, IDENTITY_ALIAS)
 }
 
-data class PairedDevice(val id: String, val name: String, val host: String?, val port: Int)
+data class PairedDevice(
+    val id: String,
+    val name: String,
+    val host: String?,
+    val port: Int,
+    val clipboardSync: Boolean = false,
+)
 
-/** Paired devices and where each was last reached. */
+/**
+ * Paired devices, where each was last reached, and its per-device settings.
+ * Unpairing removes the whole entry, settings included.
+ */
 // ponytail: SharedPreferences, one JSON string per device. Move to Room when
 // transfer history needs a database.
 class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
@@ -60,13 +69,20 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
         if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("host", host).put("port", port))
     }
 
+    fun setClipboardSync(deviceId: String, enabled: Boolean) {
+        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("clipboard", enabled))
+    }
+
     fun address(deviceId: String): InetSocketAddress? =
         list().firstOrNull { it.id == deviceId && it.host != null }
             ?.let { InetSocketAddress.createUnresolved(it.host, it.port) }
 
     fun list(): List<PairedDevice> = prefs.all.keys.sorted().map { id ->
         val json = read(id)
-        PairedDevice(id, json.optString("name"), json.optString("host").ifEmpty { null }, json.optInt("port"))
+        PairedDevice(
+            id, json.optString("name"), json.optString("host").ifEmpty { null }, json.optInt("port"),
+            json.optBoolean("clipboard"),
+        )
     }
 
     private fun read(deviceId: String) = JSONObject(prefs.getString(deviceId, null) ?: "{}")

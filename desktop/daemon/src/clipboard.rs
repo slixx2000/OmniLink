@@ -1,0 +1,398 @@
+//! Feature 2.2: text clipboard sync, opt-in per device from the phone.
+//!
+//! A device is disabled on every new session until it sends
+//! `ClipboardSync{enabled: true}`. While enabled, every desktop clipboard
+//! change that is plain text, not marked by a password manager and at most
+//! `MAX_TEXT` bytes goes to it as `ClipboardText`, and its `ClipboardText` is
+//! put on the desktop clipboard. Nothing is sent or applied while the screen
+//! is locked. D-Bus exposes `Clipboard(id)` and `ClipboardReceived(id)`,
+//! never the content.
+//!
+//! The desktop side sits behind `Desktop` so tests use a fake clipboard and
+//! lock; `Wayland` is the real one (wl-clipboard, omarchy-shell, logind).
+//! `watch` turns `wl-paste --watch` output into `changed` calls.
+
+use crate::server::{Daemon, Event};
+use anyhow::{Context, Result, ensure};
+use olp::v1;
+use std::{
+    collections::HashMap,
+    env,
+    future::Future,
+    pin::Pin,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    time::{sleep, timeout},
+};
+use tracing::{debug, info, warn};
+
+/// Larger text is dropped, not truncated, in both directions.
+pub const MAX_TEXT: usize = 256 * 1024;
+/// Offered types that mark content as a secret. wl-clipboard (`--sensitive`),
+/// KeePassXC and KDE apps use the first; the second is the macOS
+/// convention, which some cross-platform apps offer everywhere.
+const SECRET_TYPES: [&str; 2] = [
+    "x-kde-passwordManagerHint",
+    "org.nspasteboard.ConcealedType",
+];
+/// A selection is text only if it is offered as one of these. Images and
+/// rich-text-only offers (`text/html`, `text/uri-list` alone) are ignored.
+const TEXT_TYPES: [&str; 5] = [
+    "text/plain;charset=utf-8",
+    "text/plain",
+    "UTF8_STRING",
+    "STRING",
+    "TEXT",
+];
+/// Offered by file managers (Nautilus/Thunar/Nemo, Dolphin, the portal)
+/// for copied files, next to the file paths as plain text. Not sent.
+const FILE_TYPES: [&str; 3] = [
+    "x-special/gnome-copied-files",
+    "application/x-kde4-urilist",
+    "application/vnd.portal.files",
+];
+const UTF8_TEXT: &str = "text/plain;charset=utf-8";
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+
+type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The desktop's clipboard and lock state: the seam tests replace.
+pub trait Desktop: Send + Sync {
+    /// Replaces the clipboard with `text`.
+    fn set_clipboard<'a>(&'a self, text: &'a str) -> Pending<'a, Result<()>>;
+    /// Whether the screen is locked right now.
+    fn locked(&self) -> Pending<'_, bool>;
+}
+
+pub struct Clipboard {
+    desktop: Arc<dyn Desktop>,
+    /// Enabled devices → the last text exchanged with each, either way. A
+    /// desktop change equal to it is not sent: that is the echo of text the
+    /// device itself sent, or a repeat it already has.
+    // ponytail: the same text copied again on the desktop after the phone's
+    // own clipboard moved on is not resent. Track phone-side changes if that
+    // matters (the phone would have to report them).
+    enabled: Mutex<HashMap<String, Option<String>>>,
+}
+
+impl Clipboard {
+    pub fn new(desktop: Arc<dyn Desktop>) -> Self {
+        Self {
+            desktop,
+            enabled: Mutex::default(),
+        }
+    }
+
+    /// Whether the device has clipboard sync on for its current session.
+    pub fn enabled(&self, device_id: &str) -> bool {
+        self.enabled.lock().unwrap().contains_key(device_id)
+    }
+}
+
+/// `ClipboardSync` from a connected device.
+pub fn sync(daemon: &Daemon, device_id: &str, message: v1::ClipboardSync) {
+    let mut enabled = daemon.clipboard.enabled.lock().unwrap();
+    if message.enabled {
+        enabled.entry(device_id.into()).or_default();
+    } else {
+        enabled.remove(device_id);
+    }
+    info!(peer = %device_id, enabled = message.enabled, "clipboard sync");
+}
+
+/// `ClipboardText` from a connected device. Refused (as `Error{INVALID}`)
+/// unless the device enabled sync, or when over `MAX_TEXT`. Dropped without
+/// an answer while the screen is locked.
+pub async fn received(daemon: &Daemon, device_id: &str, message: v1::ClipboardText) -> Result<()> {
+    let clipboard = &daemon.clipboard;
+    ensure!(
+        clipboard.enabled(device_id),
+        "clipboard sync is off for this device; send ClipboardSync first"
+    );
+    let text = message.text;
+    ensure!(
+        text.len() <= MAX_TEXT,
+        "clipboard text is over {MAX_TEXT} bytes"
+    );
+    if clipboard.desktop.locked().await {
+        info!(peer = %device_id, "screen locked: clipboard text dropped");
+        return Ok(());
+    }
+    // Recorded before the clipboard changes, so the watcher sees it as this
+    // device's echo however quickly it fires.
+    if let Some(last) = clipboard.enabled.lock().unwrap().get_mut(device_id) {
+        *last = Some(text.clone());
+    }
+    clipboard
+        .desktop
+        .set_clipboard(&text)
+        .await
+        .context("could not set the desktop clipboard")?;
+    daemon.emit(Event::ClipboardReceived(device_id.into()));
+    Ok(())
+}
+
+/// The desktop clipboard changed to `data`, offered as `types`. Sends it to
+/// every enabled device that does not already have it, including other
+/// devices when the change came from one of them.
+pub async fn changed(daemon: &Daemon, types: &[String], data: &[u8]) {
+    let offered = |list: &[&str]| types.iter().any(|t| list.contains(&t.as_str()));
+    if offered(&SECRET_TYPES) {
+        debug!("clipboard: skipped content marked as secret");
+        return;
+    }
+    if !offered(&TEXT_TYPES) || offered(&FILE_TYPES) {
+        return;
+    }
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    if text.is_empty() || text.len() > MAX_TEXT {
+        return;
+    }
+    let clipboard = &daemon.clipboard;
+    let wanted = |last: &Option<String>| last.as_deref() != Some(text);
+    // Nobody to send to: no need to ask for the lock state.
+    if !clipboard.enabled.lock().unwrap().values().any(wanted) {
+        return;
+    }
+    if clipboard.desktop.locked().await {
+        info!("screen locked: clipboard change not sent");
+        return;
+    }
+    let targets: Vec<String> = clipboard
+        .enabled
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .filter(|(_, last)| wanted(last))
+        .map(|(id, last)| {
+            *last = Some(text.into());
+            id.clone()
+        })
+        .collect();
+    let message = v1::ClipboardText { text: text.into() };
+    for id in targets {
+        if let Err(error) = daemon.send_to(&id, &message).await {
+            debug!(peer = %id, "clipboard not sent: {error:#}");
+        }
+    }
+}
+
+/// The device's session ended or a new one began: sync is off again.
+pub fn forget(daemon: &Daemon, device_id: &str) {
+    daemon.clipboard.enabled.lock().unwrap().remove(device_id);
+}
+
+/// The Wayland display the clipboard tools talk to: `WAYLAND_DISPLAY`, or
+/// else the first socket in `XDG_RUNTIME_DIR` (a daemon started outside the
+/// graphical session may not inherit the variable).
+pub fn wayland_display() -> Option<String> {
+    if let Some(display) = env::var("WAYLAND_DISPLAY").ok().filter(|d| !d.is_empty()) {
+        return Some(display);
+    }
+    let dir = env::var_os("XDG_RUNTIME_DIR")?;
+    let mut sockets: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("wayland-") && !name.ends_with(".lock"))
+        .collect();
+    sockets.sort();
+    sockets.into_iter().next()
+}
+
+/// The real desktop: wl-clipboard for the clipboard; the Omarchy shell for
+/// the lock state, or logind's `LockedHint` where that shell is missing or
+/// does not answer.
+pub struct Wayland {
+    display: Option<String>,
+}
+
+impl Wayland {
+    pub fn from_env() -> Self {
+        Self {
+            display: wayland_display(),
+        }
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        if let Some(display) = &self.display {
+            command.env("WAYLAND_DISPLAY", display);
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+
+    /// Trimmed stdout of a command that succeeded in time.
+    async fn output(&self, program: &str, args: &[&str]) -> Option<String> {
+        let output = self.command(program).args(args).output();
+        let output = timeout(COMMAND_TIMEOUT, output).await.ok()?.ok()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        output.status.success().then(|| stdout.trim().to_string())
+    }
+}
+
+impl Desktop for Wayland {
+    fn set_clipboard<'a>(&'a self, text: &'a str) -> Pending<'a, Result<()>> {
+        Box::pin(async move {
+            // wl-copy reads its input, forks a child that serves the
+            // selection until something replaces it, and exits. The child
+            // inherits stdout and stderr, so they are not pipes to wait on.
+            let mut child = self
+                .command("wl-copy")
+                .args(["--type", UTF8_TEXT])
+                .stdin(Stdio::piped())
+                .spawn()
+                .context("wl-copy")?;
+            let mut stdin = child.stdin.take().context("wl-copy stdin")?;
+            stdin.write_all(text.as_bytes()).await?;
+            drop(stdin);
+            let status = timeout(COMMAND_TIMEOUT, child.wait())
+                .await
+                .context("wl-copy timed out")??;
+            ensure!(status.success(), "wl-copy failed: {status}");
+            Ok(())
+        })
+    }
+
+    fn locked(&self) -> Pending<'_, bool> {
+        Box::pin(async move {
+            match self.output("omarchy-shell", &["lock", "isLocked"]).await {
+                Some(answer) if answer == "true" => return true,
+                Some(answer) if answer == "false" => return false,
+                // Omarchy's lock does not set logind's LockedHint, so on
+                // Omarchy the fallback below would always say "unlocked".
+                _ if on_path("omarchy-shell") => {
+                    warn!("omarchy-shell did not say whether the screen is locked; assuming it is");
+                    return true;
+                }
+                _ => {}
+            }
+            let args = ["show-session", "auto", "--property=LockedHint", "--value"];
+            match self.output("loginctl", &args).await.as_deref() {
+                Some("no") => false,
+                Some("yes") => true,
+                other => {
+                    warn!("cannot tell whether the screen is locked ({other:?}); assuming it is");
+                    true
+                }
+            }
+        })
+    }
+}
+
+/// Run by `wl-paste --watch` for each new selection; prints one line,
+/// `<offered types>\t<content in hex>`. wl-paste sets `CLIPBOARD_STATE` to
+/// `sensitive` for a selection offering `x-kde-passwordManagerHint`, and to
+/// `nil` for an empty one; then nothing is printed and the content is never
+/// read. The content and `CLIPBOARD_STATE` belong to the same selection; the
+/// type list is read separately, and if a newer selection slipped in, that
+/// one gets a line of its own next. A wl-paste orphaned by a daemon that was
+/// killed outright is ended by the trap at the next clipboard change.
+fn on_change_script() -> String {
+    format!(
+        r#"trap 'kill $PPID' PIPE
+[ "$CLIPBOARD_STATE" = data ] || exit 0
+printf '%s\t' "$(wl-paste --list-types | tr '\n' ' ')"
+head -c {} | od -An -v -tx1 | tr -d ' \n'
+echo"#,
+        MAX_TEXT + 1
+    )
+}
+
+/// Feeds desktop clipboard changes to `changed` until the daemon exits,
+/// restarting `wl-paste` with backoff if it dies. Without a Wayland display
+/// or wl-paste it logs once and returns: clipboard sync stays inactive.
+pub async fn watch(daemon: Arc<Daemon>) {
+    let Some(display) = wayland_display() else {
+        warn!(
+            "no Wayland display (WAYLAND_DISPLAY unset, no socket in XDG_RUNTIME_DIR): clipboard sync inactive"
+        );
+        return;
+    };
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        let started = Instant::now();
+        match watch_once(&daemon, &display).await {
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                warn!("wl-paste (wl-clipboard) not found: clipboard sync inactive");
+                return;
+            }
+            Err(error) => warn!("clipboard watcher failed: {error:#}"),
+            Ok(()) => warn!("clipboard watcher exited"),
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            backoff = Duration::from_secs(1);
+        }
+        sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(60));
+    }
+}
+
+async fn watch_once(daemon: &Daemon, wayland: &str) -> Result<()> {
+    let mut child = Command::new("wl-paste")
+        .env("WAYLAND_DISPLAY", wayland)
+        .args(["--type", UTF8_TEXT, "--watch", "sh", "-c"])
+        .arg(on_change_script())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    info!("watching the clipboard on {wayland}");
+    let mut lines = BufReader::new(child.stdout.take().context("wl-paste stdout")?).lines();
+    while let Some(line) = lines.next_line().await? {
+        let Some((types, hex)) = line.split_once('\t') else {
+            continue;
+        };
+        let types: Vec<String> = types.split_whitespace().map(Into::into).collect();
+        match unhex(hex) {
+            Some(data) => changed(daemon, &types, &data).await,
+            None => warn!("clipboard watcher printed something unexpected"),
+        }
+    }
+    child.wait().await?;
+    Ok(())
+}
+
+fn unhex(hex: &str) -> Option<Vec<u8>> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Whether `program` is an executable file in a `PATH` directory.
+fn on_path(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            std::fs::metadata(dir.join(program))
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unhex() {
+        assert_eq!(super::unhex("00ff41"), Some(vec![0, 255, b'A']));
+        assert_eq!(super::unhex(""), Some(vec![]));
+        assert_eq!(super::unhex("abc"), None);
+        assert_eq!(super::unhex("zz"), None);
+    }
+}

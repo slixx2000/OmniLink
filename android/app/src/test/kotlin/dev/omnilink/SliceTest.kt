@@ -15,6 +15,8 @@ import dev.omnilink.protocol.v1.Ping
 import dev.omnilink.protocol.v1.Revoke
 import dev.omnilink.protocol.v1.DeviceType
 import dev.omnilink.protocol.v1.batteryStatus
+import dev.omnilink.protocol.v1.clipboardSync
+import dev.omnilink.protocol.v1.clipboardText
 import dev.omnilink.protocol.v1.deviceInfo
 import java.io.File
 import java.net.InetSocketAddress
@@ -73,6 +75,9 @@ class SliceTest {
                 environment()["XDG_DATA_HOME"] = dataDir.path
                 // Keep the test daemon off the user's real session bus.
                 environment()["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent"
+                // And off the user's real clipboard: no Wayland display to find.
+                environment().remove("WAYLAND_DISPLAY")
+                environment()["XDG_RUNTIME_DIR"] = dataDir.path
             }
             .redirectError(ProcessBuilder.Redirect.INHERIT)
             .start()
@@ -190,6 +195,38 @@ class SliceTest {
 
         link.send(Types.BATTERY_STATUS, batteryStatus { percent = 150 })
         // Errors arrive in order, so this is the answer to the bad reading, not the good one.
+        val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
+        assertEquals(ErrorCode.ERROR_CODE_INVALID, error.code)
+        assertTrue(link.state.value is LinkState.Connected)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun clipboardTextNeedsSync() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val identity = testIdentity()
+        val trust = MemoryTrust()
+        val own = deviceInfo { deviceId = identity.deviceId; name = "Test Phone" }
+        val running = startDaemon("--pair")
+        val desktopId = OlpConnection.connect(identity, own, trust, "127.0.0.1", port).use { connection ->
+            assertTrue(connection.pair {
+                running.await("Code: ")
+                running.process.outputStream.apply { write("y\n".toByteArray()); flush() }
+                true
+            })
+            connection.peerId
+        }
+
+        // Sync off, as a phone sends after Hello by default: the desktop refuses text and stays connected.
+        // (Sync on would put the text on the desktop clipboard, so it is checked by hand, not here.)
+        val link = Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
+        val errors = Channel<Envelope>(Channel.UNLIMITED)
+        link.on(Types.ERROR) { errors.send(it) }
+        link.whileConnected { link.send(Types.CLIPBOARD_SYNC, clipboardSync { enabled = false }) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+        link.send(Types.CLIPBOARD_TEXT, clipboardText { text = "omnilink-test-1" })
         val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
         assertEquals(ErrorCode.ERROR_CODE_INVALID, error.code)
         assertTrue(link.state.value is LinkState.Connected)

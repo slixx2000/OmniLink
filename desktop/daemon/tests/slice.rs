@@ -6,6 +6,7 @@ use olp::v1;
 use omnilinkd::{
     battery::Reading,
     client::Connection,
+    clipboard::{self, Desktop},
     identity::{Identity, hex},
     pairing::Prompt,
     registry::Registry,
@@ -34,14 +35,56 @@ fn approver(seen: Arc<Mutex<Vec<String>>>, accept: bool) -> Approver {
     })
 }
 
+/// Stands in for the desktop clipboard and lock screen.
+#[derive(Default)]
+struct FakeDesktop {
+    clipboard: Mutex<Vec<String>>,
+    locked: std::sync::atomic::AtomicBool,
+}
+
+impl FakeDesktop {
+    fn set(&self) -> Vec<String> {
+        self.clipboard.lock().unwrap().clone()
+    }
+
+    fn lock(&self, locked: bool) {
+        self.locked
+            .store(locked, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+type Pending<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+impl Desktop for FakeDesktop {
+    fn set_clipboard<'a>(&'a self, text: &'a str) -> Pending<'a, anyhow::Result<()>> {
+        self.clipboard.lock().unwrap().push(text.into());
+        Box::pin(async { Ok(()) })
+    }
+
+    fn locked(&self) -> Pending<'_, bool> {
+        let locked = self.locked.load(std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move { locked })
+    }
+}
+
 /// Starts a daemon; `None` means pairing mode is off.
 async fn start(approver: Option<Approver>) -> (Arc<Daemon>, SocketAddr) {
+    start_with(approver, Arc::new(FakeDesktop::default())).await
+}
+
+async fn start_with(
+    approver: Option<Approver>,
+    desktop: Arc<FakeDesktop>,
+) -> (Arc<Daemon>, SocketAddr) {
     let dir = temp_dir();
-    let daemon = Arc::new(Daemon::new(
-        Identity::load_or_create(&dir).unwrap(),
-        Registry::new(dir.join("devices.json")),
-        "desktop".into(),
-    ));
+    let daemon = Arc::new(
+        Daemon::new(
+            Identity::load_or_create(&dir).unwrap(),
+            Registry::new(dir.join("devices.json")),
+            "desktop".into(),
+        )
+        .with_desktop(desktop),
+    );
     daemon.set_pairing(approver.is_some());
     let approver = approver.unwrap_or_else(|| self::approver(Arc::default(), false));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -259,6 +302,186 @@ async fn battery_reading_lives_as_long_as_the_session() {
     assert_eq!(desktop.battery.get(phone_id), None);
 }
 
+const TEXT: &str = "text/plain;charset=utf-8";
+
+fn types(types: &[&str]) -> Vec<String> {
+    types.iter().map(|t| t.to_string()).collect()
+}
+
+fn text(text: &str) -> v1::ClipboardText {
+    v1::ClipboardText { text: text.into() }
+}
+
+fn sync(enabled: bool) -> v1::ClipboardSync {
+    v1::ClipboardSync { enabled }
+}
+
+/// A phone paired with the daemon at `addr`, in a session.
+struct Phone {
+    id: String,
+    identity: Identity,
+    conn: Connection,
+    registry: Registry,
+}
+
+impl Phone {
+    async fn connect(addr: SocketAddr) -> Self {
+        let (identity, registry) = phone();
+        let mut conn = Connection::connect(&identity, "phone", addr).await.unwrap();
+        assert!(conn.pair(&registry, |_| async { true }).await.unwrap());
+        conn.open_session(&registry).await.unwrap();
+        Self {
+            id: identity.device_id.clone(),
+            identity,
+            conn,
+            registry,
+        }
+    }
+
+    /// A new session, replacing the current one.
+    async fn reconnect(&mut self, addr: SocketAddr) {
+        self.conn = Connection::connect(&self.identity, "phone", addr)
+            .await
+            .unwrap();
+        self.conn.open_session(&self.registry).await.unwrap();
+    }
+
+    async fn send<M: olp::Message + olp::Name>(&mut self, message: &M) {
+        self.conn.send(message).await.unwrap();
+        // The Pong comes after the daemon has handled `message`.
+        self.conn.ping(&self.registry).await.unwrap();
+    }
+
+    async fn receive<M: olp::Message + olp::Name + Default>(&mut self) -> M {
+        self.conn.receive(&self.registry).await.unwrap()
+    }
+
+    /// Asserts the daemon pushed nothing: a marker Ping sent now is the next
+    /// message.
+    async fn got_nothing(&mut self, desktop: &Daemon) {
+        desktop.send_to(&self.id, &v1::Ping {}).await.unwrap();
+        let _: v1::Ping = self.receive().await;
+    }
+}
+
+/// A daemon with a fake desktop, in pairing mode.
+async fn clipboard_desktop() -> (Arc<Daemon>, Arc<FakeDesktop>, SocketAddr) {
+    let fake = Arc::new(FakeDesktop::default());
+    let (desktop, addr) = start_with(Some(approver(Arc::default(), true)), fake.clone()).await;
+    (desktop, fake, addr)
+}
+
+#[tokio::test]
+async fn clipboard_is_off_until_enabled() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    assert!(!desktop.clipboard.enabled(&phone.id));
+
+    // Off: incoming text is refused, the session stays, nothing is pushed.
+    phone.conn.send(&text("from phone")).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    phone.conn.ping(&phone.registry).await.unwrap();
+    assert!(fake.set().is_empty());
+    clipboard::changed(&desktop, &types(&[TEXT]), b"from desktop").await;
+    phone.got_nothing(&desktop).await;
+
+    // On: both directions.
+    phone.send(&sync(true)).await;
+    assert!(desktop.clipboard.enabled(&phone.id));
+    phone.send(&text("from phone")).await;
+    assert_eq!(fake.set(), ["from phone"]);
+    clipboard::changed(&desktop, &types(&[TEXT, "text/plain"]), b"from desktop").await;
+    assert_eq!(
+        phone.receive::<v1::ClipboardText>().await.text,
+        "from desktop"
+    );
+
+    // Off again.
+    phone.send(&sync(false)).await;
+    clipboard::changed(&desktop, &types(&[TEXT]), b"again").await;
+    phone.got_nothing(&desktop).await;
+    phone.conn.send(&text("again")).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+
+    // A new session starts with it off, and so does a disconnect.
+    phone.send(&sync(true)).await;
+    phone.reconnect(addr).await;
+    assert!(!desktop.clipboard.enabled(&phone.id));
+    phone.send(&sync(true)).await;
+    let mut events = desktop.subscribe();
+    drop(phone.conn);
+    assert_eq!(next_event(&mut events).await, Event::DevicesChanged);
+    assert!(!desktop.clipboard.enabled(&phone.id));
+}
+
+#[tokio::test]
+async fn clipboard_filters_what_it_sends_and_applies() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    phone.send(&sync(true)).await;
+
+    // Not sent: password-manager content, non-text, invalid UTF-8, too big.
+    let secret = types(&[TEXT, "x-kde-passwordManagerHint"]);
+    clipboard::changed(&desktop, &secret, b"hunter2").await;
+    clipboard::changed(&desktop, &types(&["image/png"]), b"png").await;
+    clipboard::changed(&desktop, &types(&["text/uri-list"]), b"file:///x").await;
+    let files = types(&["x-special/gnome-copied-files", "text/uri-list", TEXT]);
+    clipboard::changed(&desktop, &files, b"/home/me/a.txt").await;
+    clipboard::changed(&desktop, &types(&[TEXT]), &[0xff, 0xfe]).await;
+    let big = "x".repeat(clipboard::MAX_TEXT + 1);
+    clipboard::changed(&desktop, &types(&[TEXT]), big.as_bytes()).await;
+    phone.got_nothing(&desktop).await;
+
+    // The limit itself is fine.
+    let max = "y".repeat(clipboard::MAX_TEXT);
+    clipboard::changed(&desktop, &types(&["UTF8_STRING"]), max.as_bytes()).await;
+    assert_eq!(phone.receive::<v1::ClipboardText>().await.text, max);
+
+    // Too big from the phone: refused, not truncated; the session stays.
+    phone.conn.send(&text(&big)).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    phone.conn.ping(&phone.registry).await.unwrap();
+    assert!(fake.set().is_empty());
+
+    // Locked: neither sent nor applied, and not sent after unlocking.
+    fake.lock(true);
+    phone.send(&text("while locked")).await;
+    clipboard::changed(&desktop, &types(&[TEXT]), b"locked change").await;
+    fake.lock(false);
+    phone.got_nothing(&desktop).await;
+    assert!(fake.set().is_empty());
+}
+
+#[tokio::test]
+async fn clipboard_from_a_phone_goes_to_the_others_but_not_back() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut sender = Phone::connect(addr).await;
+    let mut other = Phone::connect(addr).await;
+    sender.send(&sync(true)).await;
+    other.send(&sync(true)).await;
+
+    let mut events = desktop.subscribe();
+    sender.send(&text("shared")).await;
+    assert_eq!(fake.set(), ["shared"]);
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::ClipboardReceived(sender.id.clone())
+    );
+    // The watcher sees the clipboard change the daemon just made.
+    clipboard::changed(&desktop, &types(&[TEXT]), b"shared").await;
+    assert_eq!(other.receive::<v1::ClipboardText>().await.text, "shared");
+    sender.got_nothing(&desktop).await;
+    other.got_nothing(&desktop).await;
+
+    // A new desktop change goes to both.
+    clipboard::changed(&desktop, &types(&[TEXT]), b"next").await;
+    assert_eq!(sender.receive::<v1::ClipboardText>().await.text, "next");
+    assert_eq!(other.receive::<v1::ClipboardText>().await.text, "next");
+}
+
 /// A private bus for one test, so tests never touch the user's session bus.
 struct Bus {
     process: std::process::Child,
@@ -348,11 +571,15 @@ async fn dbus_api() {
         return;
     };
     let dir = temp_dir();
-    let desktop = Arc::new(Daemon::new(
-        Identity::load_or_create(&dir).unwrap(),
-        Registry::new(dir.join("devices.json")),
-        "desktop".into(),
-    ));
+    let fake = Arc::new(FakeDesktop::default());
+    let desktop = Arc::new(
+        Daemon::new(
+            Identity::load_or_create(&dir).unwrap(),
+            Registry::new(dir.join("devices.json")),
+            "desktop".into(),
+        )
+        .with_desktop(fake.clone()),
+    );
     let (_served, approver) = omnilinkd::dbus::serve(desktop.clone(), bus.connect())
         .await
         .unwrap();
@@ -433,6 +660,21 @@ async fn dbus_api() {
     let status = omnilinkd::status::query(Some(&client)).await;
     assert_eq!(status["percentage"], 42);
     assert_eq!(status["tooltip"], "phone: 42%");
+
+    // Clipboard: off until the phone enables it; a received text is
+    // signalled without its content.
+    let clipboard_of = async |id: &str| -> bool {
+        let reply = call(&client, "Clipboard", &id).await.unwrap();
+        reply.body().deserialize().unwrap()
+    };
+    assert!(!clipboard_of(&phone_id).await);
+    conn.send(&sync(true)).await.unwrap();
+    conn.send(&text("hi")).await.unwrap();
+    let received = signal(&mut signals, "ClipboardReceived").await;
+    let args: (String,) = received.body().deserialize().unwrap();
+    assert_eq!(args.0, phone_id);
+    assert!(clipboard_of(&phone_id).await);
+    assert_eq!(fake.set(), ["hi"]);
 
     // Unpairing tells the phone and forgets it and its reading.
     call(&client, "Unpair", &phone_id).await.unwrap();

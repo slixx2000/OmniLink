@@ -1,5 +1,5 @@
 use crate::{
-    battery, device_info,
+    battery, clipboard, device_info,
     identity::{Identity, fingerprint},
     pairing::{self, Prompt},
     registry::Registry,
@@ -46,6 +46,8 @@ pub enum Event {
     /// A device reported its battery (`Some`), or its reading was forgotten
     /// because its session ended (`None`).
     Battery(String, Option<battery::Reading>),
+    /// The desktop clipboard was set from this device's `ClipboardText`.
+    ClipboardReceived(String),
 }
 
 /// A live connection to a paired device.
@@ -65,10 +67,12 @@ pub struct Daemon {
     sessions: Mutex<HashMap<String, Session>>,
     events: broadcast::Sender<Event>,
     pub battery: battery::Readings,
+    pub clipboard: clipboard::Clipboard,
 }
 
 impl Daemon {
-    /// Pairing mode starts off.
+    /// Pairing mode starts off. The clipboard is the real Wayland one; see
+    /// `with_desktop`.
     pub fn new(identity: Identity, registry: Registry, name: String) -> Self {
         Self {
             identity,
@@ -78,7 +82,14 @@ impl Daemon {
             sessions: Mutex::default(),
             events: broadcast::channel(16).0,
             battery: battery::Readings::default(),
+            clipboard: clipboard::Clipboard::new(Arc::new(clipboard::Wayland::from_env())),
         }
+    }
+
+    /// Replaces the desktop clipboard and lock state (tests use a fake).
+    pub fn with_desktop(mut self, desktop: Arc<dyn clipboard::Desktop>) -> Self {
+        self.clipboard = clipboard::Clipboard::new(desktop);
+        self
     }
 
     pub fn info(&self) -> v1::DeviceInfo {
@@ -149,6 +160,7 @@ impl Daemon {
             self.emit(Event::DevicesChanged);
         }
         battery::forget(self, device_id);
+        clipboard::forget(self, device_id);
         Ok(removed)
     }
 
@@ -160,6 +172,8 @@ impl Daemon {
         outgoing: mpsc::Sender<v1::Envelope>,
     ) -> oneshot::Receiver<()> {
         let (stop, stopped) = oneshot::channel();
+        // Clipboard sync is per session: off until this one turns it on.
+        clipboard::forget(self, device_id);
         let session = Session {
             name: name.into(),
             outgoing,
@@ -194,6 +208,7 @@ impl Daemon {
         }
         if gone {
             battery::forget(self, device_id);
+            clipboard::forget(self, device_id);
         }
     }
 }
@@ -400,6 +415,14 @@ async fn dispatch(daemon: &Daemon, peer_id: &str, envelope: &v1::Envelope) -> Re
     let kind = envelope.message_type.as_str();
     if kind == v1::BatteryStatus::full_name() {
         battery::received(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    if kind == v1::ClipboardSync::full_name() {
+        clipboard::sync(daemon, peer_id, wire::unpack(envelope)?);
+        return Ok(true);
+    }
+    if kind == v1::ClipboardText::full_name() {
+        clipboard::received(daemon, peer_id, wire::unpack(envelope)?).await?;
         return Ok(true);
     }
     Ok(false)

@@ -21,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -86,6 +87,10 @@ private fun Devices(app: OmniLinkApp) {
         if (paired.isEmpty()) Text("None yet")
         paired.forEach { device ->
             DeviceRow(device.name, describe(states[device.id]), "Unpair") { app.unpair(device.id) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Clipboard sync", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(device.clipboardSync, onCheckedChange = { app.setClipboardSync(device.id, it) })
+            }
         }
 
         Text("Nearby", style = MaterialTheme.typography.titleMedium)

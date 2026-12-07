@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Clipboard sync (feature 2.2). Opt-in per device, chosen on the phone.
+//
+// The phone sends ClipboardSync after every Hello and whenever its user
+// changes the setting for this desktop. Until the desktop has received
+// ClipboardSync{enabled: true} on the current session, it neither sends
+// ClipboardText to the phone nor applies ClipboardText from it.
+
+message ClipboardSync {
+  bool enabled = 1;
+}
+
+// Text clipboard content, sent unsolicited in either direction.
+// The desktop sends it when its clipboard changes; the phone sends it when
+// its user asks (Android does not let background apps read the clipboard).
+// Neither side sends content a password manager marked as sensitive, and the
+// desktop neither sends nor applies while its screen is locked.
+// Senders drop text over 256 KiB (UTF-8) rather than truncating it.
+message ClipboardText {
+  string text = 1;
+}

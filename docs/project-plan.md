@@ -1015,7 +1015,7 @@ with sessions that carry messages in both directions.
   2.1   Phone battery and         Bar widget plugin             done
         connection status                                       
 
-  2.2   Clipboard sync, both      None needed; pauses while     picked
+  2.2   Clipboard sync, both      None needed; pauses while     done
         directions                locked (`omarchy.lock`)       
 
   2.3   File transfer, both       Menu entry / launcher action  candidate

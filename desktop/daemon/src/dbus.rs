@@ -91,6 +91,12 @@ impl Api {
         battery_args(self.daemon.battery.get(id))
     }
 
+    /// Whether the device has clipboard sync on for its current session
+    /// (false when not connected).
+    fn clipboard(&self, id: &str) -> bool {
+        self.daemon.clipboard.enabled(id)
+    }
+
     /// A device connected, disconnected, paired or was unpaired.
     #[zbus(signal)]
     async fn devices_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -115,6 +121,11 @@ impl Api {
         percent: u32,
         charging: bool,
     ) -> zbus::Result<()>;
+
+    /// The desktop clipboard was set from the device. The text itself never
+    /// goes over D-Bus.
+    #[zbus(signal)]
+    async fn clipboard_received(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
 }
 
 fn battery_args(reading: Option<Reading>) -> (bool, u32, bool) {
@@ -184,6 +195,7 @@ async fn forward(daemon: Arc<Daemon>, emitter: SignalEmitter<'static>) {
                 let (known, percent, charging) = battery_args(reading);
                 Api::battery_changed(&emitter, &id, known, percent, charging).await
             }
+            Ok(Event::ClipboardReceived(id)) => Api::clipboard_received(&emitter, &id).await,
             Err(RecvError::Closed) => return,
         };
         if let Err(error) = sent {

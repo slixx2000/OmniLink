@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use omnilinkd::{
-    DEFAULT_PORT, dbus, discovery,
+    DEFAULT_PORT, clipboard, dbus, discovery,
     identity::Identity,
     pairing::Prompt,
     registry::Registry,
@@ -11,6 +11,7 @@ use std::{env, fs, path::PathBuf, sync::Arc};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     net::TcpListener,
+    signal::unix::{SignalKind, signal},
     sync::Mutex,
 };
 use tracing::{info, warn};
@@ -138,6 +139,7 @@ async fn main() -> Result<()> {
     }
 
     let daemon = Arc::new(Daemon::new(identity, registry, name));
+    tokio::spawn(clipboard::watch(daemon.clone()));
     // Without a session bus (CI, a bare SSH login) the daemon still runs; it
     // just cannot pair unless started with --pair, which answers here instead.
     let dbus = match dbus::serve(daemon.clone(), zbus::connection::Builder::session()).await {
@@ -152,8 +154,12 @@ async fn main() -> Result<()> {
         _ => terminal_approver(),
     };
     daemon.set_pairing(pair);
+    // Returning drops every task, which kills child processes (the
+    // clipboard watcher) and withdraws the mDNS advertisement.
+    let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = server::serve(daemon, listener, approver) => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
+        _ = terminate.recv() => Ok(()),
     }
 }
