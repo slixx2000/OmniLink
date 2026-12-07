@@ -35,10 +35,11 @@ class Session(
     private val writeLock = Mutex()
     private val pongs = Channel<Unit>(Channel.CONFLATED)
 
-    /** Sends one message. Safe to call from several coroutines at once. */
-    suspend fun send(type: String, message: MessageLite, requestId: String = "") {
+    /** Sends one message and returns its message id. Safe to call from several coroutines at once. */
+    suspend fun send(type: String, message: MessageLite, requestId: String = ""): String {
         val envelope = pack(ownId, type, message, requestId)
         writeLock.withLock { write(envelope) }
+        return envelope.messageId
     }
 
     /**

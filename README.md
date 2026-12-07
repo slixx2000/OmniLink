@@ -2,7 +2,7 @@
 
 Secure, local-first integration between a Linux computer and an Android phone: discovery, pairing, file sharing, synchronization and remote control, with no account or cloud service. Omarchy / Arch Linux is the first-class desktop target.
 
-**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, and sending links either way. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, sending links either way, and opt-in phone notifications on the desktop (dismissing and buttons work both ways). See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
 
 ## Try it
 
@@ -47,11 +47,10 @@ ln -s "$(git rev-parse --show-toplevel)/packages/desktop-entry/omnilink-pair.des
 
 Other programs can drive pairing over D-Bus: `SetPairing`, the `PairingRequested` signal answered with `AnswerPairing`, and `PairingEnded`.
 
-On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it from your local network; discovery often hands the phone an IPv6 link-local address, so both rules are needed:
+On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it. Every connection is TLS and only paired phones get any service, so allowing it from any network is reasonable; restrict it to your LAN ranges if you prefer:
 
 ```bash
-sudo ufw allow from 192.168.0.0/24 to any port 47821 proto tcp   # use your own subnet
-sudo ufw allow from fe80::/10 to any port 47821 proto tcp
+sudo ufw allow 47821/tcp comment OmniLink
 ```
 
 ## Phone status in the Omarchy bar

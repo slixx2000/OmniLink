@@ -41,6 +41,7 @@ struct FakeDesktop {
     clipboard: Mutex<Vec<String>>,
     locked: std::sync::atomic::AtomicBool,
     opened: Mutex<Vec<String>>,
+    icons: Option<PathBuf>,
 }
 
 impl FakeDesktop {
@@ -74,6 +75,10 @@ impl Desktop for FakeDesktop {
     fn open_url<'a>(&'a self, url: &'a str) -> Pending<'a, anyhow::Result<()>> {
         self.opened.lock().unwrap().push(url.into());
         Box::pin(async { Ok(()) })
+    }
+
+    fn icon_dir(&self) -> Option<PathBuf> {
+        self.icons.clone()
     }
 }
 
@@ -914,6 +919,7 @@ impl FakeNotifications {
 /// notification server. `window`: how long `SetPairing(true)` lasts.
 struct NotifyingDesktop {
     _bus: Bus,
+    daemon: Arc<Daemon>,
     _served: zbus::Connection,
     _server: zbus::Connection,
     addr: SocketAddr,
@@ -924,6 +930,10 @@ struct NotifyingDesktop {
 
 impl NotifyingDesktop {
     async fn start(window: Duration) -> Option<Self> {
+        Self::start_with(window, Arc::default()).await
+    }
+
+    async fn start_with(window: Duration, screen: Arc<FakeDesktop>) -> Option<Self> {
         let Some(bus) = Bus::start() else {
             eprintln!("dbus-daemon not installed; skipping");
             return None;
@@ -951,17 +961,19 @@ impl NotifyingDesktop {
                 Registry::new(dir.join("devices.json")),
                 "desktop".into(),
             )
-            .with_desktop(Arc::new(FakeDesktop::default())),
+            .with_desktop(screen),
         );
         let (served, approver) = omnilinkd::dbus::serve(desktop.clone(), bus.connect(), window)
             .await
             .unwrap();
+        omnilinkd::notifications::attach(&desktop, served.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(server::serve(desktop, listener, approver));
+        tokio::spawn(server::serve(desktop.clone(), listener, approver));
         let client = bus.connect().build().await.unwrap();
         Some(Self {
             _bus: bus,
+            daemon: desktop,
             _served: served,
             _server: server,
             addr,
@@ -1162,4 +1174,169 @@ async fn pairing_mode_ends_after_its_window() {
         .await
         .unwrap();
     assert!(conn.pair(&registry, |_| async { true }).await.is_err());
+}
+
+impl NotifyingDesktop {
+    /// A phone trusted on both sides (no pairing notification), in a session.
+    async fn phone(&self) -> Phone {
+        let (identity, registry) = phone();
+        let daemon = &self.daemon;
+        daemon.registry.trust(&identity.device_id, "phone").unwrap();
+        registry
+            .trust(&daemon.identity.device_id, "desktop")
+            .unwrap();
+        let mut conn = Connection::connect(&identity, "phone", self.addr)
+            .await
+            .unwrap();
+        conn.open_session(&registry).await.unwrap();
+        Phone {
+            id: identity.device_id.clone(),
+            identity,
+            conn,
+            registry,
+        }
+    }
+}
+
+fn notification(key: &str, title: &str, text: &str) -> v1::PhoneNotification {
+    v1::PhoneNotification {
+        key: key.into(),
+        app_id: "com.example.chat".into(),
+        app_name: "Chat".into(),
+        title: title.into(),
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+fn action(index: u32, title: &str) -> v1::NotificationAction {
+    v1::NotificationAction {
+        index,
+        title: title.into(),
+    }
+}
+
+#[tokio::test]
+async fn phone_notifications_are_posted_replaced_and_closed() {
+    let icons = temp_dir().join("icons");
+    let fake = Arc::new(FakeDesktop {
+        icons: Some(icons.clone()),
+        ..Default::default()
+    });
+    let window = Duration::from_secs(30);
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+
+    // The app and phone name the sender, the text is body markup, at most
+    // three actions keyed by the phone's index, the icon as a file.
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), b"pixels"].concat();
+    let mut message = notification("k1", "Ann", "<b>Tom & Jerry</b>");
+    message.actions = (0..5).map(|i| action(i + 1, &format!("Do {i}"))).collect();
+    message.icon_png = png.clone();
+    phone.send(&message).await;
+    let card = desktop.next_notification().await;
+    assert_eq!(card.app, "Chat · phone");
+    assert_eq!(card.replaces, 0);
+    assert_eq!(card.summary, "Ann");
+    assert_eq!(card.body, "&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;");
+    assert_eq!(card.actions, ["a1", "Do 0", "a2", "Do 1", "a3", "Do 2"]);
+    assert_eq!(card.expire, -1);
+    assert_eq!(u8::try_from(card.hints["urgency"].clone()).unwrap(), 1);
+    assert!(!card.hints.contains_key("desktop-entry"));
+    let path = String::try_from(card.hints["image-path"].clone()).unwrap();
+    assert!(path.starts_with(icons.to_str().unwrap()), "{path}");
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+
+    // The same key replaces it. Oversized text is cut, not refused; an icon
+    // that is not a PNG is left out.
+    let mut update = notification("k1", "Ann", &"x".repeat(5000));
+    update.icon_png = b"GIF89a".to_vec();
+    phone.send(&update).await;
+    let replaced = desktop.next_notification().await;
+    assert_eq!(replaced.replaces, card.id);
+    assert_eq!(replaced.id, card.id);
+    assert!(replaced.body.len() <= omnilinkd::notifications::MAX_TEXT);
+    assert!(replaced.body.ends_with('…'));
+    assert!(!replaced.hints.contains_key("image-path"));
+    assert!(replaced.actions.is_empty());
+
+    // Dismissed on the phone: the card is closed. An unknown key is ignored.
+    phone
+        .send(&v1::NotificationDismissed { key: "k1".into() })
+        .await;
+    assert!(matches!(desktop.next_call().await, Call::Close(id) if id == card.id));
+    phone
+        .send(&v1::NotificationDismissed { key: "k1".into() })
+        .await;
+
+    // Malformed: refused, and the session stays.
+    phone.conn.send(&notification("", "t", "x")).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    // Nothing was posted for it: this is the next call. A new card, as the
+    // key's old one was closed.
+    phone.send(&notification("k1", "Bob", "hi")).await;
+    let again = desktop.next_notification().await;
+    assert_eq!((again.summary.as_str(), again.replaces), ("Bob", 0));
+}
+
+#[tokio::test]
+async fn what_the_user_does_with_a_card_reaches_the_phone() {
+    let fake = Arc::new(FakeDesktop::default());
+    let window = Duration::from_secs(30);
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake.clone()).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let emitter = desktop.emitter.clone();
+    let closed = |id, reason| FakeNotifications::notification_closed(&emitter, id, reason);
+
+    // Expired, and taken off at once (as Omarchy does in Do Not Disturb):
+    // neither is a dismissal.
+    phone.send(&notification("expires", "a", "b")).await;
+    let expires = desktop.next_notification().await;
+    phone.send(&notification("unseen", "a", "b")).await;
+    let unseen = desktop.next_notification().await;
+    closed(expires.id, 1).await.unwrap();
+    closed(unseen.id, 2).await.unwrap();
+
+    phone.send(&notification("acted", "a", "b")).await;
+    let acted = desktop.next_notification().await;
+    phone.send(&notification("dismissed", "a", "b")).await;
+    let dismissed = desktop.next_notification().await;
+
+    // Locked: no content, no actions.
+    fake.lock(true);
+    let mut secret = notification("secret", "Ann", "the secret");
+    secret.actions = vec![action(0, "Reply")];
+    phone.send(&secret).await;
+    let private = desktop.next_notification().await;
+    fake.lock(false);
+    assert_eq!(private.summary, "Chat: new notification");
+    assert_eq!(private.body, "");
+    assert!(private.actions.is_empty());
+
+    // Signals are handled in order, so what the phone gets proves what was
+    // not sent in between.
+    tokio::time::sleep(omnilinkd::notifications::UNSEEN).await;
+    FakeNotifications::action_invoked(&emitter, acted.id, "a7")
+        .await
+        .unwrap();
+    // A server closes the card after an action: not a dismissal.
+    closed(acted.id, 2).await.unwrap();
+    // Dismissing the content-free card does not dismiss the real one.
+    closed(private.id, 2).await.unwrap();
+    closed(dismissed.id, 2).await.unwrap();
+    let invoked: v1::NotificationActionInvoked = phone.receive().await;
+    assert_eq!((invoked.key.as_str(), invoked.index), ("acted", 7));
+    let gone: v1::NotificationDismissed = phone.receive().await;
+    assert_eq!(gone.key, "dismissed");
+
+    // The session ends: its cards are closed.
+    phone.send(&notification("left", "a", "b")).await;
+    let left = desktop.next_notification().await;
+    drop(phone);
+    assert!(matches!(desktop.next_call().await, Call::Close(id) if id == left.id));
 }

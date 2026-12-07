@@ -42,6 +42,9 @@ object Types {
     const val CLIPBOARD_SYNC = "olp.v1.ClipboardSync"
     const val CLIPBOARD_TEXT = "olp.v1.ClipboardText"
     const val OPEN_URL = "olp.v1.OpenUrl"
+    const val PHONE_NOTIFICATION = "olp.v1.PhoneNotification"
+    const val NOTIFICATION_DISMISSED = "olp.v1.NotificationDismissed"
+    const val NOTIFICATION_ACTION_INVOKED = "olp.v1.NotificationActionInvoked"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

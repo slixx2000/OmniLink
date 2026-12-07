@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Phone notifications on the desktop (features 3.1 and 3.2).
+// Opt-in per desktop on the phone, off by default, with per-app exclusions
+// decided on the phone. The phone sends nothing below unless it is on.
+
+// Phone → desktop: a notification was posted or updated. A repeated `key`
+// replaces the earlier one.
+message PhoneNotification {
+  // Stable identifier of the notification on the phone (StatusBarNotification key).
+  string key = 1;
+  // Package name of the posting app, e.g. "com.whatsapp".
+  string app_id = 2;
+  // User-visible app name, e.g. "WhatsApp".
+  string app_name = 3;
+  string title = 4;
+  string text = 5;
+  // Unix time in milliseconds when the notification was posted.
+  int64 posted = 6;
+  // Buttons the desktop may show. Reply actions are not included.
+  repeated NotificationAction actions = 7;
+  // PNG of the app icon, at most 64 KiB; empty when not available.
+  bytes icon_png = 8;
+}
+
+message NotificationAction {
+  // Index of the action on the phone's notification.
+  uint32 index = 1;
+  string title = 2;
+}
+
+// Either direction: the notification is gone. Phone → desktop when it was
+// removed on the phone; desktop → phone when the user dismissed it on the
+// desktop (the phone then cancels it).
+message NotificationDismissed {
+  string key = 1;
+}
+
+// Desktop → phone: the user pressed an action button on the desktop.
+message NotificationActionInvoked {
+  string key = 1;
+  uint32 index = 2;
+}

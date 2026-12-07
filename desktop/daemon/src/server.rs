@@ -1,7 +1,7 @@
 use crate::{
     battery, clipboard, device_info,
     identity::{Identity, fingerprint},
-    link,
+    link, notifications,
     pairing::{self, Prompt},
     registry::Registry,
     tls, wire,
@@ -89,7 +89,8 @@ pub struct Daemon {
     events: broadcast::Sender<Event>,
     pub battery: battery::Readings,
     pub clipboard: clipboard::Clipboard,
-    /// Clipboard, lock state and browser; a fake in tests.
+    pub notifications: notifications::Notifications,
+    /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
 
@@ -106,6 +107,7 @@ impl Daemon {
             events: broadcast::channel(16).0,
             battery: battery::Readings::default(),
             clipboard: clipboard::Clipboard::default(),
+            notifications: notifications::Notifications::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -229,6 +231,7 @@ impl Daemon {
         }
         battery::forget(self, device_id);
         clipboard::forget(self, device_id);
+        notifications::forget(self, device_id);
         Ok(removed)
     }
 
@@ -277,6 +280,7 @@ impl Daemon {
         if gone {
             battery::forget(self, device_id);
             clipboard::forget(self, device_id);
+            notifications::forget(self, device_id);
         }
     }
 }
@@ -515,6 +519,14 @@ async fn dispatch(daemon: &Daemon, peer_id: &str, envelope: &v1::Envelope) -> Re
     }
     if kind == v1::OpenUrl::full_name() {
         link::received(daemon, peer_id, wire::unpack(envelope)?).await?;
+        return Ok(true);
+    }
+    if kind == v1::PhoneNotification::full_name() {
+        notifications::received(daemon, peer_id, wire::unpack(envelope)?).await?;
+        return Ok(true);
+    }
+    if kind == v1::NotificationDismissed::full_name() {
+        notifications::dismissed(daemon, peer_id, wire::unpack(envelope)?).await?;
         return Ok(true);
     }
     Ok(false)

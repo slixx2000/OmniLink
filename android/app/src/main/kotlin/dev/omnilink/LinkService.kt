@@ -24,6 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
@@ -47,9 +50,14 @@ class LinkService : Service() {
     private var started = false
     private val battery = Battery(this)
     @Volatile private var text = "Not connected"
+    /** Bumped on every new default network, restarting discovery. */
+    private val networks = MutableStateFlow(0)
 
     private val network = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = links.values.forEach { (link, _) -> link.retryNow() }
+        override fun onAvailable(network: Network) {
+            networks.update { it + 1 }
+            links.values.forEach { (link, _) -> link.retryNow() }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -75,6 +83,7 @@ class LinkService : Service() {
             val app = application as OmniLinkApp
             battery.start()
             scope.launch { app.paired.collect { devices -> reconcile(app, devices.map { it.id }.toSet()) } }
+            scope.launch { rediscover(app) }
             scope.launch {
                 combine(app.paired, app.linkStates) { devices, states ->
                     val connected = devices.filter { states[it.id] is LinkState.Connected }.map { it.name }
@@ -100,6 +109,7 @@ class LinkService : Service() {
             battery.reportOn(link)
             app.clipboard.attach(id, link)
             app.links.attach(id, link)
+            app.notifications.attach(id, link)
             // E.g. the desktop refusing clipboard text or a link while its screen is locked; nothing to do but note it.
             link.on(Types.ERROR) { envelope ->
                 val error = Error.parseFrom(envelope.payload)
@@ -116,6 +126,28 @@ class LinkService : Service() {
             }
         }
     }
+
+    /**
+     * Runs discovery while some paired device is not connected (restarting it
+     * on a network change), so a desktop that moved, e.g. to another Wi-Fi with
+     * a new address, is found without opening the app. A new address is saved
+     * for later starts and a waiting link retries at once. Stopped while every
+     * device is connected, to spare the battery.
+     */
+    private suspend fun rediscover(app: OmniLinkApp) =
+        combine(app.paired, app.linkStates, networks) { devices, states, network ->
+            network.takeIf { devices.any { states[it.id] !is LinkState.Connected } }
+        }.distinctUntilChanged().collectLatest { network ->
+            if (network == null) return@collectLatest
+            discover(this).catch { Log.w("OmniLink", "background discovery failed", it) }.collect { found ->
+                val moved = moved(found, app.paired.value)
+                moved.forEach { app.trust.setAddress(it.id, it.host, it.port) }
+                if (moved.isNotEmpty()) app.paired.value = app.trust.list()
+                found.keys.forEach { id ->
+                    if (app.linkStates.value[id] is LinkState.Disconnected) links[id]?.first?.retryNow()
+                }
+            }
+        }
 
     private fun notification(): Notification {
         // The launcher intent brings the existing task forward instead of stacking a new screen.
@@ -148,6 +180,10 @@ class LinkService : Service() {
         super.onDestroy()
     }
 }
+
+/** Paired devices that discovery [found] somewhere other than their saved address. */
+fun moved(found: Map<String, Found>, paired: List<PairedDevice>): List<Found> =
+    paired.mapNotNull { device -> found[device.id]?.takeIf { it.host != device.host || it.port != device.port } }
 
 /** Reconnects after a reboot or an app update without the user opening the app. */
 class BootReceiver : BroadcastReceiver() {

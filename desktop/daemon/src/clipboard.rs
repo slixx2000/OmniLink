@@ -19,6 +19,7 @@ use std::{
     collections::HashMap,
     env,
     future::Future,
+    path::PathBuf,
     pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -61,7 +62,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 
 type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The desktop's clipboard, lock state and browser: the seam tests replace.
+/// The desktop's clipboard, lock state, browser and notification icons: the
+/// seam tests replace.
 /// Shared by the features that touch the desktop (`Daemon::with_desktop`).
 pub trait Desktop: Send + Sync {
     /// Replaces the clipboard with `text`.
@@ -75,6 +77,11 @@ pub trait Desktop: Send + Sync {
     /// enough (`Wayland` on Omarchy). Nothing by default.
     fn dismiss_notification<'a>(&'a self, _summary: &'a str) -> Pending<'a, ()> {
         Box::pin(async {})
+    }
+    /// Where phone notification icons are saved for the notification server
+    /// to read. None: notifications go without icons.
+    fn icon_dir(&self) -> Option<PathBuf> {
+        None
     }
 }
 
@@ -310,6 +317,11 @@ impl Desktop for Wayland {
                 self.output("omarchy-shell", &args).await;
             }
         })
+    }
+
+    fn icon_dir(&self) -> Option<PathBuf> {
+        let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
+        Some(PathBuf::from(runtime).join("omnilink/icons"))
     }
 
     fn locked(&self) -> Pending<'_, bool> {

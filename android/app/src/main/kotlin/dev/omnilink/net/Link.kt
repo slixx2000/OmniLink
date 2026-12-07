@@ -64,7 +64,7 @@ class Link(
         sessionTasks += task
     }
 
-    /** Sends a message on the current connection; throws [IOException] if there is none. */
+    /** Sends a message on the current connection and returns its id; throws [IOException] if there is none. */
     suspend fun send(type: String, message: MessageLite) =
         (session ?: throw IOException("Not connected")).send(type, message)
 

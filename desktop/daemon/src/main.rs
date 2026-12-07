@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use omnilinkd::{
     DEFAULT_PORT, clipboard, dbus, discovery,
     identity::Identity,
-    link,
+    link, notifications,
     pairing::Prompt,
     registry::Registry,
     server::{self, Approver, Daemon, PAIRING_WINDOW},
@@ -236,6 +236,18 @@ async fn main() -> Result<ExitCode> {
             None
         }
     };
+    // OMNILINK_NOTIFY_BUS_ADDRESS (development): show phone notifications on
+    // another bus, such as the real desktop's for a daemon on a private bus.
+    let notify_bus = match env::var("OMNILINK_NOTIFY_BUS_ADDRESS") {
+        Ok(address) => {
+            let bus = zbus::connection::Builder::address(address.as_str());
+            Some(bus.build().await.context("OMNILINK_NOTIFY_BUS_ADDRESS")?)
+        }
+        Err(_) => dbus.as_ref().map(|(bus, _)| bus.clone()),
+    };
+    if let Some(bus) = notify_bus {
+        notifications::attach(&daemon, bus);
+    }
     let approver = match &dbus {
         Some((_, approver)) if !pair => approver.clone(),
         _ => terminal_approver(),

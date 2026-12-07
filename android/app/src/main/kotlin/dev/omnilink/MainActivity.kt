@@ -1,9 +1,11 @@
 package dev.omnilink
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,12 +14,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -63,6 +67,12 @@ class MainActivity : ComponentActivity() {
         // Starting a foreground service is allowed while visible.
         (application as OmniLinkApp).ensureService()
     }
+
+    override fun onResume() {
+        super.onResume()
+        // The user may come back from the notification access screen.
+        (application as OmniLinkApp).notifications.refreshAccess()
+    }
 }
 
 @Composable
@@ -73,6 +83,8 @@ private fun Devices(app: OmniLinkApp) {
     val pairing by app.pairingRequest.collectAsState()
     val status by app.status.collectAsState()
     var address by rememberSaveable { mutableStateOf("") }
+    val notificationAccess by app.notifications.access.collectAsState()
+    var showExclusions by rememberSaveable { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -91,7 +103,27 @@ private fun Devices(app: OmniLinkApp) {
                 Text("Clipboard sync", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(device.clipboardSync, onCheckedChange = { app.setClipboardSync(device.id, it) })
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Phone notifications", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(device.notificationSync, onCheckedChange = { app.setNotificationSync(device.id, it) })
+            }
         }
+
+        Text("Notifications", style = MaterialTheme.typography.titleMedium)
+        if (notificationAccess) {
+            Text("Notification access is on.", style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text(
+                "Notification access is off, so no notifications reach your computers.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = {
+                app.startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }) { Text("Allow notification access") }
+        }
+        TextButton(onClick = { showExclusions = true }) { Text("Excluded apps…") }
 
         Text("Nearby", style = MaterialTheme.typography.titleMedium)
         val unpaired = discovered.values.filter { found -> paired.none { it.id == found.id } }
@@ -125,6 +157,8 @@ private fun Devices(app: OmniLinkApp) {
         status?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
     }
 
+    if (showExclusions) Exclusions(app.notifications) { showExclusions = false }
+
     pairing?.let { request ->
         AlertDialog(
             onDismissRequest = { request.answer.complete(false) },
@@ -139,6 +173,30 @@ private fun Devices(app: OmniLinkApp) {
             dismissButton = { TextButton(onClick = { request.answer.complete(false) }) { Text("Cancel") } },
         )
     }
+}
+
+/** Apps that posted notifications recently, plus those already excluded; a checked app is never forwarded. */
+@Composable
+private fun Exclusions(notifications: Notifications, onDismiss: () -> Unit) {
+    val recent by notifications.recent.collectAsState()
+    val excluded by notifications.excluded.collectAsState()
+    val apps = (recent + excluded).map { it to notifications.label(it) }.sortedBy { it.second.lowercase() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Don't send notifications from") },
+        text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                if (apps.isEmpty()) Text("No app has posted a notification yet.")
+                apps.forEach { (packageName, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(packageName in excluded, onCheckedChange = { notifications.setExcluded(packageName, it) })
+                        Text(label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
 }
 
 @Composable

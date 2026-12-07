@@ -53,6 +53,7 @@ class OmniLinkApp : Application() {
     val status = MutableStateFlow<String?>(null)
     val clipboard = Clipboard(this)
     val links = Links(this)
+    val notifications = Notifications(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }
@@ -148,16 +149,23 @@ class OmniLinkApp : Application() {
         paired.value = trust.list()
     }
 
+    fun setNotificationSync(deviceId: String, enabled: Boolean) {
+        trust.setNotificationSync(deviceId, enabled)
+        paired.value = trust.list()
+        if (!enabled) notifications.forget(deviceId)
+    }
+
     fun forget(deviceId: String) {
+        notifications.forget(deviceId)
         trust.revoke(deviceId)
         paired.value = trust.list()
         linkStates.update { it - deviceId }
     }
 
-    /** A fresh discovery result beats the address saved at pairing time. */
-    // ponytail: discovery only runs while the UI is open, so in the background a
-    // link uses the address saved at pairing. Run discovery from the service (or
-    // save each discovered address) if desktops change IP often.
+    /**
+     * A fresh discovery result beats the saved address. In the background
+     * [LinkService] runs discovery while a link is down and saves what it finds.
+     */
     private fun currentAddress(deviceId: String): InetSocketAddress? =
         discovered.value[deviceId]?.let { InetSocketAddress.createUnresolved(it.host, it.port) }
             ?: trust.address(deviceId)

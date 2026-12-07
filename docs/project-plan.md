@@ -1036,10 +1036,10 @@ with sessions that carry messages in both directions.
   ---------------------------------------------------------------------------
   \#    Feature                   Omarchy hook                  Status
   ----- ------------------------- ----------------------------- -------------
-  3.1   Phone notifications on    Desktop notification service; candidate
+  3.1   Phone notifications on    Desktop notification service; done
         desktop                   content hidden while locked   
 
-  3.2   Notification actions      Depends on unchecked item in  candidate
+  3.2   Notification actions      Depends on unchecked item in  done, no reply
         (reply, dismiss) sent     20.1                          
         back to phone                                           
 

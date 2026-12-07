@@ -1,7 +1,8 @@
 //! Desktop notifications: a client of `org.freedesktop.Notifications` on the
 //! session bus. The daemon asks the user to approve a pairing code in one
 //! (`dbus.rs` wires it to the pairing approver), so a phone pairs without a
-//! terminal.
+//! terminal, and phone notifications are relayed through it
+//! (`notifications`).
 
 use futures_util::{Stream, StreamExt};
 use std::collections::HashMap;
@@ -71,6 +72,30 @@ pub async fn pairing_result(
     notify(bus, &summary, "", &[], false).await
 }
 
+/// A notification relayed from a phone (`notifications`): normal urgency, the
+/// server's default expiry, replacing `replaces` unless it is 0. `body` is
+/// body markup, already escaped. `actions` are (key, label) pairs; `image` a
+/// PNG file for the `image-path` hint.
+pub async fn relay(
+    bus: &zbus::Connection,
+    replaces: u32,
+    app: &str,
+    summary: &str,
+    body: &str,
+    actions: &[String],
+    image: Option<&str>,
+) -> zbus::Result<u32> {
+    let mut hints = HashMap::from([("urgency", Variant::from(1u8))]);
+    if let Some(path) = image {
+        hints.insert("image-path", Variant::from(path));
+    }
+    let args = (app, replaces, "", summary, body, actions, hints, -1i32);
+    let reply = bus
+        .call_method(Some(NAME), PATH, Some(INTERFACE), "Notify", &args)
+        .await?;
+    reply.body().deserialize()
+}
+
 pub async fn close(bus: &zbus::Connection, id: u32) -> zbus::Result<()> {
     bus.call_method(Some(NAME), PATH, Some(INTERFACE), "CloseNotification", &id)
         .await?;
@@ -82,8 +107,9 @@ pub async fn close(bus: &zbus::Connection, id: u32) -> zbus::Result<()> {
 pub enum Reply {
     /// Chose an action (`ActionInvoked`).
     Action(u32, String),
-    /// It closed (`NotificationClosed`): dismissed, expired or closed by us.
-    Closed(u32),
+    /// It closed (`NotificationClosed`) for a reason: 1 expired, 2 dismissed
+    /// by the user, 3 closed by us (`close`), 4 other.
+    Closed(u32, u32),
 }
 
 /// Every notification's replies, ours among them; callers match the ids.
@@ -102,8 +128,8 @@ pub async fn replies(bus: &zbus::Connection) -> zbus::Result<impl Stream<Item = 
                 Some(Reply::Action(id, action))
             }
             "NotificationClosed" => {
-                let (id, _reason): (u32, u32) = body.deserialize().ok()?;
-                Some(Reply::Closed(id))
+                let (id, reason): (u32, u32) = body.deserialize().ok()?;
+                Some(Reply::Closed(id, reason))
             }
             _ => None,
         }

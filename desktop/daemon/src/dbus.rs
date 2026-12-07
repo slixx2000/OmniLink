@@ -326,7 +326,7 @@ async fn answer_from_notifications(bus: zbus::Connection, pending: Pending) {
             Reply::Action(id, action) if action == notify::ACCEPT => (*id, true),
             Reply::Action(id, action) if action == notify::REJECT => (*id, false),
             Reply::Action(..) => continue,
-            Reply::Closed(id) => (*id, false),
+            Reply::Closed(id, _) => (*id, false),
         };
         let (answer, _) = take(&pending, |_, request| request.notification == Some(id));
         if let Some(answer) = answer {

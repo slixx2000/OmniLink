@@ -1,0 +1,137 @@
+package dev.omnilink
+
+import com.google.protobuf.ByteString
+import dev.omnilink.net.Types
+import dev.omnilink.net.pack
+import dev.omnilink.protocol.v1.notificationActionInvoked
+import dev.omnilink.protocol.v1.notificationDismissed
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The notification feature without Android: what is forwarded, the message, coalescing, and desktop requests. */
+class NotificationsTest {
+    private val own = "dev.omnilink"
+    private val chat = Posted("0|com.whatsapp|1|null|10", "com.whatsapp", "Ana", "omnilink-test hello", 1_000)
+
+    @Test
+    fun forwardsOnlyPlainClearableNotifications() {
+        assertTrue(forwardable(chat, own, emptySet()))
+        assertTrue(forwardable(chat.copy(title = ""), own, emptySet()))
+
+        assertFalse(forwardable(chat.copy(ongoing = true), own, emptySet()))
+        assertFalse(forwardable(chat.copy(clearable = false), own, emptySet()))
+        assertFalse(forwardable(chat.copy(foregroundService = true), own, emptySet()))
+        assertFalse(forwardable(chat.copy(groupSummary = true), own, emptySet()))
+        assertFalse(forwardable(chat.copy(media = true), own, emptySet()))
+        assertFalse(forwardable(chat.copy(secret = true), own, emptySet()))
+        assertFalse(forwardable(chat.copy(title = " ", text = ""), own, emptySet()))
+        assertFalse(forwardable(chat, own, setOf("com.whatsapp")))
+        assertTrue(forwardable(chat, own, setOf("com.other")))
+        // OmniLink's own notifications (connection, received links) never go out.
+        assertFalse(forwardable(chat.copy(packageName = own), own, emptySet()))
+    }
+
+    @Test
+    fun mapsActionsAndCutsLongText() {
+        val n = chat.copy(
+            text = "x".repeat(MAX_NOTIFICATION_CHARS + 10),
+            actions = listOf(
+                PostedAction(0, "Reply", reply = true),
+                PostedAction(1, "Mark as read", reply = false),
+                PostedAction(2, "", reply = false),
+                PostedAction(3, "Mute", reply = false),
+                PostedAction(4, "Archive", reply = false),
+                PostedAction(5, "Delete", reply = false),
+            ),
+        )
+        val message = phoneNotification(n, "WhatsApp", ByteString.copyFromUtf8("png"))
+        assertEquals(n.key, message.key)
+        assertEquals("com.whatsapp", message.appId)
+        assertEquals("WhatsApp", message.appName)
+        assertEquals("Ana", message.title)
+        assertEquals(MAX_NOTIFICATION_CHARS, message.text.length)
+        assertEquals(1_000L, message.posted)
+        // No reply, no untitled action, at most three, each with its index on the phone.
+        assertEquals(listOf(1 to "Mark as read", 3 to "Mute", 4 to "Archive"), message.actionsList.map { it.index to it.title })
+        assertEquals("png", message.iconPng.toStringUtf8())
+    }
+
+    @Test
+    fun coalescesIdenticalUpdatesWithinOneSecond() {
+        var now = 0L
+        val relayed = Relayed(windowMs = 1_000) { now }
+        assertTrue(relayed.fresh(chat))
+        now = 300
+        // Same content, new post time: dropped.
+        assertFalse(relayed.fresh(chat.copy(postTime = 1_300)))
+        // Changed content goes through at once, and so does another key.
+        assertTrue(relayed.fresh(chat.copy(text = "edited")))
+        assertTrue(relayed.fresh(chat.copy(key = "other")))
+        now = 900
+        assertFalse(relayed.fresh(chat.copy(text = "edited")))
+        // After the window, a repeat goes through again (at most one per second).
+        now = 1_300
+        assertTrue(relayed.fresh(chat.copy(text = "edited")))
+        // A removal resets the key.
+        relayed.removed(chat.key)
+        assertTrue(relayed.fresh(chat.copy(text = "edited")))
+    }
+
+    @Test
+    fun dismissalsGoOnlyWhereTheNotificationWent() {
+        val relayed = Relayed()
+        relayed.sent("d1", chat.key, setOf(1))
+        relayed.sent("d2", chat.key, emptySet())
+        relayed.sent("d2", "other", emptySet())
+        assertEquals(setOf("d1", "d2"), relayed.removed(chat.key).toSet())
+        assertEquals(emptyList<String>(), relayed.removed(chat.key))
+        assertEquals(listOf("d2"), relayed.removed("other"))
+
+        // Turning the feature off (or unpairing) forgets what a desktop was sent.
+        relayed.sent("d1", chat.key, setOf(1))
+        relayed.forget("d1")
+        assertEquals(emptyList<String>(), relayed.removed(chat.key))
+    }
+
+    @Test
+    fun obeysDesktopRequestsOnlyForWhatItWasSent() = runBlocking {
+        val relayed = Relayed()
+        relayed.sent("d1", chat.key, setOf(1, 3))
+        var enabled = true
+        val cancelled = mutableListOf<String>()
+        val invoked = mutableListOf<Pair<String, Int>>()
+        val dismiss = dismissReceiver({ enabled && relayed.knows("d1", it) }) { cancelled += it }
+        val action = actionReceiver({ key, index -> enabled && relayed.knowsAction("d1", key, index) }) { key, index ->
+            invoked += key to index
+        }
+        fun dismissed(key: String) = pack("d1", Types.NOTIFICATION_DISMISSED, notificationDismissed { this.key = key })
+        fun pressed(key: String, index: Int) =
+            pack("d1", Types.NOTIFICATION_ACTION_INVOKED, notificationActionInvoked { this.key = key; this.index = index })
+
+        action(pressed(chat.key, 3))
+        action(pressed(chat.key, 0)) // a reply action, never offered
+        action(pressed(chat.key, 7))
+        action(pressed("unknown", 1))
+        dismiss(dismissed("unknown"))
+        // Another desktop's notification is not this one's to touch.
+        relayed.sent("d2", "theirs", setOf(1))
+        dismiss(dismissed("theirs"))
+        action(pressed("theirs", 1))
+        assertEquals(listOf(chat.key to 3), invoked)
+        assertEquals(emptyList<String>(), cancelled)
+
+        // With the feature off for this desktop, nothing is obeyed.
+        enabled = false
+        dismiss(dismissed(chat.key))
+        action(pressed(chat.key, 1))
+        assertEquals(emptyList<String>(), cancelled)
+        assertEquals(1, invoked.size)
+
+        enabled = true
+        dismiss(dismissed(chat.key))
+        assertEquals(listOf(chat.key), cancelled)
+    }
+}

@@ -114,6 +114,27 @@ Sync state and the last text exchanged are kept in memory only and forgotten whe
 
 There is no per-device opt-in, unlike the clipboard: pairing already authorizes the device, nothing is sent without a user acting, the phone opens a link only on a tap, and the desktop opens only http(s) links, so a paired device can at worst open a web page on an unlocked desktop. Nothing is stored.
 
+## Phone notifications
+
+Features 3.1 and 3.2 (`notifications.proto`), all unsolicited (empty `request_id`). The phone has the setting, per paired desktop and off by default, with its own per-app exclusions; it sends `PhoneNotification` and `NotificationDismissed` only while that is on. The daemon has no switch of its own and keeps nothing on disk.
+
+- **Posting.** `PhoneNotification` becomes a desktop notification (`org.freedesktop.Notifications`): app name "<app_name> · <phone name>" (`app_id` when `app_name` is empty; the phone name is the one from `Hello`), summary `title` (the app name when empty), body `text` escaped as body markup (`&`, `<`, `>`), normal urgency, the server's default expiry, no `desktop-entry` hint and no default action. Each action becomes a button with action key `a<index>` (the phone's `NotificationAction.index`); actions with an empty title are skipped. `icon_png` is written to `$XDG_RUNTIME_DIR/omnilink/icons/<sha256>.png` and passed in the `image-path` hint. A `key` the daemon already has a notification for replaces it (`replaces_id`).
+- **Limits.** Title and text are cut to 4 KiB (4,096 bytes of UTF-8) and the app name and action titles to 256 bytes, on a character boundary and ending in "…"; actions after the third are left out; an icon over 64 KiB, or one that does not start with the PNG signature, is left out and the notification posted without it. These are cut rather than refused because the notification is still worth showing. A missing `key`, or one over 1 KiB, gets `Error{INVALID}` and the session stays open, as does a notification the desktop cannot post (no notification server). A device sending more than 20 notifications in one second has the rest of that second dropped, with a warning in the daemon's log.
+- **Locked screen.** While the screen is locked (the clipboard's lock check) the notification is posted without its content: summary "<app_name>: new notification", no body, no actions. It is not reposted with its content after unlocking; a later update of the same key, made while unlocked, replaces it with the real one. Dismissing such a card on the desktop does not dismiss the notification on the phone.
+- **Desktop → phone.** When the user dismisses one of these notifications (`NotificationClosed` reason 2), the daemon sends `NotificationDismissed{key}`. Expiry (reason 1), the daemon closing it (reason 3) and other reasons send nothing. A reason 2 that comes less than a second after the notification was posted or replaced is not passed on: that is the server taking it straight off, not the user (Omarchy's Do Not Disturb files a notification in its history and reports it as dismissed within milliseconds). Pressing a button (`ActionInvoked` with `a<index>`) sends `NotificationActionInvoked{key, index}`; the server's close that follows an action is not a dismissal.
+- **Phone → desktop.** `NotificationDismissed{key}` closes the desktop notification (`CloseNotification`). An unknown key is ignored; an empty one gets `Error{INVALID}`. Omarchy keeps a closed notification on screen, without its buttons, until it would have expired anyway (8 seconds for normal urgency); the daemon does not force it off, because Omarchy can only dismiss cards by summary text, which could hit unrelated ones.
+- **Session end.** When the device's session ends (or it is unpaired) the daemon closes all its notifications and forgets them: their buttons and dismissals could no longer reach the phone. A newer connection replacing the session keeps them.
+- **Do Not Disturb** is the desktop's to decide: the daemon posts the same way, and on Omarchy the notifications go to its history without showing. A text Omarchy reads as a verification code shows through Do Not Disturb, as its own rule says.
+
+Local D-Bus clients get nothing about phone notifications.
+
+On the phone (`Notifications.kt`, the listener `NotificationRelay`):
+
+- **Opt-in.** A "Phone notifications" switch per paired desktop, off by default, stored with the pairing and removed on unpair, plus notification access granted in Android's settings. One list of excluded apps applies to every desktop. With the switch off the phone sends that desktop nothing and ignores its `NotificationDismissed` and `NotificationActionInvoked`. Nothing already showing is sent, neither at connect nor when the switch is turned on.
+- **What is sent.** Clearable notifications that are not ongoing, foreground-service, group summaries, media-style or `VISIBILITY_SECRET`, not OmniLink's own, not from an excluded app, and with a title or text. Title: `EXTRA_TITLE`, else the conversation title; text: a MessagingStyle notification's last message, else `EXTRA_BIG_TEXT`, else `EXTRA_TEXT`, each cut to 4,096 characters. Actions: those with a title and no `RemoteInput` (no replies), at most three, with their index in `Notification.actions`. Icon: the app's launcher icon as a 96 px PNG, left out if over 64 KiB. An identical update of a key within a second is dropped. A sent notification that is updated into one that no longer qualifies is dismissed on the desktops that got it.
+- **Removal.** When a notification goes away on the phone, `NotificationDismissed` goes to the desktops it was sent to.
+- **From the desktop.** A desktop may act only on keys it was sent, and on action indexes it was sent; anything else is ignored without an error. `NotificationDismissed` cancels the notification; `NotificationActionInvoked` sends that action's `PendingIntent`. On Android 14 and later an action that opens an activity may be blocked from the background; broadcast actions such as "Mark as read" are not.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.
@@ -122,8 +143,8 @@ Three checks keep the two implementations in step.
 
 The pairing code has a shared test vector asserted in `desktop/daemon/src/pairing.rs` and in `SliceTest.kt`.
 
-`SliceTest.kt` runs the Kotlin client against the real `omnilinkd` binary over loopback TLS: pair, connect, reconnect after a daemon restart, revoke from either side, a battery report, clipboard text refused while sync is off, and invalid links refused. It never sends a valid link, because its daemon is the real binary and would run `xdg-open`. Its daemons run without a Wayland display so they never read the user's clipboard.
+`SliceTest.kt` runs the Kotlin client against the real `omnilinkd` binary over loopback TLS: pair, connect, reconnect after a daemon restart, revoke from either side, a battery report, clipboard text refused while sync is off, invalid links refused, and a phone notification and dismissal accepted (no `UNSUPPORTED_MESSAGE`; its daemon has no notification server, so `INVALID` is allowed). It never sends a valid link, because its daemon is the real binary and would run `xdg-open`. Its daemons run without a Wayland display so they never read the user's clipboard.
 
 ## Not yet defined
 
-Capability negotiation beyond the version check, the file-transfer channel, and every feature message other than `BatteryStatus`, the clipboard messages and `OpenUrl` (notifications, and so on).
+Capability negotiation beyond the version check, the file-transfer channel, and every feature message other than `BatteryStatus`, the clipboard messages, `OpenUrl` and the notification messages.

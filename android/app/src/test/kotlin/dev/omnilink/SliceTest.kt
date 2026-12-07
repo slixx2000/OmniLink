@@ -18,7 +18,9 @@ import dev.omnilink.protocol.v1.batteryStatus
 import dev.omnilink.protocol.v1.clipboardSync
 import dev.omnilink.protocol.v1.clipboardText
 import dev.omnilink.protocol.v1.deviceInfo
+import dev.omnilink.protocol.v1.notificationDismissed
 import dev.omnilink.protocol.v1.openUrl
+import com.google.protobuf.ByteString
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -261,6 +263,43 @@ class SliceTest {
             link.send(Types.OPEN_URL, openUrl { url = bad })
             val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
             assertEquals(bad, ErrorCode.ERROR_CODE_INVALID, error.code)
+        }
+        assertTrue(link.state.value is LinkState.Connected)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun phoneNotificationIsAccepted() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val identity = testIdentity()
+        val trust = MemoryTrust()
+        val own = deviceInfo { deviceId = identity.deviceId; name = "Test Phone" }
+        val running = startDaemon("--pair")
+        val desktopId = OlpConnection.connect(identity, own, trust, "127.0.0.1", port).use { connection ->
+            assertTrue(connection.pair {
+                running.await("Code: ")
+                running.process.outputStream.apply { write("y\n".toByteArray()); flush() }
+                true
+            })
+            connection.peerId
+        }
+
+        // This daemon has no notification server to show it on, so the check is only that it
+        // knows the messages (it may answer INVALID for want of a server) and stays connected.
+        val link = Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
+        val errors = Channel<Envelope>(Channel.UNLIMITED)
+        link.on(Types.ERROR) { errors.send(it) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+        val posted = Posted("0|com.example|1|null|10", "com.example", "OmniLink test", "omnilink-test-1", 1_000)
+        link.send(Types.PHONE_NOTIFICATION, phoneNotification(posted, "Example", ByteString.EMPTY))
+        link.send(Types.NOTIFICATION_DISMISSED, notificationDismissed { key = posted.key })
+        val probe = link.send("olp.v1.NotAMessage", Ping.getDefaultInstance())
+        while (true) {
+            val reply = withTimeout(20_000) { errors.receive() }
+            if (reply.requestId == probe) break
+            assertNotEquals(ErrorCode.ERROR_CODE_UNSUPPORTED_MESSAGE, Error.parseFrom(reply.payload).code)
         }
         assertTrue(link.state.value is LinkState.Connected)
         job.cancelAndJoin()
