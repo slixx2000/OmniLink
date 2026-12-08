@@ -49,6 +49,18 @@ if command -v omarchy-shell >/dev/null 2>&1; then
         omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth >/dev/null 2>&1 || true
 fi
 
+# Keybindings (Omarchy's Lua Hyprland config): our own file, loaded by one
+# line in the user's bindings.lua. pcall, so a removed checkout cannot break
+# their config.
+HYPR="$HOME/.config/hypr"
+if [ -f "$HYPR/bindings.lua" ]; then
+    ln -sfn "$ROOT/packages/hypr/omnilink.lua" "$HYPR/omnilink.lua"
+    if ! grep -q 'hypr.omnilink' "$HYPR/bindings.lua"; then
+        printf '\n-- OmniLink keybindings (Super+Ctrl+Alt+P/I/V/A); delete to remove.\npcall(require, "hypr.omnilink")\n' >> "$HYPR/bindings.lua"
+    fi
+    hyprctl reload >/dev/null 2>&1 || true
+fi
+
 echo "OmniLink installed: daemon running as omnilink.service ($(readlink "$BIN/omnilinkd"))."
 if command -v ufw >/dev/null 2>&1; then
     echo "If ufw is on, let phones reach the daemon: sudo ufw allow 47821/tcp comment OmniLink"

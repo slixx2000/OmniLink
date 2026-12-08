@@ -18,8 +18,9 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
 | Media paused during calls (opt-in) | phone or VoIP calls, Android 12+, no permission | pauses what plays, resumes it after |
 | Find my phone | rings at full alarm volume, even on silent, Stop on the lock screen | bar popup, desktop app, `omnilinkd ring` |
+| Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next, in order: Hyprland keybindings (3.5), presence lock (3.6), remote touchpad and presentation remote (3.8), an OmniLink entry in the Omarchy menu (4.2), launcher actions (4.3), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next, in order: presence lock (3.6), remote touchpad and presentation remote (3.8), an OmniLink entry in the Omarchy menu (4.2), launcher actions (4.3), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 
@@ -148,6 +149,19 @@ omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 
 `omnilinkd status` prints the same information as JSON for other bars and scripts, e.g. `{"class":"charging","percentage":55,"text":"󰄜 55%󱐋","tooltip":"Pixel: 55%, charging","phones":[{"id":"…","name":"Pixel","connected":true,"percentage":55,"charging":true,"clipboard":true}]}`. After changing the plugin's QML, run `omarchy-restart-shell`: the shell does not notice edits behind the symlink. `omarchy plugin disable omnilink.phone` removes the widget.
 
+## Keybindings
+
+On Omarchy, `bin/install` adds four Hyprland bindings (`packages/hypr/omnilink.lua`, linked to `~/.config/hypr/omnilink.lua` and loaded by one line it appends to `~/.config/hypr/bindings.lua`):
+
+| Keys | Does |
+| --- | --- |
+| Super + Ctrl + Alt + P | Ring the phone (find my phone) |
+| Super + Ctrl + Alt + I | Send the last screenshot to the phone |
+| Super + Ctrl + Alt + V | Send the copied link to the phone |
+| Super + Ctrl + Alt + A | Pick a file and send it to the phone |
+
+Each shows the result as a notification. To change a key, edit `~/.config/hypr/omnilink.lua` (or copy it and point the `require` line at your copy); to remove them all, delete the `pcall(require, "hypr.omnilink")` line from `bindings.lua`.
+
 ## Layout
 
 | Path | Contents |
@@ -157,7 +171,7 @@ omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 | `desktop/` | Rust workspace: `olp` (generated protocol crate), `omnilinkd` (daemon and its library) |
 | `desktop/app/` | Desktop app (C++ and Qt Quick, a D-Bus client of the daemon) |
 | `desktop/integrations/omarchy/` | Omarchy shell bar widget |
-| `packages/` | systemd user service, launcher entries and icons |
+| `packages/` | systemd user service, launcher entries, icons, Hyprland keybindings |
 | `bin/install` | Per-user install from a checkout or a release archive |
 | `android/` | Android companion app (Kotlin, Jetpack Compose) |
 
