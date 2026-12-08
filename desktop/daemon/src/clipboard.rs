@@ -12,7 +12,10 @@
 //! lock; `Wayland` is the real one (wl-clipboard, omarchy-shell, logind).
 //! `watch` turns `wl-paste --watch` output into `changed` calls.
 
-use crate::server::{Daemon, Event};
+use crate::{
+    input::{Injector, Input},
+    server::{Daemon, Event},
+};
 use anyhow::{Context, Result, ensure};
 use olp::v1;
 use std::{
@@ -90,6 +93,14 @@ pub trait Desktop: Send + Sync {
     /// to read. None: notifications go without icons.
     fn icon_dir(&self) -> Option<PathBuf> {
         None
+    }
+    /// Whether `input` can work here (feature 3.8). No by default.
+    fn input_supported(&self) -> Pending<'_, bool> {
+        Box::pin(async { false })
+    }
+    /// Injects remote input without waiting for it to take effect.
+    fn input(&self, _input: Input) -> Result<()> {
+        anyhow::bail!("remote input is not supported here")
     }
 }
 
@@ -225,15 +236,19 @@ pub fn wayland_display() -> Option<String> {
 
 /// The real desktop: wl-clipboard for the clipboard; the Omarchy shell for
 /// the lock state, or logind's `LockedHint` where that shell is missing or
-/// does not answer; `xdg-open` for links.
+/// does not answer; `xdg-open` for links; virtual input devices for remote
+/// input.
 pub struct Wayland {
     display: Option<String>,
+    injector: Injector,
 }
 
 impl Wayland {
     pub fn from_env() -> Self {
+        let display = wayland_display();
         Self {
-            display: wayland_display(),
+            injector: Injector::new(display.clone()),
+            display,
         }
     }
 
@@ -349,6 +364,14 @@ impl Desktop for Wayland {
     fn icon_dir(&self) -> Option<PathBuf> {
         let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
         Some(PathBuf::from(runtime).join("omnilink/icons"))
+    }
+
+    fn input_supported(&self) -> Pending<'_, bool> {
+        Box::pin(self.injector.ready())
+    }
+
+    fn input(&self, input: Input) -> Result<()> {
+        self.injector.send(input)
     }
 
     fn locked(&self) -> Pending<'_, bool> {

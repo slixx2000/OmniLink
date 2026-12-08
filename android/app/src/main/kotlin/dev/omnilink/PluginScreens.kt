@@ -64,6 +64,7 @@ import dev.omnilink.ui.TopBar
 import dev.omnilink.ui.Violet
 import dev.omnilink.net.LinkState
 import dev.omnilink.protocol.v1.MediaAction
+import dev.omnilink.protocol.v1.RemoteInputState
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,6 +82,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
     FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
     FIND("find", "))", "Find my phone", "The computer makes this phone ring.", false),
+    INPUT("input", "::", "Remote input", "This phone as the computer's touchpad or presentation remote.", false),
     BATTERY("battery", "%", "Battery", "This phone's battery level on the computer.", false);
 
     fun enabled(device: PairedDevice) = when (this) {
@@ -89,6 +91,8 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         MEDIA -> device.mediaControl
         CALLS -> device.pauseForCalls
         FILES, LINKS, FIND, BATTERY -> true
+        // The computer allows it, not the phone: see forDevice.
+        INPUT -> false
     }
 
     fun set(app: OmniLinkApp, device: PairedDevice, on: Boolean) = when (this) {
@@ -96,11 +100,12 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         NOTIFICATIONS -> app.setNotificationSync(device.id, on)
         MEDIA -> app.setMediaControl(device.id, on)
         CALLS -> app.setPauseForCalls(device.id, on)
-        FILES, LINKS, FIND, BATTERY -> Unit
+        FILES, LINKS, FIND, BATTERY, INPUT -> Unit
     }
 
     /** One computer's status word and its colour, as the detail screen shows it. */
-    fun forDevice(device: PairedDevice, access: Boolean) = when {
+    fun forDevice(device: PairedDevice, access: Boolean, remoteAllowed: Boolean = false) = when {
+        this == INPUT -> if (remoteAllowed) "allowed" to Mint else "not allowed" to Dim
         // Dim: not a choice, so it should not draw the eye like a switch the user turned on.
         !switchable -> "always on" to Dim
         this == CALLS && !Calls.supported -> "needs Android 12" to Dim
@@ -116,6 +121,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
 fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugin) -> Unit) {
     val paired by app.paired.collectAsState()
     val access by app.notifications.access.collectAsState()
+    val remote by app.remoteInput.states.collectAsState()
     Page("Plugins", menu) {
         Rows(Plugin.entries) { plugin ->
             Row(
@@ -127,7 +133,7 @@ fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugi
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(plugin.title, style = MaterialTheme.typography.titleSmall)
                     Text(plugin.blurb, color = Dim, style = MaterialTheme.typography.bodySmall)
-                    PluginStatus(plugin, paired, access)
+                    PluginStatus(plugin, paired, access, remote)
                 }
                 Chevron()
             }
@@ -142,9 +148,12 @@ fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugi
 }
 
 @Composable
-private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boolean) {
+private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boolean, remote: Map<String, RemoteInputState>) {
     val on = paired.count(plugin::enabled)
+    val allowed = paired.count { remote[it.id]?.allowed == true }
     when {
+        plugin == Plugin.INPUT && paired.isEmpty() -> Dot("no computer paired", Dim)
+        plugin == Plugin.INPUT -> if (allowed == 0) Dot("allow it on the computer", Dim) else Dot("allowed by $allowed of ${paired.size}", Mint)
         !plugin.switchable -> Dot("always on", Dim)
         plugin == Plugin.CALLS && !Calls.supported -> Dot("needs Android 12", Dim)
         paired.isEmpty() -> Dot("no computer paired", Dim)
@@ -155,16 +164,23 @@ private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boo
 }
 
 @Composable
-fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit, onExcluded: () -> Unit) {
+fun PluginScreen(
+    app: OmniLinkApp,
+    plugin: Plugin,
+    back: @Composable () -> Unit,
+    onExcluded: () -> Unit,
+    onRemote: (deviceId: String, presentation: Boolean) -> Unit,
+) {
     val paired by app.paired.collectAsState()
     val access by app.notifications.access.collectAsState()
+    val remote by app.remoteInput.states.collectAsState()
     val excluded by app.notifications.excluded.collectAsState()
     Page(plugin.title, back) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             PluginIcon(plugin.glyph)
             Column {
                 Text(plugin.blurb, style = MaterialTheme.typography.bodyMedium)
-                PluginStatus(plugin, paired, access)
+                PluginStatus(plugin, paired, access, remote)
             }
         }
 
@@ -213,6 +229,7 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
                     "to Open on computer.",
             )
             Plugin.FIND -> FindSection(app)
+            Plugin.INPUT -> InputSection(app, onRemote)
             Plugin.BATTERY -> Explain(
                 "always on",
                 "Every connected computer sees this phone's battery level and whether it is charging, for example in " +
@@ -264,6 +281,41 @@ private fun MediaSection(app: OmniLinkApp) {
         "how it works",
         "With media control on, a computer shows its current player here and as a media notification, so its " +
             "controls are also in the notification shade and on the lock screen. Nothing plays on this phone.",
+    )
+}
+
+/** Each computer: whether it allows remote input, and the way to its touchpad and presentation remote. */
+@Composable
+private fun InputSection(app: OmniLinkApp, onRemote: (deviceId: String, presentation: Boolean) -> Unit) {
+    val paired by app.paired.collectAsState()
+    SectionLabel("computers")
+    if (paired.isEmpty()) Text("Pair a computer first.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+    paired.forEach { device ->
+        val why = inputBlocked(app, device.id)
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(device.name, style = MaterialTheme.typography.titleSmall)
+                if (why == null) Dot("allowed", Mint) else Text(why, color = Dim, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(false to "touchpad", true to "presentation").forEach { (presentation, label) ->
+                        OutlinedButton(
+                            onClick = { onRemote(device.id, presentation) },
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, Line),
+                        ) { Text(label, maxLines = 1) }
+                    }
+                }
+            }
+        }
+    }
+    Explain(
+        "how it works",
+        "The computer decides: turn on Allow remote input for this phone there; it is off by default and never " +
+            "allowed while the computer is locked, so this phone has no switch. Touchpad: one finger moves the " +
+            "pointer, a tap clicks, a two-finger tap right-clicks, two fingers scroll, and double-tap, hold and move " +
+            "drags. Presentation: next and previous slide, start and end the show; while it is open the volume " +
+            "keys turn slides (down = next). Both keep the screen on.",
     )
 }
 

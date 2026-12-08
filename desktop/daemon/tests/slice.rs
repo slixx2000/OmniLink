@@ -8,6 +8,7 @@ use omnilinkd::{
     client::Connection,
     clipboard::{self, Desktop},
     identity::{Identity, hex},
+    input::Input,
     pairing::Prompt,
     registry::Registry,
     server::{self, Approver, Daemon, Event},
@@ -46,6 +47,9 @@ struct FakeDesktop {
     icons: Option<PathBuf>,
     downloads: PathBuf,
     screenshots: PathBuf,
+    /// Remote input injected, in order.
+    inputs: Mutex<Vec<Input>>,
+    no_input: std::sync::atomic::AtomicBool,
 }
 
 impl Default for FakeDesktop {
@@ -58,6 +62,8 @@ impl Default for FakeDesktop {
             icons: None,
             downloads: dir.join("Downloads"),
             screenshots: dir.join("Screenshots"),
+            inputs: Mutex::default(),
+            no_input: Default::default(),
         }
     }
 }
@@ -69,6 +75,11 @@ impl FakeDesktop {
 
     fn opened(&self) -> Vec<String> {
         self.opened.lock().unwrap().clone()
+    }
+
+    /// The remote input injected so far, taken.
+    fn inputs(&self) -> Vec<Input> {
+        std::mem::take(&mut *self.inputs.lock().unwrap())
     }
 
     fn lock(&self, locked: bool) {
@@ -111,6 +122,16 @@ impl Desktop for FakeDesktop {
 
     fn screenshot_dir(&self) -> PathBuf {
         self.screenshots.clone()
+    }
+
+    fn input_supported(&self) -> Pending<'_, bool> {
+        let no = self.no_input.load(std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move { !no })
+    }
+
+    fn input(&self, input: Input) -> anyhow::Result<()> {
+        self.inputs.lock().unwrap().push(input);
+        Ok(())
     }
 }
 
@@ -2367,4 +2388,242 @@ async fn ring_over_dbus() {
     let error: v1::Error = phone.receive().await;
     assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
     phone.conn.ping(&phone.registry).await.unwrap();
+}
+
+fn remote(event: v1::remote_input::Event) -> v1::RemoteInput {
+    v1::RemoteInput { event: Some(event) }
+}
+
+fn motion(dx: f32, dy: f32) -> v1::RemoteInput {
+    remote(v1::remote_input::Event::Motion(v1::PointerMotion {
+        dx,
+        dy,
+    }))
+}
+
+fn button(pressed: bool) -> v1::RemoteInput {
+    let button = v1::MouseButton::Left as i32;
+    remote(v1::remote_input::Event::Button(v1::PointerButton {
+        button,
+        pressed,
+    }))
+}
+
+fn input_state(allowed: bool, reason: &str) -> v1::RemoteInputState {
+    v1::RemoteInputState {
+        allowed,
+        reason: reason.into(),
+    }
+}
+
+const LEFT: v1::MouseButton = v1::MouseButton::Left;
+
+/// Waits until the fake has injected `expected` (polling: release on a
+/// session's end happens with nothing to wait on).
+async fn injected(fake: &FakeDesktop, expected: &[Input]) {
+    let mut seen = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        while seen != expected {
+            seen.extend(fake.inputs());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("injected {seen:?}, expected {expected:?}"));
+}
+
+#[tokio::test]
+async fn remote_input_needs_the_setting_and_an_unlocked_screen() {
+    let fake = Arc::new(FakeDesktop::default());
+    let window = Duration::from_secs(30);
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake.clone()).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let client = desktop.client.clone();
+    let id = phone.id.clone();
+
+    // Off by default: said after the Hello, and input is refused, at most
+    // once a second.
+    assert_eq!(phone.conn.remote_input, input_state(false, "off"));
+    let reply = call(&client, "RemoteInput", &id).await.unwrap();
+    assert!(!reply.body().deserialize::<bool>().unwrap());
+    phone.conn.send(&motion(5.0, 5.0)).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    phone.send(&motion(5.0, 5.0)).await;
+    assert!(fake.inputs().is_empty());
+
+    // Allowed over D-Bus: the phone is told, and its input arrives in order.
+    call(&client, "SetRemoteInput", &(&id, true)).await.unwrap();
+    assert_eq!(
+        phone.receive::<v1::RemoteInputState>().await,
+        input_state(true, "")
+    );
+    let reply = call(&client, "RemoteInput", &id).await.unwrap();
+    assert!(reply.body().deserialize::<bool>().unwrap());
+    let error = call(&client, "SetRemoteInput", &("nobody", true))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("org.freedesktop.DBus.Error.InvalidArgs")
+    );
+    use v1::remote_input::Event;
+    phone.send(&motion(3.0, -4.5)).await;
+    phone.send(&button(true)).await;
+    phone.send(&motion(10.0, 0.0)).await;
+    phone.send(&button(false)).await;
+    let scroll = v1::PointerScroll { dx: 0.0, dy: 30.0 };
+    phone.send(&remote(Event::Scroll(scroll))).await;
+    let next = v1::PresentationKey::Next as i32;
+    phone.send(&remote(Event::Key(next))).await;
+    assert_eq!(
+        fake.inputs(),
+        [
+            Input::Motion(3.0, -4.5),
+            Input::Button(LEFT, true),
+            Input::Motion(10.0, 0.0),
+            Input::Button(LEFT, false),
+            Input::Scroll(0.0, 30.0),
+            Input::Key(v1::PresentationKey::Next),
+        ]
+    );
+
+    // The first input showed who is in control, quietly.
+    let notice = desktop.next_notification().await;
+    assert_eq!(notice.summary, "phone is controlling this computer");
+    assert_eq!(notice.app, "OmniLink");
+    assert_eq!(u8::try_from(notice.hints["urgency"].clone()).unwrap(), 0);
+
+    // The screen locks with a button held: released, and the phone is told.
+    phone.send(&button(true)).await;
+    fake.lock(true);
+    assert_eq!(
+        phone.receive::<v1::RemoteInputState>().await,
+        input_state(false, "locked")
+    );
+    assert_eq!(
+        fake.inputs(),
+        [Input::Button(LEFT, true), Input::Button(LEFT, false)]
+    );
+    phone.conn.send(&motion(1.0, 1.0)).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    fake.lock(false);
+    assert_eq!(
+        phone.receive::<v1::RemoteInputState>().await,
+        input_state(true, "")
+    );
+
+    // Turned off with a button held: the same.
+    phone.send(&button(true)).await;
+    call(&client, "SetRemoteInput", &(&id, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        phone.receive::<v1::RemoteInputState>().await,
+        input_state(false, "off")
+    );
+    assert_eq!(
+        fake.inputs(),
+        [Input::Button(LEFT, true), Input::Button(LEFT, false)]
+    );
+
+    // The setting is kept for the next session; that session ending with a
+    // button held releases it.
+    call(&client, "SetRemoteInput", &(&id, true)).await.unwrap();
+    assert!(phone.receive::<v1::RemoteInputState>().await.allowed);
+    phone.reconnect(desktop.addr).await;
+    assert_eq!(phone.conn.remote_input, input_state(true, ""));
+    phone.send(&button(true)).await;
+    assert_eq!(fake.inputs(), [Input::Button(LEFT, true)]);
+    drop(phone);
+    injected(&fake, &[Input::Button(LEFT, false)]).await;
+
+    // Ten seconds after the last input the notice goes.
+    let close = timeout(Duration::from_secs(15), desktop.calls.recv())
+        .await
+        .expect("the notice stayed")
+        .unwrap();
+    assert!(
+        matches!(close, Call::Close(id) if id == notice.id),
+        "{close:?}"
+    );
+}
+
+#[tokio::test]
+async fn remote_input_shows_who_is_in_control() {
+    let fake = Arc::new(FakeDesktop::default());
+    let window = Duration::from_secs(30);
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake.clone()).await else {
+        return;
+    };
+    desktop.daemon.input.set_idle(Duration::from_secs(1));
+    let rule = format!("type='signal',interface='{IFACE}',member='RemoteInputActive'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), &desktop.client, None)
+        .await
+        .unwrap();
+    let mut phone = desktop.phone().await;
+    let client = desktop.client.clone();
+    let id = phone.id.clone();
+    let controlling = async |id: &str| -> zbus::Result<bool> {
+        call(&client, "Controlling", &id)
+            .await?
+            .body()
+            .deserialize()
+    };
+    let active = async |signals: &mut zbus::MessageStream| -> (String, bool) {
+        let message = signal(signals, "RemoteInputActive").await;
+        message.body().deserialize().unwrap()
+    };
+    let error = controlling("nobody").await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("org.freedesktop.DBus.Error.InvalidArgs")
+    );
+    call(&client, "SetRemoteInput", &(&id, true)).await.unwrap();
+    assert!(phone.receive::<v1::RemoteInputState>().await.allowed);
+    assert!(!controlling(&id).await.unwrap());
+
+    // The first input starts it: signalled, returned, in the status.
+    phone.send(&motion(1.0, 1.0)).await;
+    assert_eq!(active(&mut signals).await, (id.clone(), true));
+    assert!(controlling(&id).await.unwrap());
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["phones"][0]["controlling"], true);
+    let notice = desktop.next_notification().await;
+    assert_eq!(notice.summary, "phone is controlling this computer");
+
+    // The idle time without input ends it and the notice.
+    assert_eq!(active(&mut signals).await, (id.clone(), false));
+    assert!(!controlling(&id).await.unwrap());
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["phones"][0]["controlling"], false);
+    assert!(matches!(desktop.next_call().await, Call::Close(n) if n == notice.id));
+
+    // The session ending ends it too.
+    phone.send(&motion(1.0, 1.0)).await;
+    assert_eq!(active(&mut signals).await, (id.clone(), true));
+    drop(phone);
+    assert_eq!(active(&mut signals).await, (id.clone(), false));
+    assert!(!controlling(&id).await.unwrap());
+}
+
+#[tokio::test]
+async fn remote_input_is_unsupported_without_an_injector() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    fake.no_input
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut phone = Phone::connect(addr).await;
+    assert_eq!(phone.conn.remote_input, input_state(false, "off"));
+    assert!(desktop.registry.set_remote_input(&phone.id, true).unwrap());
+    phone.reconnect(addr).await;
+    assert_eq!(phone.conn.remote_input, input_state(false, "unsupported"));
+    phone.conn.send(&button(true)).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    assert!(fake.inputs().is_empty());
 }

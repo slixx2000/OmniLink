@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Remote touchpad and presentation remote (feature 3.8): the phone moves
+// the desktop's pointer and presses a few keys. This is remote control of
+// the desktop, so it needs explicit authorization on the desktop: a
+// per-phone setting "Allow remote input", off by default. All messages are
+// unsolicited (empty request_id).
+
+// Desktop to phone: whether this phone may send RemoteInput now. Sent
+// after every Hello and whenever it changes. allowed is false while the
+// setting is off, while the desktop's screen is locked, and where the
+// desktop cannot inject input (unsupported compositor); reason says which,
+// for the phone to show.
+message RemoteInputState {
+  bool allowed = 1;
+  string reason = 2;
+}
+
+// Phone to desktop. Ignored, with Error{INVALID} at most once a second,
+// unless the last RemoteInputState sent said allowed. While input is
+// arriving the desktop shows that this phone is controlling it.
+message RemoteInput {
+  oneof event {
+    // Relative pointer motion in logical pixels. The phone coalesces
+    // touch moves, sending at most about 60 a second.
+    PointerMotion motion = 1;
+    PointerButton button = 2;
+    // Scroll in logical pixels, positive = down / right.
+    PointerScroll scroll = 3;
+    PresentationKey key = 4;
+  }
+}
+
+message PointerMotion {
+  float dx = 1;
+  float dy = 2;
+}
+
+enum MouseButton {
+  MOUSE_BUTTON_UNSPECIFIED = 0;
+  MOUSE_BUTTON_LEFT = 1;
+  MOUSE_BUTTON_RIGHT = 2;
+  MOUSE_BUTTON_MIDDLE = 3;
+}
+
+// pressed=true then pressed=false is a click; a press held while motion
+// arrives is a drag. The desktop releases any button still held when the
+// session ends or input stops being allowed.
+message PointerButton {
+  MouseButton button = 1;
+  bool pressed = 2;
+}
+
+message PointerScroll {
+  float dx = 1;
+  float dy = 2;
+}
+
+// A key press and release. NEXT/PREVIOUS are Right/Left (slides in
+// LibreOffice, PDF viewers and browsers), START is F5, END is Escape.
+enum PresentationKey {
+  PRESENTATION_KEY_UNSPECIFIED = 0;
+  PRESENTATION_KEY_NEXT = 1;
+  PRESENTATION_KEY_PREVIOUS = 2;
+  PRESENTATION_KEY_START = 3;
+  PRESENTATION_KEY_END = 4;
+}

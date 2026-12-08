@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import dev.omnilink.protocol.v1.PresentationKey
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -145,6 +147,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Set while the presentation remote is in front and allowed: the volume keys go to it instead. */
+    var volumeKeys: ((PresentationKey) -> Unit)? = null
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handler = volumeKeys
+        val key = volumeKey(event.keyCode)
+        if (handler == null || key == null) return super.dispatchKeyEvent(event)
+        // The release is swallowed too, or the system would still change the volume; holding does not repeat.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) handler(key)
+        return true
+    }
+
     override fun onStart() {
         super.onStart()
         // Starting a foreground service is allowed while visible.
@@ -159,7 +173,8 @@ class MainActivity : ComponentActivity() {
 }
 
 // Routes, kept as a string so rememberSaveable restores them. The drawer's destinations are top level;
-// "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin.
+// "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin,
+// "touchpad/<id>" and "present/<id>" under the remote input plugin.
 private const val HOME = "home"
 private const val PAIR = "pair"
 private const val PLUGINS = "plugins"
@@ -168,10 +183,13 @@ private const val ABOUT = "about"
 private const val DEVICE = "device/"
 private const val PLUGIN = "plugin/"
 private const val EXCLUDED = "excluded"
+private const val TOUCHPAD = "touchpad/"
+private const val PRESENT = "present/"
 
 private fun up(route: String) = when {
     route.startsWith(PLUGIN) -> PLUGINS
     route == EXCLUDED -> PLUGIN + Plugin.NOTIFICATIONS.key
+    route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) -> PLUGIN + Plugin.INPUT.key
     else -> HOME
 }
 
@@ -188,7 +206,7 @@ private val destinations = listOf(
 /** Which drawer entry a route belongs to. */
 private fun section(route: String) = when {
     route.startsWith(DEVICE) -> HOME
-    route.startsWith(PLUGIN) || route == EXCLUDED -> PLUGINS
+    route.startsWith(PLUGIN) || route == EXCLUDED || route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) -> PLUGINS
     else -> route
 }
 
@@ -231,8 +249,12 @@ private fun App(app: OmniLinkApp) {
                         target == PAIR -> PairScreen(app, menu) { route = HOME }
                         target == PLUGINS -> PluginsScreen(app, menu) { route = PLUGIN + it.key }
                         target.startsWith(PLUGIN) && plugin != null ->
-                            PluginScreen(app, plugin, { BackButton { route = PLUGINS } }) { route = EXCLUDED }
+                            PluginScreen(app, plugin, { BackButton { route = PLUGINS } }, { route = EXCLUDED }) { deviceId, presentation ->
+                                route = (if (presentation) PRESENT else TOUCHPAD) + deviceId
+                            }
                         target == EXCLUDED -> ExcludedScreen(app.notifications) { BackButton { route = up(EXCLUDED) } }
+                        target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device) { route = up(target) }
+                        target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
                         target == SETTINGS -> SettingsScreen(app, menu)
                         target == ABOUT -> AboutScreen(app, version, menu)
                         target.startsWith(DEVICE) && device != null ->
@@ -599,6 +621,7 @@ private fun PairingCode(request: PairingRequestUi) {
 @Composable
 private fun DeviceScreen(app: OmniLinkApp, device: PairedDevice, state: LinkState?, onBack: () -> Unit, onPlugin: (Plugin) -> Unit) {
     val access by app.notifications.access.collectAsState()
+    val remote by app.remoteInput.states.collectAsState()
     var confirmUnpair by rememberSaveable { mutableStateOf(false) }
 
     Page(device.name, { BackButton(onBack) }) {
@@ -612,7 +635,7 @@ private fun DeviceScreen(app: OmniLinkApp, device: PairedDevice, state: LinkStat
 
         SectionLabel("plugins")
         Rows(Plugin.entries) { plugin ->
-            val (word, color) = plugin.forDevice(device, access)
+            val (word, color) = plugin.forDevice(device, access, remote[device.id]?.allowed == true)
             Row(
                 Modifier.fillMaxWidth().clickable { onPlugin(plugin) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

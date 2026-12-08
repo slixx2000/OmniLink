@@ -5,8 +5,9 @@
 //! `class` is one of `stopped` (no daemon), `unpaired`, `disconnected`
 //! (paired, none connected), `connected` or `charging`. The text shows the
 //! first connected phone; the tooltip lists every paired one. `phones` (absent
-//! when stopped) lists every paired phone with its id, connection, battery
-//! and clipboard sync, for richer clients such as the Omarchy popup.
+//! when stopped) lists every paired phone with its id, connection, battery,
+//! clipboard sync, remote input setting and whether it is controlling this
+//! computer now, for richer clients such as the Omarchy popup.
 
 use crate::{battery::Reading, dbus};
 use serde_json::{Value, json};
@@ -20,6 +21,8 @@ pub struct Phone {
     pub connected: bool,
     pub battery: Option<Reading>,
     pub clipboard: bool,
+    pub remote_input: bool,
+    pub controlling: bool,
 }
 
 /// Asks the daemon on `bus`; no bus or no daemon gives `class: stopped`.
@@ -37,20 +40,31 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
     let devices: Vec<(String, String, bool)> = reply.body().deserialize()?;
     let mut phones = Vec::new();
     for (id, name, connected) in devices {
-        let (mut battery, mut clipboard) = (None, false);
+        let (mut battery, mut clipboard, mut controlling) = (None, false, false);
         if connected {
             let reply = bus.call_method(dest, path, iface, "Battery", &id).await?;
             let (known, percent, charging): (bool, u32, bool) = reply.body().deserialize()?;
             battery = known.then_some(Reading { percent, charging });
             let reply = bus.call_method(dest, path, iface, "Clipboard", &id).await?;
             clipboard = reply.body().deserialize()?;
+            // A daemon older than 3.8's indicator: not controlling.
+            if let Ok(reply) = bus.call_method(dest, path, iface, "Controlling", &id).await {
+                controlling = reply.body().deserialize().unwrap_or(false);
+            }
         }
+        // A daemon older than the setting, or a phone unpaired meanwhile: off.
+        let remote_input = match bus.call_method(dest, path, iface, "RemoteInput", &id).await {
+            Ok(reply) => reply.body().deserialize().unwrap_or(false),
+            Err(_) => false,
+        };
         phones.push(Phone {
             id,
             name,
             connected,
             battery,
             clipboard,
+            remote_input,
+            controlling,
         });
     }
     Ok(phones)
@@ -70,6 +84,8 @@ pub fn render(phones: Option<&[Phone]>) -> Value {
                     "percentage": phone.battery.map(|r| r.percent),
                     "charging": phone.battery.is_some_and(|r| r.charging),
                     "clipboard": phone.clipboard,
+                    "remote_input": phone.remote_input,
+                    "controlling": phone.controlling,
                 })
             })
             .collect();
@@ -121,6 +137,8 @@ mod tests {
             connected,
             battery: battery.map(|(percent, charging)| Reading { percent, charging }),
             clipboard: connected,
+            remote_input: !connected,
+            controlling: connected,
         }
     }
 
@@ -173,9 +191,11 @@ mod tests {
             render(Some(&two))["phones"],
             json!([
                 {"id": "id-Old", "name": "Old", "connected": false, "percentage": null,
-                 "charging": false, "clipboard": false},
+                 "charging": false, "clipboard": false, "remote_input": true,
+                 "controlling": false},
                 {"id": "id-Pixel", "name": "Pixel", "connected": true, "percentage": 85,
-                 "charging": true, "clipboard": true},
+                 "charging": true, "clipboard": true, "remote_input": false,
+                 "controlling": true},
             ])
         );
     }

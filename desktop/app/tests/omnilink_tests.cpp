@@ -32,6 +32,8 @@ public:
     QString answer;
     QString cancelled;
     QStringList rung;
+    QMap<QString, bool> remote{{"aaaa", false}, {"bbbb", true}};
+    bool controlling = false;
 
 public slots:
     QList<Device> Devices() { return {{"aaaa", "Pixel", true}, {"bbbb", "Tablet", false}}; }
@@ -41,6 +43,18 @@ public slots:
         return id == "aaaa";
     }
     bool Clipboard(const QString &id) { return id == "aaaa"; }
+    bool Controlling(const QString &id) { return id == "aaaa" && controlling; }
+    bool RemoteInput(const QString &id) {
+        if (!remote.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        return remote.value(id);
+    }
+    void SetRemoteInput(const QString &id, bool on) {
+        if (!remote.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        else
+            remote[id] = on;
+    }
     void SetPairing(bool on) { m_pairing = on; }
     void AnswerPairing(const QString &request, bool accept) { answer = request + (accept ? ":yes" : ":no"); }
     QString SendFile(const QString &, const QString &path) {
@@ -113,6 +127,30 @@ private slots:
         QCOMPARE(pixel["percent"].toUInt(), 55u);
         QVERIFY(pixel["clipboard"].toBool());
         QVERIFY(!daemon.phones()[1].toMap()["connected"].toBool());
+        // Remote input is read for every phone, connected or not.
+        QVERIFY(!pixel["remoteInput"].toBool());
+        QVERIFY(daemon.phones()[1].toMap()["remoteInput"].toBool());
+
+        // SetRemoteInput: saved, then read back; an unknown phone is refused.
+        QCOMPARE(daemon.setRemoteInput("aaaa", true), QString());
+        QVERIFY(service->fake.remote["aaaa"]);
+        QVERIFY(daemon.phones()[0].toMap()["remoteInput"].toBool());
+        QCOMPARE(daemon.setRemoteInput("zzzz", true), QString("no paired device zzzz"));
+        QCOMPARE(daemon.setRemoteInput("aaaa", false), QString());
+        QVERIFY(!daemon.phones()[0].toMap()["remoteInput"].toBool());
+
+        // Controlling: read with the phones, then followed by the signal.
+        QVERIFY(!pixel["controlling"].toBool());
+        service->fake.controlling = true;
+        daemon.refresh();
+        QVERIFY(daemon.phones()[0].toMap()["controlling"].toBool());
+        service->emitSignal("RemoteInputActive", {"aaaa", false});
+        QTRY_VERIFY(!daemon.phones()[0].toMap()["controlling"].toBool());
+        service->emitSignal("RemoteInputActive", {"aaaa", true});
+        QTRY_VERIFY(daemon.phones()[0].toMap()["controlling"].toBool());
+        service->fake.controlling = false;
+        service->emitSignal("RemoteInputActive", {"aaaa", false});
+        QTRY_VERIFY(!daemon.phones()[0].toMap()["controlling"].toBool());
 
         // Battery updates come from the signal.
         service->emitSignal("BatteryChanged", {"aaaa", true, 56u, true});

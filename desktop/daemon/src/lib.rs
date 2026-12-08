@@ -14,6 +14,7 @@ pub mod discovery;
 pub mod files;
 pub mod find;
 pub mod identity;
+pub mod input;
 pub mod link;
 pub mod media;
 pub mod notifications;

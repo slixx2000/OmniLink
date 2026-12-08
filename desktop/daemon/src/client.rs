@@ -29,6 +29,8 @@ pub struct Connection {
     peer_cert: Vec<u8>,
     /// Fingerprint of the certificate the peer proved it holds.
     pub peer_id: String,
+    /// What the daemon said about remote input right after its Hello.
+    pub remote_input: v1::RemoteInputState,
 }
 
 impl Connection {
@@ -52,6 +54,7 @@ impl Connection {
             own_cert: identity.cert_der.clone(),
             peer_id: fingerprint(&peer_cert),
             peer_cert,
+            remote_input: Default::default(),
         })
     }
 
@@ -75,7 +78,8 @@ impl Connection {
         Ok(peer.is_some())
     }
 
-    /// Starts a session with an already-paired peer.
+    /// Starts a session with an already-paired peer. The daemon follows its
+    /// Hello with `RemoteInputState`, kept in `remote_input`.
     pub async fn open_session(&mut self, registry: &Registry) -> Result<v1::DeviceInfo> {
         ensure!(registry.is_trusted(&self.peer_id), "peer is not paired");
         let hello = v1::Hello {
@@ -88,6 +92,7 @@ impl Connection {
             peer.device_id == self.peer_id,
             "device id does not match certificate"
         );
+        self.remote_input = self.receive(registry).await?;
         Ok(peer)
     }
 

@@ -79,6 +79,10 @@ public:
     // RingPhone{true|false}; the daemon reports no ringing state.
     Q_INVOKABLE QString ring(const QString &id);
     Q_INVOKABLE QString stopRinging(const QString &id);
+    // Remote input (feature 3.8): the phone may move the pointer and press
+    // presentation keys. Each phone's entry has it as `remoteInput`, and
+    // `controlling` while the phone is using it (RemoteInputActive).
+    Q_INVOKABLE QString setRemoteInput(const QString &id, bool on);
     // Cancels the phone's running transfer, if any.
     Q_INVOKABLE void cancelTransfer(const QString &id);
 
@@ -92,6 +96,7 @@ signals:
 
 private slots:
     void onBattery(const QString &id, bool known, uint percent, bool charging);
+    void onRemoteInputActive(const QString &id, bool active);
     void onPairingRequested(const QString &requestId, const QString &name, const QString &code);
     void onPairingEnded(const QString &id, const QString &name, bool paired);
     void onTransferProgress(const QString &transferId, const QString &id, qulonglong done, qulonglong total);
