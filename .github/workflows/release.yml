@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel cmake git protobuf rust qt6-base qt6-declarative
+      - run: pacman -Syu --noconfirm --needed base-devel cmake git protobuf rust qt6-base qt6-declarative dbus libnotify wl-clipboard xdg-utils
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # the package version counts commits
