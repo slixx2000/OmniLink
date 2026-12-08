@@ -13,7 +13,7 @@
 use crate::{
     battery::Reading,
     clipboard::Desktop,
-    files,
+    files, find,
     identity::hex,
     link,
     notify::{self, Reply},
@@ -166,6 +166,18 @@ impl Api {
     /// whitespace, and the device is connected.
     async fn send_link(&self, id: &str, url: &str) -> fdo::Result<()> {
         link::send(&self.daemon, id, url).await.map_err(invalid)
+    }
+
+    /// Rings a connected device at full volume until its user stops it
+    /// there, `StopRinging` or two minutes pass. InvalidArgs when it is not
+    /// connected.
+    async fn ring(&self, id: &str) -> fdo::Result<()> {
+        find::ring(&self.daemon, id, true).await.map_err(invalid)
+    }
+
+    /// Stops a connected device's ringing (InvalidArgs when not connected).
+    async fn stop_ringing(&self, id: &str) -> fdo::Result<()> {
+        find::ring(&self.daemon, id, false).await.map_err(invalid)
     }
 
     /// Sends a file to a connected device; `path` must be absolute and a

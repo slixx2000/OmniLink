@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Find my phone. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Labels and launcher icons of the apps whose notifications are forwarded. -->
     <queries>
@@ -104,6 +106,9 @@
             android:exported="false" />
         <receiver
             android:name=".MediaCommandReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".StopRingingReceiver"
             android:exported="false" />
         <receiver
             android:name=".BootReceiver"

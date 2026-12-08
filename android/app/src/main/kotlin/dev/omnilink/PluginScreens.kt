@@ -70,8 +70,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * The built-in features, presented as plugins. Only the UI groups them this way;
- * each is still statically wired (see CLAUDE.md). Link sharing and battery have
- * no switch: pairing is their permission.
+ * each is still statically wired (see CLAUDE.md). File transfer, link sharing, find my
+ * phone and battery have no switch: pairing is their permission.
  */
 enum class Plugin(val key: String, val glyph: String, val title: String, val blurb: String, val switchable: Boolean) {
     CLIPBOARD("clipboard", "[]", "Clipboard sync", "Copy on one device, paste on the other.", true),
@@ -80,6 +80,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
     CALLS("calls", "||", "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
     FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
+    FIND("find", "))", "Find my phone", "The computer makes this phone ring.", false),
     BATTERY("battery", "%", "Battery", "This phone's battery level on the computer.", false);
 
     fun enabled(device: PairedDevice) = when (this) {
@@ -87,7 +88,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         NOTIFICATIONS -> device.notificationSync
         MEDIA -> device.mediaControl
         CALLS -> device.pauseForCalls
-        FILES, LINKS, BATTERY -> true
+        FILES, LINKS, FIND, BATTERY -> true
     }
 
     fun set(app: OmniLinkApp, device: PairedDevice, on: Boolean) = when (this) {
@@ -95,7 +96,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         NOTIFICATIONS -> app.setNotificationSync(device.id, on)
         MEDIA -> app.setMediaControl(device.id, on)
         CALLS -> app.setPauseForCalls(device.id, on)
-        FILES, LINKS, BATTERY -> Unit
+        FILES, LINKS, FIND, BATTERY -> Unit
     }
 
     /** One computer's status word and its colour, as the detail screen shows it. */
@@ -211,6 +212,7 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
                     "from a computer arrives as a notification that opens it when tapped. To send one, share a link " +
                     "to Open on computer.",
             )
+            Plugin.FIND -> FindSection(app)
             Plugin.BATTERY -> Explain(
                 "always on",
                 "Every connected computer sees this phone's battery level and whether it is charging, for example in " +
@@ -262,6 +264,22 @@ private fun MediaSection(app: OmniLinkApp) {
         "how it works",
         "With media control on, a computer shows its current player here and as a media notification, so its " +
             "controls are also in the notification shade and on the lock screen. Nothing plays on this phone.",
+    )
+}
+
+/** How it works, and Stop while it rings (also the way to stop it when notifications are not allowed). */
+@Composable
+private fun FindSection(app: OmniLinkApp) {
+    val ringing by app.find.ringingFor.collectAsState()
+    if (ringing != null) {
+        Button(onClick = app.find::stop, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text("Stop ringing") }
+    }
+    Explain(
+        "always on",
+        "A paired computer can make this phone ring to help you find it: the alarm sound at full volume, even on " +
+            "silent and, when Do Not Disturb lets alarms through, in Do Not Disturb, with vibration. It rings for " +
+            "two minutes or until you tap Stop on its notification; the computer can stop it too. Your alarm volume " +
+            "is put back afterwards. Pairing is the permission, so there is no per-computer switch.",
     )
 }
 

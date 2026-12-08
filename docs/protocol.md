@@ -189,6 +189,14 @@ Feature 3.7: `CallState{in_call}` (`media.proto`) from the phone, unsolicited. T
 
 The daemon has no switch of its own, and media control (3.3) need not be on. Only a change acts: when a device's `in_call` turns true it calls `Pause` on every player that is `Playing` and `CanPause` and remembers them (bus name and owner) for that device; when it turns false it calls `Play` on each remembered player that still exists under the same owner and is still `Paused`, so a player the user stopped, resumed or restarted meanwhile is left alone. Each device has its own list. When the device's session ends or it is unpaired, its call and list are forgotten without resuming; a newer connection replacing the session keeps them, and the phone's `CallState` after `Hello` settles it. A call that ends before a player has reported `Paused` does not resume it.
 
+## Find my phone
+
+Feature 3.4 (`find.proto`): `RingPhone{ring}` from the desktop, unsolicited, only when a user asks: D-Bus `Ring(id)` / `StopRinging(id)` (InvalidArgs when the device is not connected), `omnilinkd ring [--stop] [ID]`, the desktop app's phone page or the bar popup. The phone never sends it; if it does, it gets `Error{UNSUPPORTED_MESSAGE}` like any other message the daemon does not take, and the session stays open. Nothing is stored and there is no ringing state on D-Bus (the phone reports none).
+
+**On the phone** (`Find.kt`). `ring: true` plays the default alarm sound (else the ringtone, else the notification sound, else vibration only) looping with alarm usage, so it sounds in silent mode and through Do Not Disturb when that lets alarms through; the alarm volume goes to maximum and back to the user's level afterwards; it takes transient audio focus and vibrates (0.8 s on, 0.6 s off). A high-importance notification "Ringing from <computer>" on the "Find my phone" channel, shown on the lock screen, stops it when tapped, swiped away or by its Stop button. It also stops after two minutes, on `ring: false` from the computer that started it, and when that computer is unpaired. A `ring: true` while it already rings changes nothing, from any computer. No full-screen intent: since Android 14 it is reserved for calling and alarm-clock apps, and the sound is what finds the phone.
+
+There is no opt-in: pairing already authorizes the computer, ringing exposes nothing, and the phone stops it with one tap.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.

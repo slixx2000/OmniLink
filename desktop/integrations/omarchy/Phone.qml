@@ -11,7 +11,7 @@ import qs.Ui
 // is out of reach, hidden when the daemon is not running or nothing is
 // paired. A click opens a popup in the style of Omarchy's own panels: the
 // phone, its battery and clipboard sync, then the actions (pair a phone, send
-// a link, send the last screenshot). Everything comes from `omnilinkd status`, which must be on the
+// a link, send the last screenshot, ring the phone). Everything comes from `omnilinkd status`, which must be on the
 // shell's PATH; `omarchy-shell omnilink.phone toggle` opens it too.
 //
 // Quickshell has no general D-Bus client, so `gdbus monitor` watches the
@@ -42,7 +42,7 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
-  // Popup state: the keyboard cursor over the three actions, the link field,
+  // Popup state: the keyboard cursor over the four actions, the link field,
   // and the last send's outcome.
   property bool cursorActive: false
   property int actionIndex: 0
@@ -94,6 +94,15 @@ Panel {
     shotProc.running = true
   }
 
+  // `ring` returns once the daemon has sent RingPhone; the phone rings until
+  // it is stopped there or 2 minutes pass.
+  function ring() {
+    if (!connected || ringProc.running) return
+    linking = false
+    ringProc.command = ["omnilinkd", "ring", phone.id]
+    ringProc.running = true
+  }
+
   // anyhow prints "Error: <message>" and then "Caused by:" and the causes;
   // make one line of them. The D-Bus error name adds nothing.
   function errorLine(text, fallback) {
@@ -105,7 +114,8 @@ Panel {
   function activateCursor() {
     if (actionIndex === 0) pair()
     else if (actionIndex === 1) startLink()
-    else sendScreenshot()
+    else if (actionIndex === 2) sendScreenshot()
+    else ring()
   }
 
   onOpenedChanged: if (opened) {
@@ -157,6 +167,17 @@ Panel {
       root.linkResult = code === 0
         ? "Screenshot sent to " + (root.phone ? root.phone.name : "the phone")
         : root.errorLine(shotErrors.text, "Could not send the screenshot")
+    }
+  }
+
+  Process {
+    id: ringProc
+    stderr: StdioCollector { id: ringErrors; waitForEnd: true }
+    onExited: function(code) {
+      root.linkFailed = code !== 0
+      root.linkResult = code === 0
+        ? "Ringing " + (root.phone ? root.phone.name : "the phone") + "; stop it on the phone"
+        : root.errorLine(ringErrors.text, "Could not ring the phone")
     }
   }
 
@@ -257,8 +278,9 @@ Panel {
       blocked: linkField.activeFocus
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
-        var delta = dx !== 0 ? dx : dy
-        root.actionIndex = Math.max(0, Math.min(2, root.actionIndex + delta))
+        // Two by two: left/right step one, up/down a row.
+        var delta = dx !== 0 ? dx : dy * 2
+        root.actionIndex = Math.max(0, Math.min(3, root.actionIndex + delta))
       }
       onActivateRequested: if (root.cursorActive) root.activateCursor()
       onCloseRequested: root.close()
@@ -324,11 +346,12 @@ Panel {
         }
 
         // ---------- Actions ----------
-        Row {
+        Grid {
           id: actionRow
           width: parent.width
+          columns: 2
           spacing: Style.space(6)
-          readonly property real cellWidth: (width - spacing * 2) / 3
+          readonly property real cellWidth: (width - spacing) / 2
 
           Button {
             width: actionRow.cellWidth
@@ -375,6 +398,22 @@ Panel {
             hasCursor: root.cursorActive && root.actionIndex === 2
             onClicked: root.sendScreenshot()
             onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 2 } }
+          }
+
+          Button {
+            width: actionRow.cellWidth
+            enabled: root.connected && !ringProc.running
+            opacity: enabled ? 1 : 0.45
+            iconText: "\u{f11ab}"
+            text: "Ring phone"
+            fontSize: Style.font.bodySmall
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
+            bordered: true
+            hasCursor: root.cursorActive && root.actionIndex === 3
+            onClicked: root.ring()
+            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 3 } }
           }
         }
 

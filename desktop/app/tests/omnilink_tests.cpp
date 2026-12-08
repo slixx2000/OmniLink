@@ -31,6 +31,7 @@ public:
     bool m_pairing = false;
     QString answer;
     QString cancelled;
+    QStringList rung;
 
 public slots:
     QList<Device> Devices() { return {{"aaaa", "Pixel", true}, {"bbbb", "Tablet", false}}; }
@@ -49,9 +50,19 @@ public slots:
     }
     QString SendScreenshot(const QString &) { return "t2"; }
     void CancelTransfer(const QString &transfer) { cancelled = transfer; }
+    void Ring(const QString &id) { ring(id, "ring"); }
+    void StopRinging(const QString &id) { ring(id, "stop"); }
     void SendLink(const QString &, const QString &url) {
         if (!url.startsWith("https://"))
             sendErrorReply(QDBusError::InvalidArgs, "invalid link: only http and https links are supported");
+    }
+
+private:
+    void ring(const QString &id, const QString &what) {
+        if (id != "aaaa")
+            sendErrorReply(QDBusError::InvalidArgs, "device is not connected");
+        else
+            rung << what;
     }
 };
 
@@ -131,6 +142,12 @@ private slots:
         QCOMPARE(daemon.sendLink("aaaa", "example.org"),
                  QString("invalid link: only http and https links are supported"));
         QCOMPARE(daemon.sendLink("aaaa", "https://example.org/"), QString());
+
+        // Ring and StopRinging; a phone that is not connected is refused.
+        QCOMPARE(daemon.ring("aaaa"), QString());
+        QCOMPARE(daemon.stopRinging("aaaa"), QString());
+        QCOMPARE(daemon.ring("bbbb"), QString("device is not connected"));
+        QCOMPARE(service->fake.rung, QStringList({"ring", "stop"}));
 
         // Files: started here, then followed through the signals.
         QCOMPARE(daemon.sendFile("aaaa", QUrl::fromLocalFile("/tmp/notes.txt")), QString());

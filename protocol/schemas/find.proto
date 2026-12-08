@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Find my phone (feature 3.4), desktop to phone, unsolicited, sent only
+// when a user asks (D-Bus Ring, `omnilinkd ring`, the bar popup, the app).
+//
+// ring=true: the phone rings at full alarm volume, through silent mode
+// and, where Android allows alarms to, Do Not Disturb, and vibrates,
+// until its user stops it there or two minutes pass. A RingPhone{true}
+// while it already rings changes nothing.
+// ring=false: the phone stops ringing if it rings for this desktop.
+// No opt-in: any paired desktop may ring its phone (see docs/protocol.md).
+message RingPhone {
+  bool ring = 1;
+}

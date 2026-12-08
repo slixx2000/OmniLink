@@ -12,6 +12,7 @@ pub mod clipboard;
 pub mod dbus;
 pub mod discovery;
 pub mod files;
+pub mod find;
 pub mod identity;
 pub mod link;
 pub mod media;

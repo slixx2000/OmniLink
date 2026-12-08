@@ -54,6 +54,7 @@ object Types {
     const val MEDIA_STATE = "olp.v1.MediaState"
     const val MEDIA_COMMAND = "olp.v1.MediaCommand"
     const val CALL_STATE = "olp.v1.CallState"
+    const val RING_PHONE = "olp.v1.RingPhone"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */
