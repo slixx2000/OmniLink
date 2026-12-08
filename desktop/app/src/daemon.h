@@ -87,6 +87,9 @@ public:
     // with a prompt. Each phone's entry has it as `agentTasks`, and
     // `agentTask` while one it started runs (AgentTaskActive).
     Q_INVOKABLE QString setAgentTasks(const QString &id, bool on);
+    // The presence lock (feature 3.6): lock this computer when the phone
+    // leaves. Each phone's entry has it as `presenceLock`.
+    Q_INVOKABLE QString setPresenceLock(const QString &id, bool on);
     // Cancels the phone's running transfer, if any.
     Q_INVOKABLE void cancelTransfer(const QString &id);
 

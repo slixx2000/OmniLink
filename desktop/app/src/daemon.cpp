@@ -101,11 +101,13 @@ void Daemon::refresh() {
                 QVariantMap phone{{"id", device.id},     {"name", device.name}, {"connected", device.connected},
                                   {"known", false},      {"percent", 0},        {"charging", false},
                                   {"clipboard", false},  {"remoteInput", false}, {"controlling", false},
-                                  {"agentTasks", false}, {"agentTask", false}};
+                                  {"agentTasks", false}, {"agentTask", false},   {"presenceLock", false}};
                 const auto remote = call("RemoteInput", {device.id}).arguments();
                 phone["remoteInput"] = !remote.isEmpty() && remote.first().toBool();
                 const auto tasks = call("AgentTasks", {device.id}).arguments();
                 phone["agentTasks"] = !tasks.isEmpty() && tasks.first().toBool();
+                const auto presence = call("PresenceLock", {device.id}).arguments();
+                phone["presenceLock"] = !presence.isEmpty() && presence.first().toBool();
                 if (device.connected) {
                     const auto battery = call("Battery", {device.id}).arguments();
                     if (battery.size() == 3) {
@@ -230,6 +232,8 @@ QString Daemon::stopRinging(const QString &id) {
 QString Daemon::setRemoteInput(const QString &id, bool on) { return setSetting("SetRemoteInput", id, on); }
 
 QString Daemon::setAgentTasks(const QString &id, bool on) { return setSetting("SetAgentTasks", id, on); }
+
+QString Daemon::setPresenceLock(const QString &id, bool on) { return setSetting("SetPresenceLock", id, on); }
 
 QString Daemon::setSetting(const QString &method, const QString &id, bool on) {
     const auto reply = call(method, {id, on});

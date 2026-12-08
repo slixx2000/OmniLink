@@ -82,6 +82,8 @@ pub trait Desktop: Send + Sync {
     /// Opens an absolute path (a received file, or its folder) in its
     /// default application.
     fn open_path<'a>(&'a self, path: &'a Path) -> Pending<'a, Result<()>>;
+    /// Locks the screen (feature 3.6); never unlocks.
+    fn lock_screen(&self) -> Pending<'_, Result<()>>;
     /// Where received files are saved (`files::download_dir` for real).
     fn download_dir(&self) -> PathBuf;
     /// Where screenshots are saved (`files::screenshot_dir` for real).
@@ -358,6 +360,27 @@ impl Desktop for Wayland {
         Box::pin(async move {
             ensure!(path.is_absolute(), "not an absolute path");
             self.xdg_open(path.as_os_str()).await
+        })
+    }
+
+    /// Omarchy's own lock (also locks 1Password, stops the screensaver)
+    /// where installed, else logind's.
+    fn lock_screen(&self) -> Pending<'_, Result<()>> {
+        Box::pin(async move {
+            let (program, args): (&str, &[&str]) = match on_path("omarchy-system-lock") {
+                true => ("omarchy-system-lock", &[]),
+                false => ("loginctl", &["lock-session", "auto"]),
+            };
+            let status = self
+                .command(program)
+                .args(args)
+                .kill_on_drop(false)
+                .status();
+            let status = timeout(Duration::from_secs(10), status)
+                .await
+                .with_context(|| format!("{program} timed out"))??;
+            ensure!(status.success(), "{program} failed: {status}");
+            Ok(())
         })
     }
 

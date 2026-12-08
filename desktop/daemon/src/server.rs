@@ -3,6 +3,7 @@ use crate::{
     identity::{Identity, fingerprint},
     input, link, media, notifications,
     pairing::{self, Prompt},
+    presence,
     registry::Registry,
     tasks, tls, wire,
 };
@@ -59,6 +60,8 @@ pub enum Event {
     /// The device's first agent task on its session started (true), or its
     /// last one ended or was forgotten (feature 4.7).
     AgentTaskActive(String, bool),
+    /// This device left and the screen was locked (`presence`).
+    PresenceLocked(String),
     /// Bytes of a file transfer moved so far, either direction, about four
     /// times a second per transfer and once at the end.
     TransferProgress {
@@ -117,6 +120,7 @@ pub struct Daemon {
     pub input: input::RemoteInput,
     pub agents: agents::Agents,
     pub tasks: tasks::Tasks,
+    pub presence: presence::Presence,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -140,6 +144,7 @@ impl Daemon {
             input: input::RemoteInput::default(),
             agents: agents::Agents::default(),
             tasks: tasks::Tasks::default(),
+            presence: presence::Presence::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -155,6 +160,13 @@ impl Daemon {
     /// Omarchy's directory every `agents::POLL` (tests).
     pub fn with_agents(mut self, dir: PathBuf, poll: Duration) -> Self {
         (self.agents.dir, self.agents.poll) = (dir, poll);
+        self
+    }
+
+    /// Replaces how long a device may be gone before the presence lock
+    /// (`presence::GRACE`); tests shorten it.
+    pub fn with_presence_grace(mut self, grace: Duration) -> Self {
+        self.presence.grace = grace;
         self
     }
 
@@ -291,6 +303,7 @@ impl Daemon {
         input::forget(self, device_id);
         agents::forget(self, device_id);
         tasks::forget(self, device_id);
+        presence::forget(self, device_id);
         Ok(removed)
     }
 
@@ -321,12 +334,15 @@ impl Daemon {
         if older.is_some() {
             info!(peer = %device_id, "newer connection replaces the older one");
         }
+        // After the insert: `presence::left` for an older session ending
+        // meanwhile sees this one, or is cancelled by this call.
+        presence::connected(self, device_id);
         self.emit(Event::DevicesChanged);
         stopped
     }
 
     /// Forgets a session unless a newer one already took its place.
-    fn unregister(&self, device_id: &str, outgoing: &mpsc::Sender<v1::Envelope>) {
+    fn unregister(self: &Arc<Self>, device_id: &str, outgoing: &mpsc::Sender<v1::Envelope>) {
         let mut sessions = self.sessions.lock().unwrap();
         let ours = sessions
             .get(device_id)
@@ -348,6 +364,7 @@ impl Daemon {
             input::forget(self, device_id);
             agents::forget(self, device_id);
             tasks::forget(self, device_id);
+            presence::left(self, device_id);
         }
     }
 }
