@@ -1437,6 +1437,30 @@ async fn phone_notifications_are_posted_replaced_and_closed() {
 }
 
 #[tokio::test]
+async fn a_low_phone_battery_is_shown_once() {
+    let window = Duration::from_secs(30);
+    let fake = Arc::new(FakeDesktop::default());
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    phone.send(&battery(16, false)).await;
+    phone.send(&battery(15, false)).await;
+    let notice = desktop.next_notification().await;
+    assert_eq!(notice.summary, "phone: battery at 15%");
+
+    // Lower, and again after a reconnect: not repeated, as the next
+    // notification shows.
+    phone.send(&battery(14, false)).await;
+    phone.reconnect(desktop.addr).await;
+    phone.send(&battery(14, false)).await;
+    phone.send(&battery(14, true)).await;
+    phone.send(&battery(13, false)).await;
+    let notice = desktop.next_notification().await;
+    assert_eq!(notice.summary, "phone: battery at 13%");
+}
+
+#[tokio::test]
 async fn what_the_user_does_with_a_card_reaches_the_phone() {
     let fake = Arc::new(FakeDesktop::default());
     let window = Duration::from_secs(30);

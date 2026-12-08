@@ -266,6 +266,7 @@ data class Posted(
     val secret: Boolean = false,
     /** The latest thing in it is the user's own message: they have just replied, here or from a desktop. */
     val answered: Boolean = false,
+    val channel: String = "",
 )
 
 /**
@@ -303,6 +304,7 @@ fun StatusBarNotification.toPosted(): Posted {
         // A message without a sender is the user's own. Apps without MessagingStyle list sent replies instead.
         answered = if (last != null) last.senderPerson == null
         else !extras.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY).isNullOrEmpty(),
+        channel = n.channelId.orEmpty(),
     )
 }
 
@@ -314,8 +316,15 @@ fun StatusBarNotification.toPosted(): Posted {
  */
 fun forwardable(n: Posted, ownPackage: String, excluded: Set<String>): Boolean =
     n.clearable && !n.ongoing && !n.foregroundService && !n.groupSummary && !n.media && !n.secret && !n.answered &&
-        n.packageName != ownPackage && n.packageName !in excluded &&
+        n.packageName != ownPackage && n.packageName !in excluded && !batteryWarning(n) &&
         (n.title.isNotBlank() || n.text.isNotBlank())
+
+/**
+ * Android's own low battery warning. The computer shows one itself from the battery level (feature 3.9), and
+ * this one is posted again at every percent.
+ */
+private fun batteryWarning(n: Posted) =
+    n.packageName == "com.android.systemui" && n.channel in setOf("BAT", "LOWBAT") // Android's own, Samsung's
 
 /**
  * The message for [n]: at most [MAX_ACTIONS] actions, each keeping its index, untitled ones dropped. The first

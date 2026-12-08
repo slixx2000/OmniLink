@@ -74,6 +74,16 @@ pub async fn pairing_result(
     notify(bus, &summary, "", &[], false).await
 }
 
+/// A phone's battery is low (`battery`).
+pub async fn battery_low(
+    bus: &zbus::Connection,
+    device_name: &str,
+    percent: u32,
+) -> zbus::Result<u32> {
+    let summary = format!("{device_name}: battery at {percent}%");
+    notify(bus, &summary, "Time to charge the phone.", &[], false).await
+}
+
 /// A notification relayed from a phone (`notifications`): normal urgency, the
 /// server's default expiry, replacing `replaces` unless it is 0. `body` is
 /// body markup, already escaped. `actions` are (key, label) pairs; `image` a

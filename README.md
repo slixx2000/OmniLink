@@ -10,6 +10,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | --- | --- | --- |
 | Discovery, pairing, reconnect, unpairing | mDNS or IP address, 6-digit code | `omnilinkd pair`, notification, desktop app |
 | Phone battery and connection | sent while connected | Omarchy bar widget, desktop app, `omnilinkd status` |
+| Low phone battery | | a notification at 15%, once until the phone charges |
 | Clipboard sync, both ways (opt-in) | send from notification, tile or share menu | follows the clipboard, skips passwords, pauses while locked |
 | Links, both ways | "Open on computer" in the share menu | `omnilinkd send-link`, bar popup |
 | Files, both ways, resumable | share menu, Files page, progress with Cancel | drag and drop, `send-file`, lands in Downloads |
@@ -25,7 +26,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next, in order: a low phone battery notification (3.9), transfer progress in the bar (4.1), chameleon-tongue meters (4.8) and the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next, in order: transfer progress in the bar (4.1), chameleon-tongue meters (4.8) and the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 

@@ -1079,7 +1079,7 @@ line of it, so Reply is a button that opens that prompt.
   3.8   Remote touchpad /         Needs explicit authorization  done     
         presentation remote       (section 5)                   
 
-  3.9   Low phone battery as a    Desktop notification          picked
+  3.9   Low phone battery as a    Desktop notification          done
         desktop notification                                    
   ---------------------------------------------------------------------------
 
