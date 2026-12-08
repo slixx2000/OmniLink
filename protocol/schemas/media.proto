@@ -52,3 +52,15 @@ enum MediaAction {
 message MediaCommand {
   MediaAction action = 1;
 }
+
+// Pause media during calls (feature 3.7), phone to desktop, unsolicited.
+// Opt-in per desktop on the phone, which sends it only while its setting
+// for that desktop is on: once after every Hello, then whenever its value
+// changes. in_call is true while the phone is ringing or in a call,
+// cellular or VoIP. When a device's in_call turns true the desktop pauses
+// every playing player that can pause and remembers them; when it turns
+// false again it plays those players, if they are still paused. Players
+// paused for a device whose session ends are forgotten, not resumed.
+message CallState {
+  bool in_call = 1;
+}

@@ -77,6 +77,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
     CLIPBOARD("clipboard", "[]", "Clipboard sync", "Copy on one device, paste on the other.", true),
     NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer.", true),
     MEDIA("media", "|>", "Media control", "Play, pause and skip the computer's music from this phone.", true),
+    CALLS("calls", "||", "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
     FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
     BATTERY("battery", "%", "Battery", "This phone's battery level on the computer.", false);
@@ -85,6 +86,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         CLIPBOARD -> device.clipboardSync
         NOTIFICATIONS -> device.notificationSync
         MEDIA -> device.mediaControl
+        CALLS -> device.pauseForCalls
         FILES, LINKS, BATTERY -> true
     }
 
@@ -92,6 +94,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         CLIPBOARD -> app.setClipboardSync(device.id, on)
         NOTIFICATIONS -> app.setNotificationSync(device.id, on)
         MEDIA -> app.setMediaControl(device.id, on)
+        CALLS -> app.setPauseForCalls(device.id, on)
         FILES, LINKS, BATTERY -> Unit
     }
 
@@ -99,6 +102,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
     fun forDevice(device: PairedDevice, access: Boolean) = when {
         // Dim: not a choice, so it should not draw the eye like a switch the user turned on.
         !switchable -> "always on" to Dim
+        this == CALLS && !Calls.supported -> "needs Android 12" to Dim
         !enabled(device) -> "off" to Dim
         this == NOTIFICATIONS && !access -> "no access" to Amber
         else -> "on" to Mint
@@ -141,6 +145,7 @@ private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boo
     val on = paired.count(plugin::enabled)
     when {
         !plugin.switchable -> Dot("always on", Dim)
+        plugin == Plugin.CALLS && !Calls.supported -> Dot("needs Android 12", Dim)
         paired.isEmpty() -> Dot("no computer paired", Dim)
         on == 0 -> Dot("off", Dim)
         plugin == Plugin.NOTIFICATIONS && !access -> Dot("needs notification access", Amber)
@@ -167,7 +172,9 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
             if (paired.isEmpty()) {
                 Text("Pair a computer first.", color = Dim, style = MaterialTheme.typography.bodyMedium)
             } else {
-                Rows(paired) { device -> ToggleRow(device.name, null, plugin.enabled(device)) { plugin.set(app, device, it) } }
+                // Calls are detected through a listener Android 12 added (see Calls.start).
+                val usable = plugin != Plugin.CALLS || Calls.supported
+                Rows(paired) { device -> ToggleRow(device.name, null, plugin.enabled(device), usable) { plugin.set(app, device, it) } }
             }
         }
 
@@ -190,6 +197,13 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
                 }
             }
             Plugin.MEDIA -> MediaSection(app)
+            Plugin.CALLS -> Explain(
+                "how it works",
+                "While this phone rings or is in a call, phone or VoIP, each connected computer with this on pauses " +
+                    "whatever is playing, and plays it again when the call ends if it is still paused (not if the " +
+                    "connection dropped meanwhile). Calls are noticed from the phone's audio mode, so no phone " +
+                    "permission is needed and nothing about the call is sent. Needs Android 12 or newer.",
+            )
             Plugin.FILES -> FilesSection(app)
             Plugin.LINKS -> Explain(
                 "always on",

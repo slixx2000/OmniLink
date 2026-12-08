@@ -23,6 +23,7 @@ import dev.omnilink.protocol.v1.Ping
 import dev.omnilink.protocol.v1.Revoke
 import dev.omnilink.protocol.v1.DeviceType
 import dev.omnilink.protocol.v1.batteryStatus
+import dev.omnilink.protocol.v1.callState
 import dev.omnilink.protocol.v1.clipboardSync
 import dev.omnilink.protocol.v1.clipboardText
 import dev.omnilink.protocol.v1.deviceInfo
@@ -294,6 +295,43 @@ class SliceTest {
         link.send(Types.MEDIA_COMMAND, mediaCommand { action = MediaAction.MEDIA_ACTION_PLAY_PAUSE })
         val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
         assertEquals(ErrorCode.ERROR_CODE_INVALID, error.code)
+        assertTrue(link.state.value is LinkState.Connected)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun callStateIsUnderstood() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val identity = testIdentity()
+        val trust = MemoryTrust()
+        val own = deviceInfo { deviceId = identity.deviceId; name = "Test Phone" }
+        val running = startDaemon("--pair")
+        val desktopId = OlpConnection.connect(identity, own, trust, "127.0.0.1", port).use { connection ->
+            assertTrue(connection.pair {
+                running.await("Code: ")
+                running.process.outputStream.apply { write("y\n".toByteArray()); flush() }
+                true
+            })
+            connection.peerId
+        }
+
+        // The daemon answers nothing to CallState (its players are on a private bus, so none is paused), so a
+        // MediaCommand with control off follows it: the first Error must be that command's INVALID, not an
+        // UNSUPPORTED_MESSAGE for the CallState.
+        val link = Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
+        val errors = Channel<Envelope>(Channel.UNLIMITED)
+        link.on(Types.ERROR) { errors.send(it) }
+        link.whileConnected { link.send(Types.MEDIA_CONTROL, mediaControl { enabled = false }) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+        link.send(Types.CALL_STATE, callState { inCall = true })
+        link.send(Types.CALL_STATE, callState { inCall = false })
+        val command = link.send(Types.MEDIA_COMMAND, mediaCommand { action = MediaAction.MEDIA_ACTION_PLAY_PAUSE })
+        val envelope = withTimeout(20_000) { errors.receive() }
+        val error = Error.parseFrom(envelope.payload)
+        assertEquals("${error.code}: ${error.message}", ErrorCode.ERROR_CODE_INVALID, error.code)
+        assertEquals(command, envelope.requestId)
         assertTrue(link.state.value is LinkState.Connected)
         job.cancelAndJoin()
     }
