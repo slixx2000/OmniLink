@@ -121,7 +121,7 @@ class AgentTasks(private val app: OmniLinkApp) {
         manager.notify(
             "agent-task", id,
             Notification.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                .setSmallIcon(R.drawable.ic_agent_tasks)
                 .setContentTitle("Agent task finished on $computer")
                 .setContentText(if (task.status == TaskStatus.FAILED) "Ended with an error: ${task.excerpt}" else task.excerpt)
                 .setContentIntent(PendingIntent.getActivity(app, id, pluginIntent(app, Plugin.AGENTS), PendingIntent.FLAG_IMMUTABLE))

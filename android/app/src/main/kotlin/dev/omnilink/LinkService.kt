@@ -166,13 +166,13 @@ class LinkService : Service() {
         )
         // ponytail: a framework icon until the app has its own.
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setSmallIcon(R.drawable.ic_stat_omnilink)
             .setContentTitle("OmniLink")
             .setContentText(text)
             .setContentIntent(open)
             .addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(this, android.R.drawable.ic_menu_send),
+                    Icon.createWithResource(this, R.drawable.ic_send_clipboard),
                     "Send clipboard",
                     PendingIntent.getActivity(this, 1, SendClipboardActivity.intent(this), PendingIntent.FLAG_IMMUTABLE),
                 ).build(),

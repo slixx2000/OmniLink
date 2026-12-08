@@ -141,7 +141,7 @@ class Media(private val app: OmniLinkApp) {
         )
         // ponytail: a framework icon until the app has its own.
         val builder = Notification.Builder(app, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_media_control)
             .setContentTitle(state.title.ifBlank { state.player })
             .setContentText(listOf(state.artist, state.album).filter { it.isNotBlank() }.joinToString(" — "))
             .setSubText(listOf(state.player, computer).filter { it.isNotBlank() }.joinToString(" on "))

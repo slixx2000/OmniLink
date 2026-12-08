@@ -13,7 +13,8 @@ ColumnLayout {
       : qsTr("%1 paired · %2 connected").arg(daemon.phones.length).arg(connectedCount)
     CommandButton {
       visible: daemon.phones.length > 0
-      text: "+ " + qsTr("Pair a phone")
+      lineIcon: "pair"
+      text: qsTr("Pair a phone")
       onClicked: win.go("pair")
     }
   }

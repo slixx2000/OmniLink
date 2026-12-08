@@ -26,11 +26,11 @@ ApplicationWindow {
   property bool helpVisible: false
 
   readonly property var pages: [
-    { key: "phones", glyph: ">_", label: qsTr("Phones") },
-    { key: "pair", glyph: "+", label: qsTr("Pair a phone") },
-    { key: "plugins", glyph: "{}", label: qsTr("Plugins") },
-    { key: "settings", glyph: "=", label: qsTr("Settings") },
-    { key: "about", glyph: "?", label: qsTr("About") },
+    { key: "phones", icon: "phones", label: qsTr("Phones") },
+    { key: "pair", icon: "pair", label: qsTr("Pair a phone") },
+    { key: "plugins", icon: "plugins", label: qsTr("Plugins") },
+    { key: "settings", icon: "settings", label: qsTr("Settings") },
+    { key: "about", icon: "about", label: qsTr("About") },
   ]
 
   function go(key) { page = key; helpVisible = false }
@@ -111,11 +111,9 @@ ApplicationWindow {
             }
             contentItem: RowLayout {
               spacing: 12
-              Mono {
+              LineIcon {
                 Layout.leftMargin: 12
-                Layout.preferredWidth: 22
-                text: entry.modelData.glyph
-                font.bold: true
+                name: entry.modelData.icon
                 color: entry.current ? theme.highlight : theme.dim
               }
               Mono {

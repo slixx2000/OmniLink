@@ -152,7 +152,7 @@ class Files(private val app: OmniLinkApp) {
         manager.notify(
             TAG, key.hashCode(),
             Notification.Builder(app, RESULT_CHANNEL)
-                .setSmallIcon(if (p.incoming) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_sys_upload_done)
+                .setSmallIcon(R.drawable.ic_files)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setAutoCancel(true)
@@ -169,13 +169,13 @@ class Files(private val app: OmniLinkApp) {
         )
         val measured = p.size > 0 || p.bytes > 0 || p.incoming
         return Notification.Builder(app, PROGRESS_CHANNEL)
-            .setSmallIcon(if (p.incoming) android.R.drawable.stat_sys_download else android.R.drawable.stat_sys_upload)
+            .setSmallIcon(R.drawable.ic_transferring)
             .setContentTitle(if (p.incoming) "Receiving ${p.name} from $computer" else "Sending ${p.name} to $computer")
             .setContentText(if (measured) progressText(app, p) else "Preparing…")
             .setProgress(1000, permille(p), !measured)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(Icon.createWithResource(app, android.R.drawable.ic_menu_close_clear_cancel), "Cancel", cancel).build())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(app, R.drawable.ic_cancel), "Cancel", cancel).build())
             .build()
     }
 
@@ -191,7 +191,7 @@ class Files(private val app: OmniLinkApp) {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         manager.createNotificationChannel(NotificationChannel(RESULT_CHANNEL, "Files", NotificationManager.IMPORTANCE_DEFAULT))
         val builder = Notification.Builder(app, RESULT_CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_files)
             .setContentTitle("Received $name from $computer")
             .setContentText("In $RECEIVED_FOLDER · tap to open")
             .setContentIntent(PendingIntent.getActivity(app, key.hashCode(), view, PendingIntent.FLAG_IMMUTABLE))

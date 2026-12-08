@@ -1,6 +1,6 @@
 package dev.omnilink.ui
 
-import androidx.compose.foundation.Canvas
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +23,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,9 +33,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -47,6 +47,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import dev.omnilink.R
 import dev.omnilink.net.LinkState
 
 /** A screen: top bar (menu or back) and title over scrolling content. */
@@ -83,7 +84,7 @@ fun TopBar(title: String, nav: @Composable () -> Unit) {
 @Composable
 fun BackButton(onBack: () -> Unit) {
     IconButton(onClick = onBack, modifier = Modifier.semantics { contentDescription = "Back" }) {
-        Text("←", Modifier.clearAndSetSemantics {}, color = Mint, style = MaterialTheme.typography.titleLarge)
+        Icon(painterResource(R.drawable.ic_back), contentDescription = null, tint = Mint)
     }
 }
 
@@ -91,14 +92,7 @@ fun BackButton(onBack: () -> Unit) {
 @Composable
 fun MenuButton(onOpen: () -> Unit) {
     IconButton(onClick = onOpen, modifier = Modifier.semantics { contentDescription = "Open menu" }) {
-        Canvas(Modifier.size(20.dp, 14.dp)) {
-            val w = 2.dp.toPx()
-            listOf(0f, size.height / 2, size.height).forEachIndexed { i, y ->
-                // The last bar is shorter: a prompt-like ragged edge.
-                val end = if (i == 2) size.width * 0.6f else size.width
-                drawLine(Mint, Offset(w / 2, y.coerceIn(w / 2, size.height - w / 2)), Offset(end - w / 2, y.coerceIn(w / 2, size.height - w / 2)), w, StrokeCap.Round)
-            }
-        }
+        Icon(painterResource(R.drawable.ic_menu), contentDescription = null, tint = Mint)
     }
 }
 
@@ -117,13 +111,13 @@ fun SectionLabel(text: String) {
     Text("# $text", Modifier.padding(top = 8.dp).semantics { heading() }, color = Mint, style = MaterialTheme.typography.labelMedium)
 }
 
-/** A plugin's glyph on a violet-tinted tile. Decorative: the name is always next to it. */
+/** A plugin's icon on a violet-tinted tile. Decorative: the name is always next to it. */
 @Composable
-fun PluginIcon(glyph: String, small: Boolean = false) {
+fun PluginIcon(@DrawableRes icon: Int, small: Boolean = false) {
     Box(
-        Modifier.size(if (small) 32.dp else 40.dp).background(VioletTint, MaterialTheme.shapes.small).clearAndSetSemantics {},
+        Modifier.size(if (small) 32.dp else 40.dp).background(VioletTint, MaterialTheme.shapes.small),
         contentAlignment = Alignment.Center,
-    ) { Text(glyph, color = Violet, style = if (small) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium) }
+    ) { Icon(painterResource(icon), contentDescription = null, Modifier.size(if (small) 18.dp else 22.dp), tint = Violet) }
 }
 
 /** A row that opens something: title, one dim line, chevron. */

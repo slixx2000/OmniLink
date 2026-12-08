@@ -7,6 +7,8 @@
         <file>CommandButton.qml</file>
         <file>Field.qml</file>
         <file>Header.qml</file>
+        <file alias="Icons.js">../../integrations/omarchy/Icons.js</file>
+        <file alias="LineIcon.qml">../../integrations/omarchy/LineIcon.qml</file>
         <file>Mark.qml</file>
         <file>Mono.qml</file>
         <file>PairPage.qml</file>

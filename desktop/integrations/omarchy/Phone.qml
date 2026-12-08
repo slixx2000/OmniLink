@@ -434,67 +434,36 @@ Panel {
           spacing: Style.space(6)
           readonly property real cellWidth: (width - spacing) / 2
 
-          Button {
-            width: actionRow.cellWidth
-            iconText: "\u{f0121}"
-            text: "Pair a phone"
-            fontSize: Style.font.bodySmall
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            hasCursor: root.cursorActive && root.actionIndex === 0
+          Action {
+            index: 0
+            icon: "pair"
+            label: "Pair a phone"
             onClicked: root.pair()
-            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 0 } }
           }
 
-          Button {
-            width: actionRow.cellWidth
+          Action {
+            index: 1
             enabled: root.connected
-            opacity: enabled ? 1 : 0.45
-            iconText: "\u{f0339}"
-            text: "Send a link"
-            fontSize: Style.font.bodySmall
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
+            icon: "send-link"
+            label: "Send a link"
             active: root.linking
-            hasCursor: root.cursorActive && root.actionIndex === 1
             onClicked: root.linking ? root.stopLink() : root.startLink()
-            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 1 } }
           }
 
-          Button {
-            width: actionRow.cellWidth
+          Action {
+            index: 2
             enabled: root.connected && !shotProc.running
-            opacity: enabled ? 1 : 0.45
-            iconText: "\u{f0ed4}"
-            text: "Send screenshot"
-            fontSize: Style.font.bodySmall
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            hasCursor: root.cursorActive && root.actionIndex === 2
+            icon: "send-screenshot"
+            label: "Send screenshot"
             onClicked: root.sendScreenshot()
-            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 2 } }
           }
 
-          Button {
-            width: actionRow.cellWidth
+          Action {
+            index: 3
             enabled: root.connected && !ringProc.running
-            opacity: enabled ? 1 : 0.45
-            iconText: "\u{f11ab}"
-            text: "Ring phone"
-            fontSize: Style.font.bodySmall
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            hasCursor: root.cursorActive && root.actionIndex === 3
+            icon: "ring"
+            label: "Ring phone"
             onClicked: root.ring()
-            onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = 3 } }
           }
         }
 
@@ -573,6 +542,43 @@ Panel {
           path: "M50 64 L46 69 L48 74 M68 63 L72 68 L70 74 "
             + "M43 60 C35 54 23 56 23 63.5 C23 69 31 70 33 65 C34.5 61.5 30.5 60 28.5 62.5"
         }
+      }
+    }
+  }
+
+  // Omarchy's Button takes only font icons, so this one draws its own content.
+  component Action: Button {
+    id: action
+    property int index: 0
+    property string icon: ""
+    property string label: ""
+
+    width: parent.cellWidth
+    height: actionContent.implicitHeight + 2 * (Style.spacing.controlPaddingY + Style.space(4))
+    opacity: enabled ? 1 : 0.45
+    foreground: root.foreground
+    bordered: true
+    hasCursor: root.cursorActive && root.actionIndex === index
+    onHovered: function(h) { if (h) { root.cursorActive = true; root.actionIndex = index } }
+
+    Row {
+      id: actionContent
+      anchors.centerIn: parent
+      spacing: Style.space(8)
+      LineIcon {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.round(Style.font.icon * 1.3)
+        height: width
+        name: action.icon
+        color: root.foreground
+      }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: action.label
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
       }
     }
   }

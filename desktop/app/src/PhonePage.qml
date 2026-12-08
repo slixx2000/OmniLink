@@ -101,7 +101,8 @@ Item {
     CommandButton {
       flat: true
       Layout.leftMargin: -18
-      text: "‹ " + qsTr("Phones")
+      lineIcon: "back"
+      text: qsTr("Phones")
       onClicked: win.go("phones")
       Layout.bottomMargin: 4
     }
@@ -179,11 +180,13 @@ Item {
         spacing: 12
         CommandButton {
           enabled: page.connected && !page.sending
+          lineIcon: "send-file"
           text: qsTr("Send a file…")
           onClicked: chooser.open()
         }
         CommandButton {
           enabled: page.connected && !page.sending
+          lineIcon: "send-screenshot"
           text: qsTr("Send last screenshot")
           onClicked: page.fileError = daemon.sendScreenshot(page.phone.id)
         }
@@ -246,6 +249,7 @@ Item {
         spacing: 12
         CommandButton {
           enabled: page.connected
+          lineIcon: "ring"
           text: qsTr("Ring phone")
           onClicked: {
             page.ringError = daemon.ring(page.phone.id)
@@ -254,6 +258,7 @@ Item {
         }
         CommandButton {
           visible: page.ringing
+          lineIcon: "stop-ringing"
           text: qsTr("Stop ringing")
           onClicked: {
             page.ringError = daemon.stopRinging(page.phone.id)
@@ -423,6 +428,7 @@ Item {
       }
       CommandButton {
         danger: true
+        lineIcon: "unpair"
         text: qsTr("Unpair…")
         onClicked: confirm.open()
       }

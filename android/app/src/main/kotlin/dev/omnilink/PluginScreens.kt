@@ -2,6 +2,7 @@ package dev.omnilink
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -79,17 +80,17 @@ import kotlinx.coroutines.withContext
  * each is still statically wired (see CLAUDE.md). File transfer, link sharing, find my
  * phone and battery have no switch: pairing is their permission.
  */
-enum class Plugin(val key: String, val glyph: String, val title: String, val blurb: String, val switchable: Boolean) {
-    CLIPBOARD("clipboard", "[]", "Clipboard sync", "Copy on one device, paste on the other.", true),
-    NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer, with replies.", true),
-    MEDIA("media", "|>", "Media control", "Play, pause and skip the computer's music from this phone.", true),
-    CALLS("calls", "||", "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
-    AGENTS("agents", "*", "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),
-    FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
-    LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
-    FIND("find", "))", "Find my phone", "The computer makes this phone ring.", false),
-    INPUT("input", "::", "Remote input", "This phone as the computer's touchpad or presentation remote.", false),
-    BATTERY("battery", "%", "Battery", "This phone's battery level on the computer.", false);
+enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String, val blurb: String, val switchable: Boolean) {
+    CLIPBOARD("clipboard", R.drawable.ic_clipboard_sync, "Clipboard sync", "Copy on one device, paste on the other.", true),
+    NOTIFICATIONS("notifications", R.drawable.ic_notifications, "Phone notifications", "This phone's notifications on the computer, with replies.", true),
+    MEDIA("media", R.drawable.ic_media_control, "Media control", "Play, pause and skip the computer's music from this phone.", true),
+    CALLS("calls", R.drawable.ic_pause_for_calls, "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
+    AGENTS("agents", R.drawable.ic_agent_usage, "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),
+    FILES("files", R.drawable.ic_files, "File transfer", "Send files either way, screenshots included.", false),
+    LINKS("links", R.drawable.ic_links, "Link sharing", "Open links on the other device.", false),
+    FIND("find", R.drawable.ic_find_phone, "Find my phone", "The computer makes this phone ring.", false),
+    INPUT("input", R.drawable.ic_touchpad, "Remote input", "This phone as the computer's touchpad or presentation remote.", false),
+    BATTERY("battery", R.drawable.ic_battery, "Battery", "This phone's battery level on the computer.", false);
 
     fun enabled(device: PairedDevice) = when (this) {
         CLIPBOARD -> device.clipboardSync
@@ -137,7 +138,7 @@ fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugi
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                PluginIcon(plugin.glyph)
+                PluginIcon(plugin.icon)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(plugin.title, style = MaterialTheme.typography.titleSmall)
                     Text(plugin.blurb, color = Dim, style = MaterialTheme.typography.bodySmall)
@@ -185,7 +186,7 @@ fun PluginScreen(
     val excluded by app.notifications.excluded.collectAsState()
     Page(plugin.title, back) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            PluginIcon(plugin.glyph)
+            PluginIcon(plugin.icon)
             Column {
                 Text(plugin.blurb, style = MaterialTheme.typography.bodyMedium)
                 PluginStatus(plugin, paired, access, remote)
