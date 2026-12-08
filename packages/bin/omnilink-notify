@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs an omnilinkd command and shows its last line of output as a desktop
+# notification, for callers with no terminal: keybindings, the Omarchy menu.
+# Nothing to say (a cancelled file chooser) posts nothing.
+#   omnilink-notify omnilinkd ring
+r=$("$@" 2>&1 | tail -n1)
+[ -n "$r" ] && notify-send -a OmniLink -i omnilink -t 4000 "$r"
+exit 0

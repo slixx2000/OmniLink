@@ -61,6 +61,19 @@ if [ -f "$HYPR/bindings.lua" ]; then
     hyprctl reload >/dev/null 2>&1 || true
 fi
 
+# Omarchy menu: a "Phone" submenu (also found by searching Super+Space),
+# kept between markers in the user's menu extension and replaced on every
+# run. It goes right after the opening brace: the menu's JSONC allows
+# trailing commas, so this never depends on how the user's last entry ends.
+MENU="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+if command -v omarchy-shell >/dev/null 2>&1; then
+    ln -sfn "$ROOT/packages/bin/omnilink-notify" "$BIN/omnilink-notify"
+    mkdir -p "$(dirname "$MENU")"
+    [ -s "$MENU" ] || printf '{\n}\n' > "$MENU"
+    sed -i '/>>> OmniLink/,/<<< OmniLink/d' "$MENU"
+    sed -i "0,/^[[:space:]]*{/r $ROOT/packages/omarchy/omarchy-menu.jsonc" "$MENU"
+fi
+
 echo "OmniLink installed: daemon running as omnilink.service ($(readlink "$BIN/omnilinkd"))."
 if command -v ufw >/dev/null 2>&1; then
     echo "If ufw is on, let phones reach the daemon: sudo ufw allow 47821/tcp comment OmniLink"

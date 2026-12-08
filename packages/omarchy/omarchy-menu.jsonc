@@ -1,0 +1,9 @@
+  // >>> OmniLink (managed by OmniLink's bin/install; edits here are replaced)
+  "omnilink": {"icon":"󰄜","label":"Phone","description":"OmniLink: ring, send, pair"},
+  "omnilink.ring": {"icon":"󰄜","label":"Ring phone","description":"Find my phone","action":"omnilink-notify omnilinkd ring","when":"omnilinkd status | grep -q '\"connected\":true'"},
+  "omnilink.screenshot": {"icon":"󰹑","label":"Send screenshot","description":"The last one, to the phone","action":"omnilink-notify omnilinkd send-screenshot","when":"omnilinkd status | grep -q '\"connected\":true'"},
+  "omnilink.file": {"icon":"󰈔","label":"Send a file","description":"To the phone","action":"omnilink-notify sh -c 'f=$(omarchy-file-select --title \"Send to phone\") && omnilinkd send-file \"$f\"'","when":"omnilinkd status | grep -q '\"connected\":true'"},
+  "omnilink.link": {"icon":"󰌹","label":"Send copied link","description":"To the phone","action":"omnilink-notify sh -c 'omnilinkd send-link \"$(wl-paste -n)\"'","when":"omnilinkd status | grep -q '\"connected\":true'"},
+  "omnilink.pair": {"icon":"󰌘","label":"Pair a phone","description":"OmniLink","action":"omarchy-launch-tui omnilinkd pair"},
+  "omnilink.app": {"icon":"󰀻","label":"Open OmniLink","description":"Phones, plugins and settings","action":"uwsm-app -- omnilink"},
+  // <<< OmniLink
