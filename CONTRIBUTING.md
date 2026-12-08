@@ -1,6 +1,6 @@
 # Contributing
 
-OmniLink is built by a small team, each of us working with Claude Code. These rules keep two people (and their agents) from stepping on each other.
+OmniLink is built by a small team. These rules keep two people (and their agents) from stepping on each other.
 
 ## Getting set up
 
