@@ -1046,7 +1046,10 @@ with sessions that carry messages in both directions.
 
 Picked on 2026-12-08, with 4.2, 4.3, 4.5's Arch package, 4.6 and 4.7:
 every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
-3.5, 3.6, 3.8.
+3.5, 3.6, 3.8. Picked later that day, to finish what is there: replying
+(the rest of 3.2), 3.9, 4.1, 4.8 and 4.4, in that order. Omarchy 4.6's
+notifications take no typed text, but `omarchy-menu-input` asks for a
+line of it, so Reply is a button that opens that prompt.
 
   ---------------------------------------------------------------------------
   \#    Feature                   Omarchy hook                  Status
@@ -1054,8 +1057,8 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
   3.1   Phone notifications on    Desktop notification service; done
         desktop                   content hidden while locked   
 
-  3.2   Notification actions      Depends on unchecked item in  done, no reply
-        (reply, dismiss) sent     20.1                          
+  3.2   Notification actions      Depends on unchecked item in  done, reply
+        (reply, dismiss) sent     20.1                          picked
         back to phone                                           
 
   3.3   Media control from phone  MPRIS, no per-app code        done     
@@ -1075,6 +1078,9 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
 
   3.8   Remote touchpad /         Needs explicit authorization  done     
         presentation remote       (section 5)                   
+
+  3.9   Low phone battery as a    Desktop notification          picked
+        desktop notification                                    
   ---------------------------------------------------------------------------
 
 **Phase 4 (Milestone 4) --- Omarchy polish and packaging**
@@ -1082,7 +1088,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
   ---------------------------------------------------------------------------
   \#    Feature                   Omarchy hook                  Status
   ----- ------------------------- ----------------------------- -------------
-  4.1   Transfer progress in bar  Bar widget plugin             candidate
+  4.1   Transfer progress in bar  Bar widget plugin             picked
 
   4.2   OmniLink entry in the     `omarchy.menu`                done     
         Omarchy menu                                            
@@ -1090,7 +1096,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
   4.3   Launcher actions: pair,   Depends on unchecked item in  done     
         send, ring                20.1                          
 
-  4.4   Follow the live theme in  Theme tokens                  candidate
+  4.4   Follow the live theme in  Theme tokens                  picked
         the Qt Quick app and bar  (`docs/theming.md`)           
         widget                                                  
 
@@ -1116,7 +1122,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
         (needs explicit                                         
         authorization, like 3.8)                                
 
-  4.8   "Chameleon tongue" style  OmniLink's own look (not an   candidate
+  4.8   "Chameleon tongue" style  OmniLink's own look (not an   picked
         for usage and progress    Omarchy theme); a setting to  
         bars (agent limits,       turn it off                   
         transfers, battery): the                                
