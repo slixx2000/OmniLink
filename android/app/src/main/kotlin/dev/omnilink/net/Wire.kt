@@ -57,6 +57,8 @@ object Types {
     const val RING_PHONE = "olp.v1.RingPhone"
     const val REMOTE_INPUT_STATE = "olp.v1.RemoteInputState"
     const val REMOTE_INPUT = "olp.v1.RemoteInput"
+    const val AGENT_USAGE_SYNC = "olp.v1.AgentUsageSync"
+    const val AGENT_USAGE = "olp.v1.AgentUsage"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

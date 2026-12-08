@@ -1,5 +1,5 @@
 use crate::{
-    battery, clipboard, device_info, files,
+    agents, battery, clipboard, device_info, files,
     identity::{Identity, fingerprint},
     input, link, media, notifications,
     pairing::{self, Prompt},
@@ -11,6 +11,7 @@ use olp::{Message, Name, v1};
 use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -111,6 +112,7 @@ pub struct Daemon {
     pub files: files::Transfers,
     pub media: media::Media,
     pub input: input::RemoteInput,
+    pub agents: agents::Agents,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -132,6 +134,7 @@ impl Daemon {
             files: files::Transfers::default(),
             media: media::Media::default(),
             input: input::RemoteInput::default(),
+            agents: agents::Agents::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -140,6 +143,13 @@ impl Daemon {
     /// fake).
     pub fn with_desktop(mut self, desktop: Arc<dyn clipboard::Desktop>) -> Self {
         self.desktop = desktop;
+        self
+    }
+
+    /// Reads agent usage records from `dir` every `poll` instead of
+    /// Omarchy's directory every `agents::POLL` (tests).
+    pub fn with_agents(mut self, dir: PathBuf, poll: Duration) -> Self {
+        (self.agents.dir, self.agents.poll) = (dir, poll);
         self
     }
 
@@ -274,6 +284,7 @@ impl Daemon {
         files::forget(self, device_id);
         media::forget(self, device_id);
         input::forget(self, device_id);
+        agents::forget(self, device_id);
         Ok(removed)
     }
 
@@ -285,10 +296,11 @@ impl Daemon {
         outgoing: mpsc::Sender<v1::Envelope>,
     ) -> oneshot::Receiver<()> {
         let (stop, stopped) = oneshot::channel();
-        // Clipboard sync and media control are per session: off until this
-        // one turns them on.
+        // Clipboard sync, media control and agent usage are per session: off
+        // until this one turns them on.
         clipboard::forget(self, device_id);
         media::restart(self, device_id);
+        agents::forget(self, device_id);
         let session = Session {
             name: name.into(),
             outgoing,
@@ -327,6 +339,7 @@ impl Daemon {
             notifications::forget(self, device_id);
             media::forget(self, device_id);
             input::forget(self, device_id);
+            agents::forget(self, device_id);
         }
     }
 }
@@ -621,6 +634,10 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::CallState::full_name() {
         media::call_state(daemon, peer_id, wire::unpack(envelope)?);
+        return Ok(true);
+    }
+    if kind == v1::AgentUsageSync::full_name() {
+        agents::sync(daemon, peer_id, wire::unpack(envelope)?).await;
         return Ok(true);
     }
     // Never answered, or two peers could trade Errors forever.

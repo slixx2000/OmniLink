@@ -1,6 +1,8 @@
 package dev.omnilink
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -67,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -140,11 +143,21 @@ class MainActivity : ComponentActivity() {
         ) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        // Not after a restore: the intent would take the user back there on every rotation.
+        if (savedInstanceState == null) requested.value = intent.getStringExtra(EXTRA_ROUTE)
         setContent {
             OmniLinkTheme {
-                Surface(Modifier.fillMaxSize()) { App(app) }
+                Surface(Modifier.fillMaxSize()) { App(app, requested) }
             }
         }
+    }
+
+    /** A screen asked for from outside, e.g. by the widget; [App] goes there and clears it. */
+    private val requested = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requested.value = intent.getStringExtra(EXTRA_ROUTE)
     }
 
     /** Set while the presentation remote is in front and allowed: the volume keys go to it instead. */
@@ -193,6 +206,14 @@ private fun up(route: String) = when {
     else -> HOME
 }
 
+private const val EXTRA_ROUTE = "dev.omnilink.ROUTE"
+
+/** Opens the app on [plugin]'s screen, in the existing task if there is one. */
+fun pluginIntent(context: Context, plugin: Plugin): Intent =
+    Intent(context, MainActivity::class.java)
+        .putExtra(EXTRA_ROUTE, PLUGIN + plugin.key)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
 private class Destination(val route: String, val glyph: String, val label: String)
 
 private val destinations = listOf(
@@ -211,7 +232,7 @@ private fun section(route: String) = when {
 }
 
 @Composable
-private fun App(app: OmniLinkApp) {
+private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
     val paired by app.paired.collectAsState()
     val states by app.linkStates.collectAsState()
     val pairing by app.pairingRequest.collectAsState()
@@ -222,6 +243,10 @@ private fun App(app: OmniLinkApp) {
     val version = remember { app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "" }
     val menu: @Composable () -> Unit = { MenuButton { scope.launch { drawer.open() } } }
     val go = { to: String -> route = to }
+    LaunchedEffect(requested.value) {
+        requested.value?.let { route = it }
+        requested.value = null
+    }
 
     // Back: up a level, then Home, then out. Registered first so the drawer's and the code prompt's win.
     BackHandler(enabled = route != HOME) { route = up(route) }

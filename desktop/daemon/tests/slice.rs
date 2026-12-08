@@ -2627,3 +2627,143 @@ async fn remote_input_is_unsupported_without_an_injector() {
     assert_eq!(error.code(), v1::ErrorCode::Invalid);
     assert!(fake.inputs().is_empty());
 }
+
+/// An Omarchy usage record, as `omarchy-agent-usage-update` writes it:
+/// whole, by renaming over the old one.
+fn agent_record(dir: &std::path::Path, id: &str, json: &str) {
+    let partial = dir.join(format!(".{id}.tmp"));
+    std::fs::write(&partial, json).unwrap();
+    std::fs::rename(partial, dir.join(format!("{id}.json"))).unwrap();
+}
+
+fn claude_record(session: f32) -> String {
+    format!(
+        r#"{{"schemaVersion": 1, "id": "claude", "name": "Claude", "tierLabel": "Max 5x",
+        "accountName": "someone@example.com", "authHelpText": "",
+        "limits": [
+            {{"label": "Session (5-hour)", "percent": {session}, "resetsAt": "2026-12-08T17:50:00.904528+00:00"}},
+            {{"label": "Weekly (7-day)", "percent": 0.96, "resetsAt": "2026-12-10T11:00:00+00:00", "title": "Weekly"}}
+        ],
+        "todayPrompts": 32, "todayTotalTokens": 151315262,
+        "modelUsage": {{"claude-opus": {{"inputTokens": 5}}}},
+        "updatedAt": "2026-12-08T14:20:17.870470+00:00", "limitsStale": false}}"#
+    )
+}
+
+#[tokio::test]
+async fn agent_usage_goes_to_the_phone_that_asks() {
+    let records = temp_dir();
+    agent_record(&records, "claude", &claude_record(0.14));
+    agent_record(
+        &records,
+        "deepseek",
+        r#"{"id": "deepseek", "name": "DeepSeek", "tierLabel": "Prepaid", "limits": [],
+        "balance": {"remaining": 6.63, "funded": 0.0, "currency": "USD"},
+        "spend": {"amount": 1.19, "currency": "USD"},
+        "updatedAt": "2026-12-08T14:20:15Z", "limitsStale": true}"#,
+    );
+    agent_record(
+        &records,
+        "cursor",
+        r#"{"id": "cursor", "name": "Cursor", "limits": [], "accountName": "x@example.com"}"#,
+    );
+    agent_record(&records, "broken", "{not json");
+    let poll = Duration::from_millis(100);
+    let dir = temp_dir();
+    let daemon = Arc::new(
+        Daemon::new(
+            Identity::load_or_create(&dir).unwrap(),
+            Registry::new(dir.join("devices.json")),
+            "desktop".into(),
+        )
+        .with_desktop(Arc::new(FakeDesktop::default()))
+        .with_agents(records.clone(), poll),
+    );
+    daemon.set_pairing(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let approve = approver(Arc::default(), true);
+    tokio::spawn(server::serve(daemon.clone(), listener, approve));
+    let mut phone = Phone::connect(addr).await;
+    let mut other = Phone::connect(addr).await;
+
+    // Off: nothing, however long.
+    tokio::time::sleep(poll * 3).await;
+    phone.got_nothing(&daemon).await;
+
+    // On: the agents with something to show, by name, nothing private.
+    let sync = |enabled| v1::AgentUsageSync { enabled };
+    phone.conn.send(&sync(true)).await.unwrap();
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    for private in ["example.com", "claude-opus", "spend"] {
+        let found = envelope
+            .payload
+            .windows(private.len())
+            .any(|w| w == private.as_bytes());
+        assert!(!found, "{private} sent to the phone");
+    }
+    let usage: v1::AgentUsage = wire::unpack(&envelope).unwrap();
+    let expected = v1::AgentUsage {
+        agents: vec![
+            v1::Agent {
+                id: "claude".into(),
+                name: "Claude".into(),
+                tier: "Max 5x".into(),
+                limits: vec![
+                    v1::AgentLimit {
+                        label: "Session (5-hour)".into(),
+                        used: 0.14,
+                        resets_at: 1796752200,
+                        window_seconds: 18000,
+                    },
+                    v1::AgentLimit {
+                        label: "Weekly (7-day)".into(),
+                        used: 0.96,
+                        resets_at: 1796900400,
+                        window_seconds: 604800,
+                    },
+                ],
+                balance: None,
+                today_prompts: 32,
+                today_tokens: 151315262,
+                updated_at: 1796739617,
+                stale: false,
+            },
+            v1::Agent {
+                id: "deepseek".into(),
+                name: "DeepSeek".into(),
+                tier: "Prepaid".into(),
+                limits: vec![],
+                balance: Some(v1::AgentBalance {
+                    remaining: 6.63,
+                    currency: "USD".into(),
+                }),
+                today_prompts: 0,
+                today_tokens: 0,
+                updated_at: 1796739615,
+                stale: true,
+            },
+        ],
+    };
+    assert_eq!(usage, expected);
+
+    // Unchanged polls send nothing; a change is sent, to that phone only.
+    tokio::time::sleep(poll * 3).await;
+    phone.got_nothing(&daemon).await;
+    agent_record(&records, "claude", &claude_record(0.5));
+    let usage: v1::AgentUsage = phone.receive().await;
+    assert_eq!(usage.agents[0].limits[0].used, 0.5);
+    assert_eq!(usage.agents[1], expected.agents[1]);
+    other.got_nothing(&daemon).await;
+
+    // The phone never sends usage itself.
+    phone.conn.send(&usage).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
+
+    // Off again: no more updates.
+    phone.send(&sync(false)).await;
+    agent_record(&records, "claude", &claude_record(0.75));
+    tokio::time::sleep(poll * 3).await;
+    phone.got_nothing(&daemon).await;
+}

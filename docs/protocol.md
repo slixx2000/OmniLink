@@ -208,6 +208,16 @@ Feature 3.8 (`input.proto`): a remote touchpad and presentation remote. The phon
 
 **On the phone** (`RemoteInput.kt`, `RemoteScreens.kt`). The Remote input plugin shows each computer's state and opens a touchpad or a presentation screen; both keep the screen on and send nothing unless the computer said allowed. Touchpad: one finger moves the pointer (relative, accelerated), tap = left click, two-finger tap = right click, two-finger drag = scroll, double-tap-and-hold then move = drag, plus left and right buttons; motion and scroll are summed and sent every 16 ms, clicks at once. Presentation: next, previous, start and end buttons; while it is in front and allowed, volume down = next and volume up = previous.
 
+## AI agent usage
+
+Feature 4.6 (`agents.proto`): the desktop's AI agent limits and balances on the phone. Opt-in per desktop, chosen on the phone ("AI agents"), like media control: the phone sends `AgentUsageSync{enabled}` after every Hello and on change; the desktop sends nothing before `enabled: true` on the current session.
+
+- **Source.** The desktop reads Omarchy's agent usage records, `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/<id>.json`, which the Omarchy shell refreshes itself (`omarchy-agent-usage-update`). A missing directory gives an empty list; a bad file is skipped. Elsewhere there are no records yet, so the list is empty.
+- **What goes over.** Only the fields in `Agent`: id, name, plan, limits (label, used fraction, reset time, window length read from labels like "(5-hour)", "(7-day)", "720h window"), a prepaid balance, today's prompts and tokens, when it was refreshed, and whether the limits are stale. Agents with neither limits nor a balance are left out. Account names, emails, sign-in help, prompts and per-model usage never leave the desktop.
+- **When.** `AgentUsage` once on enable, then whenever the list differs from the last one sent to that device, checked every 30 s (and Omarchy's refresh changes `updated_at`, so roughly on each refresh). `AgentUsage` from the phone gets `Error{UNSUPPORTED_MESSAGE}`.
+
+**On the phone** (`Agents.kt`). The AI agents plugin lists each computer's agents: a meter per limit with the used percentage, the time to reset and the pace (used against the time elapsed in the window: ahead of, on or behind pace, within 5 points), the balance for prepaid ones, today's prompts and tokens, and how old the numbers are. The last numbers are kept while the computer is away and dropped when the setting is turned off or the computer unpaired. A home-screen widget shows up to four agents' highest limit or balance and opens the plugin.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.

@@ -111,6 +111,17 @@
             android:name=".StopRingingReceiver"
             android:exported="false" />
         <receiver
+            android:name=".AgentsWidget"
+            android:exported="false"
+            android:label="AI agents">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/agents_widget" />
+        </receiver>
+        <receiver
             android:name=".BootReceiver"
             android:exported="false">
             <intent-filter>
