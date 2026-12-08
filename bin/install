@@ -1,0 +1,56 @@
+#!/bin/sh
+# Installs OmniLink for the current user, from a checkout (builds first) or
+# from an extracted release archive. Safe to run again: it re-points every
+# link, so it also switches between a release and a checkout.
+#
+#   bin/install            build (if a checkout) and install
+#   bin/install --no-build install what is already built
+#
+# ponytail: symlinks into this directory, not copies; the Arch package (4.5)
+# is the real install. Keep this directory where it is.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+BIN="$HOME/.local/bin"
+APPS="$HOME/.local/share/applications"
+ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
+UNIT="$HOME/.config/systemd/user/omnilink.service.d"
+
+if [ -f "$ROOT/desktop/Cargo.toml" ]; then
+    if [ "${1:-}" != "--no-build" ]; then
+        (cd "$ROOT/desktop" && PATH="$HOME/.cargo/bin:$PATH" cargo build -p omnilinkd)
+        "$ROOT/desktop/app/bin/build"
+    fi
+    DAEMON="$ROOT/desktop/target/debug/omnilinkd"
+    APP="$ROOT/desktop/app/build/omnilink"
+else
+    DAEMON="$ROOT/omnilinkd"
+    APP="$ROOT/omnilink"
+fi
+
+mkdir -p "$BIN" "$APPS" "$ICONS" "$UNIT"
+ln -sfn "$DAEMON" "$BIN/omnilinkd"
+[ -x "$APP" ] && ln -sfn "$APP" "$BIN/omnilink"
+for f in "$ROOT"/packages/desktop-entry/*.desktop; do ln -sfn "$f" "$APPS/"; done
+for f in "$ROOT"/packages/icons/hicolor/scalable/apps/*.svg; do ln -sfn "$f" "$ICONS/"; done
+
+# The unit says /usr/bin/omnilinkd (the package's path); the drop-in runs ours.
+systemctl --user link "$ROOT/packages/systemd/omnilink.service" >/dev/null
+printf '[Service]\nExecStart=\nExecStart=%%h/.local/bin/omnilinkd\n' > "$UNIT/dev.conf"
+systemctl --user daemon-reload
+systemctl --user enable omnilink.service >/dev/null 2>&1
+systemctl --user restart omnilink.service
+
+if command -v omarchy-shell >/dev/null 2>&1; then
+    mkdir -p "$HOME/.config/omarchy/plugins"
+    ln -sfn "$ROOT/desktop/integrations/omarchy" "$HOME/.config/omarchy/plugins/omnilink.phone"
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    omarchy plugin list 2>/dev/null | grep -q '^omnilink.phone  *enabled' ||
+        omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth >/dev/null 2>&1 || true
+fi
+
+echo "OmniLink installed: daemon running as omnilink.service ($(readlink "$BIN/omnilinkd"))."
+if command -v ufw >/dev/null 2>&1; then
+    echo "If ufw is on, let phones reach the daemon: sudo ufw allow 47821/tcp comment OmniLink"
+fi
+echo "Pair a phone: omnilinkd pair (or 'Pair a phone' in the launcher)."
