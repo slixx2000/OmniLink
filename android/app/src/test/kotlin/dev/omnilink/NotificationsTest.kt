@@ -34,6 +34,11 @@ class NotificationsTest {
         assertFalse(forwardable(chat.copy(title = " ", text = ""), own, emptySet()))
         assertFalse(forwardable(chat, own, setOf("com.whatsapp")))
         assertTrue(forwardable(chat, own, setOf("com.other")))
+        // Android's low battery warning, not the rest of System UI.
+        val system = chat.copy(packageName = "com.android.systemui")
+        assertFalse(forwardable(system.copy(channel = "BAT"), own, emptySet()))
+        assertFalse(forwardable(system.copy(channel = "LOWBAT"), own, emptySet()))
+        assertTrue(forwardable(system.copy(channel = "ALR"), own, emptySet()))
         // OmniLink's own notifications (connection, received links) never go out.
         assertFalse(forwardable(chat.copy(packageName = own), own, emptySet()))
     }
