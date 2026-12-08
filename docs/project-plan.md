@@ -1088,7 +1088,7 @@ line of it, so Reply is a button that opens that prompt.
   ---------------------------------------------------------------------------
   \#    Feature                   Omarchy hook                  Status
   ----- ------------------------- ----------------------------- -------------
-  4.1   Transfer progress in bar  Bar widget plugin             picked
+  4.1   Transfer progress in bar  Bar widget plugin             done
 
   4.2   OmniLink entry in the     `omarchy.menu`                done     
         Omarchy menu                                            
