@@ -26,6 +26,9 @@ import dev.omnilink.protocol.v1.batteryStatus
 import dev.omnilink.protocol.v1.clipboardSync
 import dev.omnilink.protocol.v1.clipboardText
 import dev.omnilink.protocol.v1.deviceInfo
+import dev.omnilink.protocol.v1.MediaAction
+import dev.omnilink.protocol.v1.mediaCommand
+import dev.omnilink.protocol.v1.mediaControl
 import dev.omnilink.protocol.v1.notificationDismissed
 import dev.omnilink.protocol.v1.openUrl
 import com.google.protobuf.ByteString
@@ -257,6 +260,38 @@ class SliceTest {
         withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
 
         link.send(Types.CLIPBOARD_TEXT, clipboardText { text = "omnilink-test-1" })
+        val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
+        assertEquals(ErrorCode.ERROR_CODE_INVALID, error.code)
+        assertTrue(link.state.value is LinkState.Connected)
+        job.cancelAndJoin()
+    }
+
+    @Test
+    fun mediaCommandNeedsControl() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val identity = testIdentity()
+        val trust = MemoryTrust()
+        val own = deviceInfo { deviceId = identity.deviceId; name = "Test Phone" }
+        val running = startDaemon("--pair")
+        val desktopId = OlpConnection.connect(identity, own, trust, "127.0.0.1", port).use { connection ->
+            assertTrue(connection.pair {
+                running.await("Code: ")
+                running.process.outputStream.apply { write("y\n".toByteArray()); flush() }
+                true
+            })
+            connection.peerId
+        }
+
+        // Control off, as a phone sends after Hello by default: the desktop refuses the command and stays connected.
+        // (Control on would act on the desktop's real player, so it is checked by hand, not here.)
+        val link = Link(desktopId, identity, own, trust, pingIntervalMs = 200) { InetSocketAddress("127.0.0.1", port) }
+        val errors = Channel<Envelope>(Channel.UNLIMITED)
+        link.on(Types.ERROR) { errors.send(it) }
+        link.whileConnected { link.send(Types.MEDIA_CONTROL, mediaControl { enabled = false }) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+
+        link.send(Types.MEDIA_COMMAND, mediaCommand { action = MediaAction.MEDIA_ACTION_PLAY_PAUSE })
         val error = Error.parseFrom(withTimeout(20_000) { errors.receive() }.payload)
         assertEquals(ErrorCode.ERROR_CODE_INVALID, error.code)
         assertTrue(link.state.value is LinkState.Connected)

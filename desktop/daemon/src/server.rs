@@ -1,7 +1,7 @@
 use crate::{
     battery, clipboard, device_info, files,
     identity::{Identity, fingerprint},
-    link, notifications,
+    link, media, notifications,
     pairing::{self, Prompt},
     registry::Registry,
     tls, wire,
@@ -106,6 +106,7 @@ pub struct Daemon {
     pub clipboard: clipboard::Clipboard,
     pub notifications: notifications::Notifications,
     pub files: files::Transfers,
+    pub media: media::Media,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -125,6 +126,7 @@ impl Daemon {
             clipboard: clipboard::Clipboard::default(),
             notifications: notifications::Notifications::default(),
             files: files::Transfers::default(),
+            media: media::Media::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -265,6 +267,7 @@ impl Daemon {
         clipboard::forget(self, device_id);
         notifications::forget(self, device_id);
         files::forget(self, device_id);
+        media::forget(self, device_id);
         Ok(removed)
     }
 
@@ -276,8 +279,10 @@ impl Daemon {
         outgoing: mpsc::Sender<v1::Envelope>,
     ) -> oneshot::Receiver<()> {
         let (stop, stopped) = oneshot::channel();
-        // Clipboard sync is per session: off until this one turns it on.
+        // Clipboard sync and media control are per session: off until this
+        // one turns them on.
         clipboard::forget(self, device_id);
+        media::forget(self, device_id);
         let session = Session {
             name: name.into(),
             outgoing,
@@ -314,6 +319,7 @@ impl Daemon {
             battery::forget(self, device_id);
             clipboard::forget(self, device_id);
             notifications::forget(self, device_id);
+            media::forget(self, device_id);
         }
     }
 }
@@ -589,6 +595,14 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::FileCancel::full_name() {
         files::cancelled(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    if kind == v1::MediaControl::full_name() {
+        media::control(daemon, peer_id, wire::unpack(envelope)?).await;
+        return Ok(true);
+    }
+    if kind == v1::MediaCommand::full_name() {
+        media::command(daemon, peer_id, wire::unpack(envelope)?)?;
         return Ok(true);
     }
     // Never answered, or two peers could trade Errors forever.

@@ -63,6 +63,7 @@ import dev.omnilink.ui.ToggleRow
 import dev.omnilink.ui.TopBar
 import dev.omnilink.ui.Violet
 import dev.omnilink.net.LinkState
+import dev.omnilink.protocol.v1.MediaAction
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,6 +76,7 @@ import kotlinx.coroutines.withContext
 enum class Plugin(val key: String, val glyph: String, val title: String, val blurb: String, val switchable: Boolean) {
     CLIPBOARD("clipboard", "[]", "Clipboard sync", "Copy on one device, paste on the other.", true),
     NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer.", true),
+    MEDIA("media", "|>", "Media control", "Play, pause and skip the computer's music from this phone.", true),
     FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
     BATTERY("battery", "%", "Battery", "This phone's battery level on the computer.", false);
@@ -82,12 +84,14 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
     fun enabled(device: PairedDevice) = when (this) {
         CLIPBOARD -> device.clipboardSync
         NOTIFICATIONS -> device.notificationSync
+        MEDIA -> device.mediaControl
         FILES, LINKS, BATTERY -> true
     }
 
     fun set(app: OmniLinkApp, device: PairedDevice, on: Boolean) = when (this) {
         CLIPBOARD -> app.setClipboardSync(device.id, on)
         NOTIFICATIONS -> app.setNotificationSync(device.id, on)
+        MEDIA -> app.setMediaControl(device.id, on)
         FILES, LINKS, BATTERY -> Unit
     }
 
@@ -185,6 +189,7 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
                     )
                 }
             }
+            Plugin.MEDIA -> MediaSection(app)
             Plugin.FILES -> FilesSection(app)
             Plugin.LINKS -> Explain(
                 "always on",
@@ -200,6 +205,50 @@ fun PluginScreen(app: OmniLinkApp, plugin: Plugin, back: @Composable () -> Unit,
             )
         }
     }
+}
+
+/** What each computer with media control on is playing, with its controls. */
+@Composable
+private fun MediaSection(app: OmniLinkApp) {
+    val paired by app.paired.collectAsState()
+    val states by app.media.states.collectAsState()
+    val playing = paired.mapNotNull { device -> states[device.id]?.takeIf { it.active }?.let { device to it } }
+    SectionLabel("now playing")
+    if (playing.isEmpty()) {
+        Text("Nothing is playing on a connected computer with media control on.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+    }
+    playing.forEach { (device, state) ->
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(state.title.ifBlank { state.player }, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                listOf(state.artist, state.album).filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }?.let {
+                    Text(it.joinToString(" — "), color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Text(listOf(state.player, device.name).filter { it.isNotBlank() }.joinToString(" on "), color = Dim, style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val toggle = playPause(state)
+                    listOf(
+                        MediaAction.MEDIA_ACTION_PREVIOUS to "prev",
+                        toggle to if (toggle == MediaAction.MEDIA_ACTION_PAUSE) "pause" else "play",
+                        MediaAction.MEDIA_ACTION_NEXT to "next",
+                    ).forEach { (action, label) ->
+                        OutlinedButton(
+                            onClick = { app.media.command(device.id, action) },
+                            enabled = allowed(state, action),
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, Line),
+                        ) { Text(label, maxLines = 1) }
+                    }
+                }
+            }
+        }
+    }
+    Explain(
+        "how it works",
+        "With media control on, a computer shows its current player here and as a media notification, so its " +
+            "controls are also in the notification shade and on the lock screen. Nothing plays on this phone.",
+    )
 }
 
 /** Send, where received files go, and what is moving now. */

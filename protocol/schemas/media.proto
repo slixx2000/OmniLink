@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Media control from the phone (feature 3.3). Opt-in per device, chosen on
+// the phone. All messages are unsolicited (empty request_id).
+//
+// The phone sends MediaControl after every Hello and whenever its user
+// changes the setting for this desktop. Until the desktop has received
+// MediaControl{enabled: true} on the current session it sends no MediaState
+// and answers MediaCommand with Error{INVALID}.
+
+message MediaControl {
+  bool enabled = 1;
+}
+
+// The desktop's current media player (MPRIS), sent once when control is
+// enabled and then whenever any field changes. The current player is the
+// one playing (the most recently started if several are); with none
+// playing, the one that played last; with no player at all, active=false
+// and every other field empty.
+message MediaState {
+  bool active = 1;
+  // The player's Identity, e.g. "Spotify" or "Mozilla Firefox".
+  string player = 2;
+  string title = 3;
+  // xesam:artist, joined with ", ".
+  string artist = 4;
+  string album = 5;
+  bool playing = 6;
+  bool can_play = 7;
+  bool can_pause = 8;
+  bool can_go_next = 9;
+  bool can_go_previous = 10;
+}
+
+enum MediaAction {
+  MEDIA_ACTION_UNSPECIFIED = 0;
+  MEDIA_ACTION_PLAY_PAUSE = 1;
+  MEDIA_ACTION_PLAY = 2;
+  MEDIA_ACTION_PAUSE = 3;
+  MEDIA_ACTION_NEXT = 4;
+  MEDIA_ACTION_PREVIOUS = 5;
+}
+
+// Phone to desktop: act on the current player. An unspecified action, or
+// one sent while control is off, gets Error{INVALID}; an action the player
+// cannot do, or with no player, is ignored.
+message MediaCommand {
+  MediaAction action = 1;
+}
