@@ -45,6 +45,9 @@ Item {
     property string remoteError: ""
     readonly property bool remoteInput: !!phone && phone.remoteInput
     readonly property bool controlling: !!phone && phone.controlling
+    property string tasksError: ""
+    readonly property bool agentTasks: !!phone && phone.agentTasks
+    readonly property bool agentTask: !!phone && phone.agentTask
     // Local: the phone reports nothing. It stops by itself after 2 minutes.
     property bool ringing: false
     onConnectedChanged: if (!connected) ringing = false
@@ -304,6 +307,48 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: page.remoteError
+        color: theme.error
+        font.pixelSize: 13
+      }
+    }
+
+    Section { label: qsTr("agent tasks") }
+    Card {
+      spacing: 8
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        Mono {
+          Layout.fillWidth: true
+          wrapMode: Text.Wrap
+          text: qsTr("Allow agent tasks")
+        }
+        Switch {
+          checked: page.agentTasks
+          Accessible.name: qsTr("Allow agent tasks")
+          onToggled: {
+            page.tasksError = daemon.setAgentTasks(page.phone.id, checked)
+            checked = Qt.binding(function() { return page.agentTasks })
+          }
+        }
+      }
+      Body {
+        font.pixelSize: 13
+        text: qsTr("The phone can open this computer's AI agent with a prompt while this is on. The agent asks here before it acts.")
+      }
+      Mono {
+        visible: page.agentTask
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: qsTr("An agent task from this phone is running")
+        color: theme.accent
+        font.pixelSize: 13
+      }
+      Mono {
+        visible: page.tasksError !== ""
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: page.tasksError
         color: theme.error
         font.pixelSize: 13
       }

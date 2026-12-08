@@ -9,6 +9,10 @@ pub struct Device {
     /// Absent in files written before it existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_input: bool,
+    /// Feature 4.7: the device may start the desktop's AI agent with a
+    /// prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_tasks: bool,
 }
 
 /// Paired devices, keyed by device id (certificate fingerprint).
@@ -52,19 +56,37 @@ impl Registry {
         self.save(&devices)
     }
 
+    fn device(&self, device_id: &str) -> Option<Device> {
+        self.list().ok()?.remove(device_id)
+    }
+
     /// The device's remote input setting; `None` when it is not paired.
     pub fn remote_input(&self, device_id: &str) -> Option<bool> {
-        Some(self.list().ok()?.get(device_id)?.remote_input)
+        Some(self.device(device_id)?.remote_input)
+    }
+
+    /// The device's agent task setting; `None` when it is not paired.
+    pub fn agent_tasks(&self, device_id: &str) -> Option<bool> {
+        Some(self.device(device_id)?.agent_tasks)
     }
 
     /// Returns whether the device is paired (nothing changes if not).
     pub fn set_remote_input(&self, device_id: &str, on: bool) -> Result<bool> {
+        self.update(device_id, |device| device.remote_input = on)
+    }
+
+    /// Returns whether the device is paired (nothing changes if not).
+    pub fn set_agent_tasks(&self, device_id: &str, on: bool) -> Result<bool> {
+        self.update(device_id, |device| device.agent_tasks = on)
+    }
+
+    fn update(&self, device_id: &str, change: impl FnOnce(&mut Device)) -> Result<bool> {
         let _guard = self.write_lock.lock().unwrap();
         let mut devices = self.list()?;
         let Some(device) = devices.get_mut(device_id) else {
             return Ok(false);
         };
-        device.remote_input = on;
+        change(device);
         self.save(&devices)?;
         Ok(true)
     }

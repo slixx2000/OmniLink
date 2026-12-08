@@ -19,7 +19,7 @@ use crate::{
     notify::{self, Reply},
     pairing::Prompt,
     server::{Approver, Daemon, Event},
-    wire,
+    tasks, wire,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
@@ -188,6 +188,33 @@ impl Api {
         }
     }
 
+    /// Whether the device may start this computer's AI agent with a prompt
+    /// (feature 4.7). InvalidArgs for a device not paired.
+    fn agent_tasks(&self, id: &str) -> fdo::Result<bool> {
+        let on = self.daemon.registry.agent_tasks(id);
+        on.ok_or_else(|| fdo::Error::InvalidArgs(format!("no paired device {id}")))
+    }
+
+    /// Allows or forbids agent tasks for a paired device (InvalidArgs
+    /// otherwise). A connected device is told at once.
+    async fn set_agent_tasks(&self, id: &str, on: bool) -> fdo::Result<()> {
+        match tasks::set(&self.daemon, id, on).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    /// Whether an agent task the device started on its current session is
+    /// still running (false when not connected). InvalidArgs for a device
+    /// not paired.
+    fn agent_task_running(&self, id: &str) -> fdo::Result<bool> {
+        match self.daemon.registry.is_trusted(id) {
+            true => Ok(self.daemon.tasks.running(id)),
+            false => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
+        }
+    }
+
     /// Sends `url` to a connected device, which offers to open it. Refused
     /// (InvalidArgs) unless it is an http(s) link of at most 8 KiB with no
     /// whitespace, and the device is connected.
@@ -300,6 +327,15 @@ impl Api {
     /// `Controlling`).
     #[zbus(signal)]
     async fn remote_input_active(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        active: bool,
+    ) -> zbus::Result<()>;
+
+    /// The device's first running agent task started, or its last one
+    /// ended (see `AgentTaskRunning`).
+    #[zbus(signal)]
+    async fn agent_task_active(
         emitter: &SignalEmitter<'_>,
         id: &str,
         active: bool,
@@ -470,6 +506,9 @@ async fn forward(
             Ok(Event::LinkOpened(id)) => Api::link_opened(&emitter, &id).await,
             Ok(Event::RemoteInputActive(id, active)) => {
                 Api::remote_input_active(&emitter, &id, active).await
+            }
+            Ok(Event::AgentTaskActive(id, active)) => {
+                Api::agent_task_active(&emitter, &id, active).await
             }
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
             Ok(Event::TransferProgress {

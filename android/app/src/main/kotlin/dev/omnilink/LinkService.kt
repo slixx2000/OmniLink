@@ -115,11 +115,14 @@ class LinkService : Service() {
             app.find.attach(id, link)
             app.remoteInput.attach(id, link)
             app.agents.attach(id, link)
+            app.agentTasks.attach(id, link)
             // In this service's scope, so a transfer outlives the screen that started it.
             app.files.attach(id, link, scope)
-            // E.g. the desktop refusing clipboard text or a link while its screen is locked; nothing to do but note it.
+            // A refused agent task start is shown on that task. Anything else, e.g. the desktop refusing clipboard
+            // text or a link while its screen is locked, there is nothing to do but note.
             link.on(Types.ERROR) { envelope ->
                 val error = Error.parseFrom(envelope.payload)
+                if (app.agentTasks.refused(id, envelope.requestId, error.message)) return@on
                 Log.w("OmniLink", "$id answered ${envelope.requestId} with ${error.code}: ${error.message}")
             }
             links[id] = link to scope.launch {

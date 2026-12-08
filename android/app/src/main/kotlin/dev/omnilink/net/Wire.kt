@@ -59,6 +59,10 @@ object Types {
     const val REMOTE_INPUT = "olp.v1.RemoteInput"
     const val AGENT_USAGE_SYNC = "olp.v1.AgentUsageSync"
     const val AGENT_USAGE = "olp.v1.AgentUsage"
+    const val AGENT_TASK_STATE = "olp.v1.AgentTaskState"
+    const val START_AGENT_TASK = "olp.v1.StartAgentTask"
+    const val AGENT_TASK_STARTED = "olp.v1.AgentTaskStarted"
+    const val AGENT_TASK_ENDED = "olp.v1.AgentTaskEnded"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

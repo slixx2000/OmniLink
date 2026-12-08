@@ -32,6 +32,7 @@ Daemon::Daemon(QDBusConnection bus, QObject *parent)
     m_bus.connect(Service, Path, Interface, "DevicesChanged", this, SLOT(refresh()));
     m_bus.connect(Service, Path, Interface, "BatteryChanged", this, SLOT(onBattery(QString, bool, uint, bool)));
     m_bus.connect(Service, Path, Interface, "RemoteInputActive", this, SLOT(onRemoteInputActive(QString, bool)));
+    m_bus.connect(Service, Path, Interface, "AgentTaskActive", this, SLOT(onAgentTaskActive(QString, bool)));
     m_bus.connect(Service, Path, Interface, "PairingRequested", this,
                   SLOT(onPairingRequested(QString, QString, QString)));
     m_bus.connect(Service, Path, Interface, "PairingEnded", this, SLOT(onPairingEnded(QString, QString, bool)));
@@ -99,9 +100,12 @@ void Daemon::refresh() {
             for (const auto &device : devices) {
                 QVariantMap phone{{"id", device.id},     {"name", device.name}, {"connected", device.connected},
                                   {"known", false},      {"percent", 0},        {"charging", false},
-                                  {"clipboard", false},  {"remoteInput", false}, {"controlling", false}};
+                                  {"clipboard", false},  {"remoteInput", false}, {"controlling", false},
+                                  {"agentTasks", false}, {"agentTask", false}};
                 const auto remote = call("RemoteInput", {device.id}).arguments();
                 phone["remoteInput"] = !remote.isEmpty() && remote.first().toBool();
+                const auto tasks = call("AgentTasks", {device.id}).arguments();
+                phone["agentTasks"] = !tasks.isEmpty() && tasks.first().toBool();
                 if (device.connected) {
                     const auto battery = call("Battery", {device.id}).arguments();
                     if (battery.size() == 3) {
@@ -113,6 +117,8 @@ void Daemon::refresh() {
                     phone["clipboard"] = !clipboard.isEmpty() && clipboard.first().toBool();
                     const auto controlling = call("Controlling", {device.id}).arguments();
                     phone["controlling"] = !controlling.isEmpty() && controlling.first().toBool();
+                    const auto task = call("AgentTaskRunning", {device.id}).arguments();
+                    phone["agentTask"] = !task.isEmpty() && task.first().toBool();
                 }
                 phones.append(phone);
             }
@@ -139,12 +145,16 @@ void Daemon::onBattery(const QString &id, bool known, uint percent, bool chargin
     refresh();
 }
 
-void Daemon::onRemoteInputActive(const QString &id, bool active) {
+void Daemon::onRemoteInputActive(const QString &id, bool active) { setPhoneFlag(id, "controlling", active); }
+
+void Daemon::onAgentTaskActive(const QString &id, bool active) { setPhoneFlag(id, "agentTask", active); }
+
+void Daemon::setPhoneFlag(const QString &id, const QString &key, bool value) {
     for (auto &entry : m_phones) {
         auto phone = entry.toMap();
         if (phone["id"] != id)
             continue;
-        phone["controlling"] = active;
+        phone[key] = value;
         entry = phone;
         emit phonesChanged();
         return;
@@ -217,8 +227,12 @@ QString Daemon::stopRinging(const QString &id) {
     return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
 }
 
-QString Daemon::setRemoteInput(const QString &id, bool on) {
-    const auto reply = call("SetRemoteInput", {id, on});
+QString Daemon::setRemoteInput(const QString &id, bool on) { return setSetting("SetRemoteInput", id, on); }
+
+QString Daemon::setAgentTasks(const QString &id, bool on) { return setSetting("SetAgentTasks", id, on); }
+
+QString Daemon::setSetting(const QString &method, const QString &id, bool on) {
+    const auto reply = call(method, {id, on});
     if (reply.type() == QDBusMessage::ErrorMessage)
         return reply.errorMessage();
     refresh();

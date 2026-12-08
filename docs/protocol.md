@@ -218,6 +218,17 @@ Feature 4.6 (`agents.proto`): the desktop's AI agent limits and balances on the 
 
 **On the phone** (`Agents.kt`). The AI agents plugin lists each computer's agents: a meter per limit with the used percentage, the time to reset and the pace (used against the time elapsed in the window: ahead of, on or behind pace, within 5 points), the balance for prepaid ones, today's prompts and tokens, and how old the numbers are. The last numbers are kept while the computer is away and dropped when the setting is turned off or the computer unpaired. A home-screen widget shows up to four agents' highest limit or balance and opens the plugin.
 
+## Agent tasks
+
+Feature 4.7 (`agents.proto`, second part): start a task for the desktop's default AI agent from the phone. The desktop authorizes it per phone ("Allow agent tasks", off by default; D-Bus `AgentTasks(id) -> b`, `SetAgentTasks(id, on)`, InvalidArgs if not paired; the desktop app's phone page; `agent_tasks` in `omnilinkd status`).
+
+- **State.** `AgentTaskState{allowed, reason}` right after every Hello, after remote input's `RemoteInputState`, and on change. Reasons in order: `off`, `locked` (re-checked every 2 s, with remote input's), `unsupported` (no `omarchy-agent-prompt`), `no-agent` (no default agent chosen: `omarchy default agent <name>`).
+- **Start.** `StartAgentTask{prompt}` is a request. The prompt must be non-blank, at most 16 KiB, with no control characters but newline and tab; the state is checked afresh (a changed state is sent before the refusal); one start per phone per 5 s. A refusal is `Error{INVALID}` answering the request. Otherwise the desktop runs `omarchy-agent-prompt <prompt>` (one argument, no shell, from `$HOME`, in its own systemd scope so it outlives the daemon), which opens the default agent in a terminal window, and answers `AgentTaskStarted{task_id}`. The agent's own permission settings apply, as for a prompt typed at the computer; Omarchy starts Claude Code in auto mode.
+- **End.** When the launcher (by then the terminal) exits, `AgentTaskEnded{task_id, ok}` goes to the phone if its session is the same; `ok` is false only when it exited non-zero within 3 s (the agent never opened), since closing the window kills the agent and the terminal exits non-zero. A session that ends forgets its tasks; the window stays.
+- **Indicator.** While a phone's task runs: D-Bus signal `AgentTaskActive(id, active)`, `AgentTaskRunning(id) -> b`, `agent_task` in status; the Omarchy bar draws the mark in the active colour (tooltip "<phone> started an agent task"); the desktop app says so; a low-urgency notification with the prompt's start is the fallback.
+
+**On the phone** (`AgentTasks.kt`). The AI agents plugin has a "start a task" card per computer: the computer's state, and when allowed a prompt field and "start on <computer>", then this phone's last tasks (starting, running, finished, failed, refused with the reason, connection lost). No answer in 15 s marks a start failed. A finished task posts a notification. The share target "Ask agent on computer" starts shared text on the first connected computer that allows it.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.

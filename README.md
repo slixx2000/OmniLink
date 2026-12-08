@@ -20,10 +20,11 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Find my phone | rings at full alarm volume, even on silent, Stop on the lock screen | bar popup, desktop app, `omnilinkd ring` |
 | Remote touchpad and presentation remote (allowed per phone on the desktop) | touchpad gestures, slides with buttons or volume keys | wlroots compositors (Hyprland, Sway); the bar shows when a phone is in control |
 | AI agent usage on the phone (opt-in) | limits, reset times, pace and balances of the computer's AI agents, plus a home-screen widget | from Omarchy's agents panel; numbers only, never account details |
+| AI agent tasks from the phone (allowed per phone on the desktop) | type a prompt, or share text, and it opens in your default agent on the computer | Omarchy (`omarchy agent prompt`); the bar shows while a task from the phone runs |
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next, in order: presence lock (3.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next: the presence lock's phone test (3.6, built in PR #6). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 
@@ -35,6 +36,7 @@ Picked next, in order: presence lock (3.6) and agentic actions from the phone (4
 - A phone keyboard for the desktop, and a presentation remote with a laser pointer.
 - Desktop to desktop (two Omarchy machines sharing clipboard and files).
 - Low phone battery as a desktop notification; "find my phone" from the lock screen.
+- Usage and progress bars drawn as the chameleon's tongue, as OmniLink's default style with a switch to turn it off (4.8).
 - Sandboxed third-party plugins (6.1).
 
 Add yours to the plan's backlog as `candidate` in a PR, or open an issue.

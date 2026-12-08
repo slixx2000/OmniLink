@@ -4,7 +4,7 @@ use crate::{
     input, link, media, notifications,
     pairing::{self, Prompt},
     registry::Registry,
-    tls, wire,
+    tasks, tls, wire,
 };
 use anyhow::{Context, Result, ensure};
 use olp::{Message, Name, v1};
@@ -56,6 +56,9 @@ pub enum Event {
     /// The device started (true) or stopped controlling the desktop with
     /// remote input (feature 3.8).
     RemoteInputActive(String, bool),
+    /// The device's first agent task on its session started (true), or its
+    /// last one ended or was forgotten (feature 4.7).
+    AgentTaskActive(String, bool),
     /// Bytes of a file transfer moved so far, either direction, about four
     /// times a second per transfer and once at the end.
     TransferProgress {
@@ -113,6 +116,7 @@ pub struct Daemon {
     pub media: media::Media,
     pub input: input::RemoteInput,
     pub agents: agents::Agents,
+    pub tasks: tasks::Tasks,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -135,6 +139,7 @@ impl Daemon {
             media: media::Media::default(),
             input: input::RemoteInput::default(),
             agents: agents::Agents::default(),
+            tasks: tasks::Tasks::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -285,6 +290,7 @@ impl Daemon {
         media::forget(self, device_id);
         input::forget(self, device_id);
         agents::forget(self, device_id);
+        tasks::forget(self, device_id);
         Ok(removed)
     }
 
@@ -301,6 +307,7 @@ impl Daemon {
         clipboard::forget(self, device_id);
         media::restart(self, device_id);
         agents::forget(self, device_id);
+        tasks::restart(self, device_id);
         let session = Session {
             name: name.into(),
             outgoing,
@@ -340,6 +347,7 @@ impl Daemon {
             media::forget(self, device_id);
             input::forget(self, device_id);
             agents::forget(self, device_id);
+            tasks::forget(self, device_id);
         }
     }
 }
@@ -487,6 +495,8 @@ async fn handle(
     // Right after the Hello, before anything `send_to` could queue.
     let remote_input = input::hello(daemon, &peer_id).await;
     outgoing.send(wire::pack(own_id, "", &remote_input)).await?;
+    let agent_tasks = tasks::hello(daemon, &peer_id).await;
+    outgoing.send(wire::pack(own_id, "", &agent_tasks)).await?;
     let stop = daemon.register(&peer_id, &peer.name, outgoing.clone());
     info!(peer = %peer_id, name = %peer.name, "connected");
     let (mut reader, writer) = tokio::io::split(stream);
@@ -634,6 +644,11 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::CallState::full_name() {
         media::call_state(daemon, peer_id, wire::unpack(envelope)?);
+        return Ok(true);
+    }
+    if kind == v1::StartAgentTask::full_name() {
+        let start = wire::unpack(envelope)?;
+        tasks::start(daemon, peer_id, &envelope.message_id, start).await?;
         return Ok(true);
     }
     if kind == v1::AgentUsageSync::full_name() {

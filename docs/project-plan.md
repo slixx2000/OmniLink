@@ -1110,11 +1110,20 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
         requested by the user                                   
         2026-12-07                                              
 
-  4.7   Agentic actions from the  `omarchy-agent-prompt`,       picked   
+  4.7   Agentic actions from the  `omarchy-agent-prompt`,       done     
         phone: start or follow a  default agent                 
         desktop AI agent task                                   
         (needs explicit                                         
         authorization, like 3.8)                                
+
+  4.8   "Chameleon tongue" style  OmniLink's own look (not an   candidate
+        for usage and progress    Omarchy theme); a setting to  
+        bars (agent limits,       turn it off                   
+        transfers, battery): the                                
+        meter drawn as the                                      
+        mark's tongue, on by                                    
+        default, suggested by                                   
+        the user 2026-12-08                                     
   ---------------------------------------------------------------------------
 
 4.6 sends numbers only (usage, limits, balances, model names), never

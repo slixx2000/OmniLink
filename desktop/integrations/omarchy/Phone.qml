@@ -12,7 +12,8 @@ import qs.Ui
 // paired. While a phone controls this computer (remote input, 3.8) the bar
 // shows it in the bar's active colour, as Omarchy's own remote-session and
 // microphone indicators do, with a tooltip saying which phone; this works
-// under Do Not Disturb, which files the daemon's notification away. A click
+// under Do Not Disturb, which files the daemon's notification away. The same
+// goes while an agent task a phone started (4.7) is running. A click
 // opens a popup in the style of Omarchy's own panels: the
 // phone, its battery and clipboard sync, then the actions (pair a phone, send
 // a link, send the last screenshot, ring the phone). Everything comes from `omnilinkd status`, which must be on the
@@ -46,6 +47,13 @@ Panel {
     return null
   }
   readonly property string controllingText: controller ? controller.name + " is controlling this computer" : ""
+  // The phone whose agent task runs here now, if any.
+  readonly property var tasker: {
+    for (var i = 0; i < phones.length; i++) if (phones[i].agent_task) return phones[i]
+    return null
+  }
+  readonly property string taskText: tasker ? tasker.name + " started an agent task" : ""
+  readonly property string activeText: [controllingText, taskText].filter(function(t) { return t !== "" }).join("\n")
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
@@ -240,8 +248,8 @@ Panel {
     fixedWidth: vertical ? -1 : barContent.width + Style.bar.iconSlot - Style.bar.iconSize
     fixedHeight: vertical ? Style.bar.iconSlot : -1
     dimmed: root.kind === "disconnected"
-    active: !!root.controller
-    tooltipText: root.controllingText
+    active: root.activeText !== ""
+    tooltipText: root.activeText
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.LeftButton) root.toggle()
     }
@@ -335,9 +343,9 @@ Panel {
 
         Text {
           textFormat: Text.PlainText
-          visible: !!root.controller
+          visible: text !== ""
           width: parent.width
-          text: root.controllingText
+          text: root.activeText
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall

@@ -3,7 +3,7 @@
 //! (`dbus.rs` wires it to the pairing approver), so a phone pairs without a
 //! terminal, phone notifications are relayed through it (`notifications`),
 //! received files are announced in it (`files`), and it shows when a phone
-//! controls the pointer (`input`).
+//! controls the pointer (`input`) or started an agent task (`tasks`).
 
 use futures_util::{Stream, StreamExt};
 use std::collections::HashMap;
@@ -113,15 +113,16 @@ pub async fn file_received(
     reply.body().deserialize()
 }
 
-/// Says that a phone is controlling the pointer (feature 3.8): low urgency,
-/// no sound, shown until closed.
-pub async fn controlling(bus: &zbus::Connection, summary: &str) -> zbus::Result<u32> {
+/// Says that a phone is doing something here, where the bar widget may not
+/// show it: controlling the pointer (feature 3.8) or running an agent task
+/// (4.7). Low urgency, no sound, shown until closed. `body` is body markup.
+pub async fn indicator(bus: &zbus::Connection, summary: &str, body: &str) -> zbus::Result<u32> {
     let hints = HashMap::from([
         ("urgency", Variant::from(0u8)),
         ("suppress-sound", Variant::from(true)),
     ]);
     let actions: &[&str] = &[];
-    let args = (APP, 0u32, ICON, summary, "", actions, hints, 0i32);
+    let args = (APP, 0u32, ICON, summary, body, actions, hints, 0i32);
     let reply = bus
         .call_method(Some(NAME), PATH, Some(INTERFACE), "Notify", &args)
         .await?;

@@ -50,6 +50,14 @@ struct FakeDesktop {
     /// Remote input injected, in order.
     inputs: Mutex<Vec<Input>>,
     no_input: std::sync::atomic::AtomicBool,
+    /// Prompts the agent was started with, in order.
+    prompts: Mutex<Vec<String>>,
+    /// The input of each agent still running (`cat`, which ends when it
+    /// closes).
+    agents: Mutex<Vec<tokio::process::ChildStdin>>,
+    /// The agent fails at once (`false`).
+    agent_fails: std::sync::atomic::AtomicBool,
+    no_agent: std::sync::atomic::AtomicBool,
 }
 
 impl Default for FakeDesktop {
@@ -64,6 +72,10 @@ impl Default for FakeDesktop {
             screenshots: dir.join("Screenshots"),
             inputs: Mutex::default(),
             no_input: Default::default(),
+            prompts: Mutex::default(),
+            agents: Mutex::default(),
+            agent_fails: Default::default(),
+            no_agent: Default::default(),
         }
     }
 }
@@ -80,6 +92,15 @@ impl FakeDesktop {
     /// The remote input injected so far, taken.
     fn inputs(&self) -> Vec<Input> {
         std::mem::take(&mut *self.inputs.lock().unwrap())
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().unwrap().clone()
+    }
+
+    /// Closes every running agent's window: they exit with status 0.
+    fn end_agents(&self) {
+        self.agents.lock().unwrap().clear();
     }
 
     fn lock(&self, locked: bool) {
@@ -132,6 +153,26 @@ impl Desktop for FakeDesktop {
     fn input(&self, input: Input) -> anyhow::Result<()> {
         self.inputs.lock().unwrap().push(input);
         Ok(())
+    }
+
+    fn agent_supported(&self) -> Pending<'_, bool> {
+        let no = self.no_agent.load(std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move { !no })
+    }
+
+    fn start_agent(&self, prompt: &str) -> anyhow::Result<tokio::process::Child> {
+        use std::process::Stdio;
+        self.prompts.lock().unwrap().push(prompt.into());
+        if self.agent_fails.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(tokio::process::Command::new("false").spawn()?);
+        }
+        let mut agent = tokio::process::Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        let input = agent.stdin.take().unwrap();
+        self.agents.lock().unwrap().push(input);
+        Ok(agent)
     }
 }
 
@@ -2766,4 +2807,229 @@ async fn agent_usage_goes_to_the_phone_that_asks() {
     agent_record(&records, "claude", &claude_record(0.75));
     tokio::time::sleep(poll * 3).await;
     phone.got_nothing(&daemon).await;
+}
+
+fn task_state(allowed: bool, reason: &str) -> v1::AgentTaskState {
+    v1::AgentTaskState {
+        allowed,
+        reason: reason.into(),
+    }
+}
+
+fn start_task(prompt: &str) -> v1::StartAgentTask {
+    v1::StartAgentTask {
+        prompt: prompt.into(),
+    }
+}
+
+/// The answer to the request with message id `request_id`.
+async fn answer<M: olp::Message + olp::Name + Default>(phone: &mut Phone, request_id: &str) -> M {
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    assert_eq!(envelope.request_id, request_id);
+    wire::unpack(&envelope).unwrap()
+}
+
+/// Asks for an agent task; it must be refused.
+async fn task_refused(phone: &mut Phone, prompt: &str) {
+    let request = phone.conn.send(&start_task(prompt)).await.unwrap();
+    let error: v1::Error = answer(phone, &request).await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid, "{prompt:?}");
+}
+
+/// Asks for an agent task; it must start. Returns its id.
+async fn task_started(phone: &mut Phone, prompt: &str) -> String {
+    let request = phone.conn.send(&start_task(prompt)).await.unwrap();
+    let started: v1::AgentTaskStarted = answer(phone, &request).await;
+    assert_eq!(started.task_id.len(), 36, "not a UUID: {}", started.task_id);
+    started.task_id
+}
+
+/// Waits for `Event::AgentTaskActive`.
+async fn task_active(events: &mut tokio::sync::broadcast::Receiver<Event>) -> (String, bool) {
+    loop {
+        if let Event::AgentTaskActive(id, active) = next_event(events).await {
+            return (id, active);
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_tasks_need_the_setting_an_unlocked_screen_and_a_good_prompt() {
+    let fake = Arc::new(FakeDesktop::default());
+    let window = Duration::from_secs(30);
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake.clone()).await else {
+        return;
+    };
+    let rule = format!("type='signal',interface='{IFACE}',member='AgentTaskActive'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), &desktop.client, None)
+        .await
+        .unwrap();
+    let mut phone = desktop.phone().await;
+    let client = desktop.client.clone();
+    let id = phone.id.clone();
+    let get = async |method: &str, id: &str| -> zbus::Result<bool> {
+        call(&client, method, &id).await?.body().deserialize()
+    };
+    let active = async |signals: &mut zbus::MessageStream| -> (String, bool) {
+        let message = signal(signals, "AgentTaskActive").await;
+        message.body().deserialize().unwrap()
+    };
+    let invalid_args = |error: zbus::Error| {
+        assert!(
+            error
+                .to_string()
+                .starts_with("org.freedesktop.DBus.Error.InvalidArgs"),
+            "{error}"
+        );
+    };
+
+    // Off by default: said after the Hello, and a prompt is refused.
+    assert_eq!(phone.conn.agent_tasks, task_state(false, "off"));
+    assert!(!get("AgentTasks", &id).await.unwrap());
+    task_refused(&mut phone, "Review this project").await;
+    invalid_args(get("AgentTasks", "nobody").await.unwrap_err());
+    invalid_args(get("AgentTaskRunning", "nobody").await.unwrap_err());
+    invalid_args(
+        call(&client, "SetAgentTasks", &("nobody", true))
+            .await
+            .unwrap_err(),
+    );
+
+    // Allowed over D-Bus: the phone is told.
+    call(&client, "SetAgentTasks", &(&id, true)).await.unwrap();
+    assert_eq!(
+        phone.receive::<v1::AgentTaskState>().await,
+        task_state(true, "")
+    );
+    assert!(get("AgentTasks", &id).await.unwrap());
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["phones"][0]["agent_tasks"], true);
+    assert_eq!(status["phones"][0]["agent_task"], false);
+
+    // Prompts the agent must not get.
+    let long = "a".repeat(16 * 1024 + 1);
+    for prompt in ["", " \n\t ", "bell\u{7}", "\u{1b}[2J", &long] {
+        task_refused(&mut phone, prompt).await;
+    }
+
+    // Locked: refused, and the phone is told why first.
+    fake.lock(true);
+    let request = phone.conn.send(&start_task("Hi")).await.unwrap();
+    assert_eq!(
+        phone.receive::<v1::AgentTaskState>().await,
+        task_state(false, "locked")
+    );
+    let error: v1::Error = answer(&mut phone, &request).await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    fake.lock(false);
+    assert_eq!(
+        phone.receive::<v1::AgentTaskState>().await,
+        task_state(true, "")
+    );
+    assert!(fake.prompts().is_empty());
+
+    // Started: the agent gets the exact prompt, and it shows.
+    let prompt = "Review this project\n\tand list what is <missing> & why";
+    let task = task_started(&mut phone, prompt).await;
+    assert_eq!(fake.prompts(), [prompt]);
+    assert_eq!(active(&mut signals).await, (id.clone(), true));
+    assert!(get("AgentTaskRunning", &id).await.unwrap());
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["phones"][0]["agent_task"], true);
+    let notice = desktop.next_notification().await;
+    assert_eq!(notice.summary, "phone started an agent task");
+    assert_eq!(
+        notice.body,
+        "Review this project\n\tand list what is &lt;missing&gt; &amp; why"
+    );
+    assert_eq!(notice.app, "OmniLink");
+    assert_eq!(u8::try_from(notice.hints["urgency"].clone()).unwrap(), 0);
+
+    // Another one within 5 s is refused.
+    task_refused(&mut phone, "And another").await;
+    assert_eq!(fake.prompts().len(), 1);
+
+    // The agent's window closes: the phone is told, the notice goes.
+    fake.end_agents();
+    let ended: v1::AgentTaskEnded = phone.receive().await;
+    assert_eq!(
+        ended,
+        v1::AgentTaskEnded {
+            task_id: task,
+            ok: true
+        }
+    );
+    assert_eq!(active(&mut signals).await, (id.clone(), false));
+    assert!(!get("AgentTaskRunning", &id).await.unwrap());
+    assert!(matches!(desktop.next_call().await, Call::Close(n) if n == notice.id));
+
+    // What only the desktop sends is not the phone's to send.
+    phone.conn.send(&task_state(true, "")).await.unwrap();
+    phone
+        .conn
+        .send(&v1::AgentTaskStarted::default())
+        .await
+        .unwrap();
+    phone
+        .conn
+        .send(&v1::AgentTaskEnded::default())
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let error: v1::Error = phone.receive().await;
+        assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
+    }
+}
+
+#[tokio::test]
+async fn agent_task_ends_fail_and_outlive_their_session() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut events = desktop.subscribe();
+    let mut phone = Phone::connect(addr).await;
+    assert!(desktop.registry.set_agent_tasks(&phone.id, true).unwrap());
+    phone.reconnect(addr).await;
+    assert_eq!(phone.conn.remote_input, input_state(false, "off"));
+    assert_eq!(phone.conn.agent_tasks, task_state(true, ""));
+
+    // The launcher failing ends the task with ok false.
+    fake.agent_fails
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let task = task_started(&mut phone, "Fail").await;
+    let ended: v1::AgentTaskEnded = phone.receive().await;
+    assert_eq!(
+        ended,
+        v1::AgentTaskEnded {
+            task_id: task,
+            ok: false
+        }
+    );
+    assert_eq!(task_active(&mut events).await, (phone.id.clone(), true));
+    assert_eq!(task_active(&mut events).await, (phone.id.clone(), false));
+
+    // The session ends while a task runs: forgotten, not ended.
+    fake.agent_fails
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let mut other = Phone::connect(addr).await;
+    assert!(desktop.registry.set_agent_tasks(&other.id, true).unwrap());
+    other.reconnect(addr).await;
+    task_started(&mut other, "Outlive me").await;
+    assert_eq!(task_active(&mut events).await, (other.id.clone(), true));
+    assert!(desktop.tasks.running(&other.id));
+    let other_id = other.id.clone();
+    drop(other);
+    assert_eq!(task_active(&mut events).await, (other_id.clone(), false));
+    assert!(!desktop.tasks.running(&other_id));
+    assert_eq!(
+        fake.agents.lock().unwrap().len(),
+        1,
+        "the agent was stopped"
+    );
+    fake.end_agents();
+
+    // No agent launcher: unsupported.
+    fake.no_agent
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    phone.reconnect(addr).await;
+    assert_eq!(phone.conn.agent_tasks, task_state(false, "unsupported"));
+    task_refused(&mut phone, "Hi").await;
 }

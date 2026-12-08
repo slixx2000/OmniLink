@@ -27,11 +27,16 @@
 use crate::{
     notify,
     server::{Daemon, Event},
+    tasks,
 };
 use anyhow::{Context, Result, bail, ensure};
-use olp::v1::{self, MouseButton, PresentationKey};
+use olp::{
+    Message, Name,
+    v1::{self, MouseButton, PresentationKey},
+};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -79,12 +84,90 @@ pub enum Input {
     Key(PresentationKey),
 }
 
-#[derive(Default)]
-pub struct RemoteInput {
+/// What each device with a session was last told about a per-phone
+/// permission (remote input here, agent tasks in `tasks`): sent right after
+/// its Hello and whenever it changes.
+pub(crate) struct Gate<S> {
     /// Devices that had a Hello → the last state sent to each.
-    sent: Mutex<HashMap<String, v1::RemoteInputState>>,
+    sent: Mutex<HashMap<String, S>>,
     /// One refresh at a time, so an older state never overtakes a newer.
     refreshing: tokio::sync::Mutex<()>,
+}
+
+impl<S> Default for Gate<S> {
+    fn default() -> Self {
+        Self {
+            sent: Mutex::default(),
+            refreshing: tokio::sync::Mutex::default(),
+        }
+    }
+}
+
+impl<S: Clone + PartialEq + Message + Name> Gate<S> {
+    /// The device's session is starting: records its first state, to go
+    /// right after the Hello.
+    pub(crate) async fn hello(&self, device_id: &str, state: impl Future<Output = S>) -> S {
+        let _one = self.refreshing.lock().await;
+        let state = state.await;
+        let sent = &self.sent;
+        sent.lock().unwrap().insert(device_id.into(), state.clone());
+        state
+    }
+
+    /// Sends the device `state` if it changed, after calling `changed` with
+    /// it. Nothing for a device without a session.
+    pub(crate) async fn refresh(
+        &self,
+        daemon: &Daemon,
+        device_id: &str,
+        state: impl Future<Output = S>,
+        changed: impl FnOnce(&S),
+    ) {
+        let _one = self.refreshing.lock().await;
+        if !self.sent.lock().unwrap().contains_key(device_id) {
+            return;
+        }
+        let state = state.await;
+        match self.sent.lock().unwrap().get_mut(device_id) {
+            Some(old) if *old != state => *old = state.clone(),
+            _ => return,
+        }
+        changed(&state);
+        let _ = daemon.send_to(device_id, &state).await;
+    }
+
+    /// The last state sent to the device.
+    pub(crate) fn get(&self, device_id: &str) -> Option<S> {
+        self.sent.lock().unwrap().get(device_id).cloned()
+    }
+
+    pub(crate) fn forget(&self, device_id: &str) {
+        self.sent.lock().unwrap().remove(device_id);
+    }
+}
+
+/// Why a per-phone permission is refused now, in the protocol's order
+/// ("off", "locked", "unsupported"); `None` when it is allowed.
+pub(crate) async fn refusal(
+    daemon: &Daemon,
+    setting: Option<bool>,
+    supported: impl Future<Output = bool>,
+) -> Option<&'static str> {
+    if setting != Some(true) {
+        return Some(OFF);
+    }
+    if daemon.desktop.locked().await {
+        return Some(LOCKED);
+    }
+    if !supported.await {
+        return Some(UNSUPPORTED);
+    }
+    None
+}
+
+#[derive(Default)]
+pub struct RemoteInput {
+    gate: Gate<v1::RemoteInputState>,
     /// Buttons each device holds down.
     held: Mutex<HashMap<String, HashSet<MouseButton>>>,
     /// When each device was last refused.
@@ -99,8 +182,7 @@ pub struct RemoteInput {
 impl RemoteInput {
     /// Whether the last state sent to the device said allowed.
     fn allowed(&self, device_id: &str) -> bool {
-        let sent = self.sent.lock().unwrap();
-        sent.get(device_id).is_some_and(|state| state.allowed)
+        self.gate.get(device_id).is_some_and(|state| state.allowed)
     }
 
     /// Whether the device is controlling the desktop now (D-Bus
@@ -121,22 +203,11 @@ impl RemoteInput {
 
 /// What the device may do now.
 async fn state(daemon: &Daemon, device_id: &str) -> v1::RemoteInputState {
-    let refused = |reason: &str| v1::RemoteInputState {
-        allowed: false,
-        reason: reason.into(),
-    };
-    if daemon.registry.remote_input(device_id) != Some(true) {
-        return refused(OFF);
-    }
-    if daemon.desktop.locked().await {
-        return refused(LOCKED);
-    }
-    if !daemon.desktop.input_supported().await {
-        return refused(UNSUPPORTED);
-    }
+    let setting = daemon.registry.remote_input(device_id);
+    let refused = refusal(daemon, setting, daemon.desktop.input_supported()).await;
     v1::RemoteInputState {
-        allowed: true,
-        reason: String::new(),
+        allowed: refused.is_none(),
+        reason: refused.unwrap_or_default().into(),
     }
 }
 
@@ -144,32 +215,29 @@ async fn state(daemon: &Daemon, device_id: &str) -> v1::RemoteInputState {
 /// the Hello. Releases what an older session left held.
 pub async fn hello(daemon: &Arc<Daemon>, device_id: &str) -> v1::RemoteInputState {
     poll(daemon);
-    let _one = daemon.input.refreshing.lock().await;
     release(daemon, device_id);
-    let state = state(daemon, device_id).await;
-    let sent = &daemon.input.sent;
-    sent.lock().unwrap().insert(device_id.into(), state.clone());
-    state
+    daemon
+        .input
+        .gate
+        .hello(device_id, state(daemon, device_id))
+        .await
 }
 
 /// Sends the device its state if it changed; releases its buttons when it
 /// is no longer allowed. Nothing for a device without a session.
 pub async fn refresh(daemon: &Daemon, device_id: &str) {
-    let input = &daemon.input;
-    let _one = input.refreshing.lock().await;
-    if !input.sent.lock().unwrap().contains_key(device_id) {
-        return;
-    }
-    let state = state(daemon, device_id).await;
-    match input.sent.lock().unwrap().get_mut(device_id) {
-        Some(old) if *old != state => *old = state.clone(),
-        _ => return,
-    }
-    if !state.allowed {
-        release(daemon, device_id);
-    }
-    info!(peer = %device_id, allowed = state.allowed, reason = %state.reason, "remote input");
-    let _ = daemon.send_to(device_id, &state).await;
+    let changed = |state: &v1::RemoteInputState| {
+        if !state.allowed {
+            release(daemon, device_id);
+        }
+        info!(peer = %device_id, allowed = state.allowed, reason = %state.reason, "remote input");
+    };
+    let state = state(daemon, device_id);
+    daemon
+        .input
+        .gate
+        .refresh(daemon, device_id, state, changed)
+        .await;
 }
 
 /// D-Bus `SetRemoteInput`. Returns whether the device is paired.
@@ -182,9 +250,10 @@ pub async fn set(daemon: &Arc<Daemon>, device_id: &str, on: bool) -> Result<bool
     Ok(true)
 }
 
-/// Refreshes every session's state every `LOCK_POLL`, for as long as the
-/// daemon lives. Only a device with the setting on costs a lock check.
-fn poll(daemon: &Arc<Daemon>) {
+/// Refreshes every session's remote input and agent task state every
+/// `LOCK_POLL`, for as long as the daemon lives. Only a device with a
+/// setting on costs a lock check.
+pub(crate) fn poll(daemon: &Arc<Daemon>) {
     if daemon.input.polling.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -195,9 +264,18 @@ fn poll(daemon: &Arc<Daemon>) {
             let Some(daemon) = daemon.upgrade() else {
                 return;
             };
-            let ids: Vec<String> = daemon.input.sent.lock().unwrap().keys().cloned().collect();
+            let ids: Vec<String> = daemon
+                .input
+                .gate
+                .sent
+                .lock()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
             for id in ids {
                 refresh(&daemon, &id).await;
+                tasks::refresh(&daemon, &id).await;
             }
         }
     });
@@ -271,7 +349,7 @@ fn release(daemon: &Daemon, device_id: &str) {
 /// The device's session ended or it was unpaired.
 pub fn forget(daemon: &Daemon, device_id: &str) {
     let input = &daemon.input;
-    input.sent.lock().unwrap().remove(device_id);
+    input.gate.forget(device_id);
     input.refused.lock().unwrap().remove(device_id);
     // Its indicator task sees this and withdraws the notification.
     if input.shown.lock().unwrap().remove(device_id).is_some() {
@@ -299,7 +377,7 @@ fn indicate(daemon: &Arc<Daemon>, device_id: &str) {
     let daemon = Arc::downgrade(daemon);
     tokio::spawn(async move {
         let notification = match &bus {
-            Some(bus) => notify::controlling(bus, &summary)
+            Some(bus) => notify::indicator(bus, &summary, "")
                 .await
                 .inspect_err(|error| warn!("could not show the remote input notice: {error}"))
                 .ok(),
