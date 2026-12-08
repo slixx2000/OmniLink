@@ -13,6 +13,9 @@ pub struct Device {
     /// prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_tasks: bool,
+    /// Feature 3.6: lock this computer when the device leaves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub presence_lock: bool,
 }
 
 /// Paired devices, keyed by device id (certificate fingerprint).
@@ -78,6 +81,16 @@ impl Registry {
     /// Returns whether the device is paired (nothing changes if not).
     pub fn set_agent_tasks(&self, device_id: &str, on: bool) -> Result<bool> {
         self.update(device_id, |device| device.agent_tasks = on)
+    }
+
+    /// The device's presence lock setting; `None` when it is not paired.
+    pub fn presence_lock(&self, device_id: &str) -> Option<bool> {
+        Some(self.device(device_id)?.presence_lock)
+    }
+
+    /// Returns whether the device is paired (nothing changes if not).
+    pub fn set_presence_lock(&self, device_id: &str, on: bool) -> Result<bool> {
+        self.update(device_id, |device| device.presence_lock = on)
     }
 
     fn update(&self, device_id: &str, change: impl FnOnce(&mut Device)) -> Result<bool> {

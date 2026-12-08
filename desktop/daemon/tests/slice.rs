@@ -10,6 +10,7 @@ use omnilinkd::{
     identity::{Identity, hex},
     input::Input,
     pairing::Prompt,
+    presence,
     registry::Registry,
     server::{self, Approver, Daemon, Event},
     wire,
@@ -44,6 +45,8 @@ struct FakeDesktop {
     locked: std::sync::atomic::AtomicBool,
     /// URLs and paths opened.
     opened: Mutex<Vec<String>>,
+    /// lock_screen calls.
+    screen_locks: std::sync::atomic::AtomicUsize,
     icons: Option<PathBuf>,
     downloads: PathBuf,
     screenshots: PathBuf,
@@ -67,6 +70,7 @@ impl Default for FakeDesktop {
             clipboard: Mutex::default(),
             locked: Default::default(),
             opened: Mutex::default(),
+            screen_locks: Default::default(),
             icons: None,
             downloads: dir.join("Downloads"),
             screenshots: dir.join("Screenshots"),
@@ -127,6 +131,12 @@ impl Desktop for FakeDesktop {
         Box::pin(async { Ok(()) })
     }
 
+    fn lock_screen(&self) -> Pending<'_, anyhow::Result<()>> {
+        self.screen_locks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
+    }
+
     fn icon_dir(&self) -> Option<PathBuf> {
         self.icons.clone()
     }
@@ -178,12 +188,13 @@ impl Desktop for FakeDesktop {
 
 /// Starts a daemon; `None` means pairing mode is off.
 async fn start(approver: Option<Approver>) -> (Arc<Daemon>, SocketAddr) {
-    start_with(approver, Arc::new(FakeDesktop::default())).await
+    start_with(approver, Arc::new(FakeDesktop::default()), presence::GRACE).await
 }
 
 async fn start_with(
     approver: Option<Approver>,
     desktop: Arc<FakeDesktop>,
+    grace: Duration,
 ) -> (Arc<Daemon>, SocketAddr) {
     let dir = temp_dir();
     let daemon = Arc::new(
@@ -192,7 +203,8 @@ async fn start_with(
             Registry::new(dir.join("devices.json")),
             "desktop".into(),
         )
-        .with_desktop(desktop),
+        .with_desktop(desktop)
+        .with_presence_grace(grace),
     );
     daemon.set_pairing(approver.is_some());
     let approver = approver.unwrap_or_else(|| self::approver(Arc::default(), false));
@@ -476,7 +488,12 @@ impl Phone {
 /// A daemon with a fake desktop, in pairing mode.
 async fn clipboard_desktop() -> (Arc<Daemon>, Arc<FakeDesktop>, SocketAddr) {
     let fake = Arc::new(FakeDesktop::default());
-    let (desktop, addr) = start_with(Some(approver(Arc::default(), true)), fake.clone()).await;
+    let (desktop, addr) = start_with(
+        Some(approver(Arc::default(), true)),
+        fake.clone(),
+        presence::GRACE,
+    )
+    .await;
     (desktop, fake, addr)
 }
 
@@ -1042,6 +1059,15 @@ impl NotifyingDesktop {
     }
 
     async fn start_with(window: Duration, screen: Arc<FakeDesktop>) -> Option<Self> {
+        Self::start_grace(window, screen, presence::GRACE).await
+    }
+
+    /// Also shortens the presence lock's grace.
+    async fn start_grace(
+        window: Duration,
+        screen: Arc<FakeDesktop>,
+        grace: Duration,
+    ) -> Option<Self> {
         let Some(bus) = Bus::start() else {
             eprintln!("dbus-daemon not installed; skipping");
             return None;
@@ -1069,7 +1095,8 @@ impl NotifyingDesktop {
                 Registry::new(dir.join("devices.json")),
                 "desktop".into(),
             )
-            .with_desktop(screen),
+            .with_desktop(screen)
+            .with_presence_grace(grace),
         );
         let (served, approver) = omnilinkd::dbus::serve(desktop.clone(), bus.connect(), window)
             .await
@@ -3032,4 +3059,197 @@ async fn agent_task_ends_fail_and_outlive_their_session() {
     phone.reconnect(addr).await;
     assert_eq!(phone.conn.agent_tasks, task_state(false, "unsupported"));
     task_refused(&mut phone, "Hi").await;
+}
+
+/// Short, but long enough for a loopback reconnect in a debug build.
+const GRACE: Duration = Duration::from_millis(500);
+
+/// A daemon with a short presence grace and a phone paired with it, not
+/// connected.
+async fn presence_desktop() -> (
+    Arc<Daemon>,
+    Arc<FakeDesktop>,
+    SocketAddr,
+    Identity,
+    Registry,
+) {
+    let fake = Arc::new(FakeDesktop::default());
+    let (desktop, addr) =
+        start_with(Some(approver(Arc::default(), true)), fake.clone(), GRACE).await;
+    let (identity, registry) = phone();
+    let mut conn = Connection::connect(&identity, "phone", addr).await.unwrap();
+    assert!(conn.pair(&registry, |_| async { true }).await.unwrap());
+    (desktop, fake, addr, identity, registry)
+}
+
+async fn session(identity: &Identity, registry: &Registry, addr: SocketAddr) -> Connection {
+    let mut conn = Connection::connect(identity, "phone", addr).await.unwrap();
+    conn.open_session(registry).await.unwrap();
+    conn
+}
+
+fn screen_locks(fake: &FakeDesktop) -> usize {
+    fake.screen_locks.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Drops the session and waits until the daemon has noticed.
+async fn leave(desktop: &Daemon, conn: Connection) {
+    let mut events = desktop.subscribe();
+    drop(conn);
+    while next_event(&mut events).await != Event::DevicesChanged {}
+    assert!(desktop.connected().is_empty());
+}
+
+/// Waits past the grace and asserts nothing was locked.
+async fn no_lock(fake: &FakeDesktop, events: &mut tokio::sync::broadcast::Receiver<Event>) {
+    tokio::time::sleep(GRACE * 3).await;
+    assert_eq!(screen_locks(fake), 0);
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, Event::PresenceLocked(_)), "{event:?}");
+    }
+}
+
+#[tokio::test]
+async fn presence_lock_locks_once_the_phone_is_gone() {
+    let (desktop, fake, addr, identity, registry) = presence_desktop().await;
+    let id = identity.device_id.as_str();
+    assert_eq!(desktop.registry.presence_lock(id), Some(false));
+    assert!(presence::set(&desktop, id, true).unwrap());
+    assert!(!presence::set(&desktop, "nobody", true).unwrap());
+
+    // Seen in a session with the setting on, then gone: locked after the
+    // grace, once, and announced.
+    let conn = session(&identity, &registry, addr).await;
+    let mut events = desktop.subscribe();
+    leave(&desktop, conn).await;
+    assert_eq!(screen_locks(&fake), 0);
+    let locked = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Event::PresenceLocked(id) = events.recv().await.unwrap() {
+                return id;
+            }
+        }
+    })
+    .await
+    .expect("not locked");
+    assert_eq!(locked, id);
+    assert_eq!(screen_locks(&fake), 1);
+    tokio::time::sleep(GRACE * 2).await;
+    assert_eq!(screen_locks(&fake), 1);
+}
+
+#[tokio::test]
+async fn presence_lock_waits_out_a_reconnect() {
+    let (desktop, fake, addr, identity, registry) = presence_desktop().await;
+    let id = identity.device_id.as_str();
+    presence::set(&desktop, id, true).unwrap();
+    let mut events = desktop.subscribe();
+
+    // Back within the grace: nothing.
+    let conn = session(&identity, &registry, addr).await;
+    leave(&desktop, conn).await;
+    let conn = session(&identity, &registry, addr).await;
+    no_lock(&fake, &mut events).await;
+
+    // A newer connection replacing the older one is no leaving either.
+    let newer = session(&identity, &registry, addr).await;
+    drop(conn);
+    no_lock(&fake, &mut events).await;
+    assert_eq!(desktop.connected().len(), 1);
+
+    // Still armed by the new session.
+    leave(&desktop, newer).await;
+    tokio::time::sleep(GRACE * 3).await;
+    assert_eq!(screen_locks(&fake), 1);
+}
+
+#[tokio::test]
+async fn presence_lock_needs_the_setting_and_a_phone_seen_with_it() {
+    let (desktop, fake, addr, identity, registry) = presence_desktop().await;
+    let id = identity.device_id.as_str();
+    let mut events = desktop.subscribe();
+
+    // Off (the default).
+    let conn = session(&identity, &registry, addr).await;
+    leave(&desktop, conn).await;
+    no_lock(&fake, &mut events).await;
+
+    // Turned on while the phone is away: not seen since, so it never locks.
+    let conn = session(&identity, &registry, addr).await;
+    leave(&desktop, conn).await;
+    presence::set(&desktop, id, true).unwrap();
+    no_lock(&fake, &mut events).await;
+
+    // Turned off while a lock is pending cancels it.
+    let conn = session(&identity, &registry, addr).await;
+    leave(&desktop, conn).await;
+    presence::set(&desktop, id, false).unwrap();
+    no_lock(&fake, &mut events).await;
+
+    // So does unpairing.
+    presence::set(&desktop, id, true).unwrap();
+    let conn = session(&identity, &registry, addr).await;
+    leave(&desktop, conn).await;
+    assert!(desktop.unpair(id).unwrap());
+    no_lock(&fake, &mut events).await;
+}
+
+#[tokio::test]
+async fn presence_lock_skips_a_locked_screen() {
+    let (desktop, fake, addr, identity, registry) = presence_desktop().await;
+    presence::set(&desktop, &identity.device_id, true).unwrap();
+    let mut events = desktop.subscribe();
+    fake.lock(true);
+    let conn = session(&identity, &registry, addr).await;
+    leave(&desktop, conn).await;
+    no_lock(&fake, &mut events).await;
+}
+
+#[tokio::test]
+async fn presence_lock_over_dbus() {
+    let fake = Arc::new(FakeDesktop::default());
+    let window = Duration::from_secs(30);
+    let Some(desktop) = NotifyingDesktop::start_grace(window, fake.clone(), GRACE).await else {
+        return;
+    };
+    let phone = desktop.phone().await;
+    let client = &desktop.client;
+    let id = phone.id.as_str();
+    let presence_lock = async |id: &str| -> zbus::Result<bool> {
+        call(client, "PresenceLock", &id)
+            .await?
+            .body()
+            .deserialize()
+    };
+
+    // Off by default; set, it is saved in the registry and read back.
+    assert!(!presence_lock(id).await.unwrap());
+    let status = omnilinkd::status::query(Some(client)).await;
+    assert_eq!(status["phones"][0]["presence_lock"], false);
+    call(client, "SetPresenceLock", &(id, true)).await.unwrap();
+    assert!(presence_lock(id).await.unwrap());
+    assert_eq!(desktop.daemon.registry.presence_lock(id), Some(true));
+    let status = omnilinkd::status::query(Some(client)).await;
+    assert_eq!(status["phones"][0]["presence_lock"], true);
+
+    // Unknown devices: InvalidArgs, nothing saved.
+    let invalid = "org.freedesktop.DBus.Error.InvalidArgs";
+    let error = presence_lock("nobody").await.unwrap_err();
+    assert!(error.to_string().starts_with(invalid), "{error}");
+    let error = call(client, "SetPresenceLock", &("nobody", true))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with(invalid), "{error}");
+    assert_eq!(desktop.daemon.registry.presence_lock("nobody"), None);
+
+    // Turned on while connected counts as seen: leaving locks, signalled.
+    let rule = format!("type='signal',interface='{IFACE}',member='PresenceLocked'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), client, None)
+        .await
+        .unwrap();
+    leave(&desktop.daemon, phone.conn).await;
+    let locked = signal(&mut signals, "PresenceLocked").await;
+    let locked: String = locked.body().deserialize().unwrap();
+    assert_eq!(locked, id);
+    assert_eq!(screen_locks(&fake), 1);
 }

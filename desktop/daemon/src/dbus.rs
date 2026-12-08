@@ -18,6 +18,7 @@ use crate::{
     input, link,
     notify::{self, Reply},
     pairing::Prompt,
+    presence,
     server::{Approver, Daemon, Event},
     tasks, wire,
 };
@@ -159,6 +160,23 @@ impl Api {
     /// (false when not connected).
     fn clipboard(&self, id: &str) -> bool {
         self.daemon.clipboard.enabled(id)
+    }
+
+    /// Whether the device locks this computer when it leaves (feature 3.6).
+    /// InvalidArgs for a device not paired.
+    fn presence_lock(&self, id: &str) -> fdo::Result<bool> {
+        let on = self.daemon.registry.presence_lock(id);
+        on.ok_or_else(|| fdo::Error::InvalidArgs(format!("no paired device {id}")))
+    }
+
+    /// Turns the presence lock on or off for a paired device (InvalidArgs
+    /// otherwise). Off cancels a pending lock.
+    fn set_presence_lock(&self, id: &str, on: bool) -> fdo::Result<()> {
+        match presence::set(&self.daemon, id, on) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
+            Err(error) => Err(failed(error)),
+        }
     }
 
     /// Whether the device may move the pointer and press keys here
@@ -345,6 +363,10 @@ impl Api {
     /// never goes over D-Bus.
     #[zbus(signal)]
     async fn link_opened(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
+
+    /// The device left and the presence lock locked the screen.
+    #[zbus(signal)]
+    async fn presence_locked(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
 }
 
 fn battery_args(reading: Option<Reading>) -> (bool, u32, bool) {
@@ -510,6 +532,7 @@ async fn forward(
             Ok(Event::AgentTaskActive(id, active)) => {
                 Api::agent_task_active(&emitter, &id, active).await
             }
+            Ok(Event::PresenceLocked(id)) => Api::presence_locked(&emitter, &id).await,
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
             Ok(Event::TransferProgress {
                 transfer_id,

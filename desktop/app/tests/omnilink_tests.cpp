@@ -36,6 +36,7 @@ public:
     bool controlling = false;
     QMap<QString, bool> tasks{{"aaaa", false}, {"bbbb", true}};
     bool agentTask = false;
+    QMap<QString, bool> presence{{"aaaa", false}, {"bbbb", true}};
 
 public slots:
     QList<Device> Devices() { return {{"aaaa", "Pixel", true}, {"bbbb", "Tablet", false}}; }
@@ -68,6 +69,17 @@ public slots:
             sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
         else
             tasks[id] = on;
+    }
+    bool PresenceLock(const QString &id) {
+        if (!presence.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        return presence.value(id);
+    }
+    void SetPresenceLock(const QString &id, bool on) {
+        if (!presence.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        else
+            presence[id] = on;
     }
     void SetPairing(bool on) { m_pairing = on; }
     void AnswerPairing(const QString &request, bool accept) { answer = request + (accept ? ":yes" : ":no"); }
@@ -183,6 +195,18 @@ private slots:
         QTRY_VERIFY(!daemon.phones()[0].toMap()["agentTask"].toBool());
         service->emitSignal("AgentTaskActive", {"aaaa", true});
         QTRY_VERIFY(daemon.phones()[0].toMap()["agentTask"].toBool());
+
+        // The presence lock is read for every phone, connected or not.
+        QVERIFY(!pixel["presenceLock"].toBool());
+        QVERIFY(daemon.phones()[1].toMap()["presenceLock"].toBool());
+
+        // SetPresenceLock: saved, then read back; an unknown phone is refused.
+        QCOMPARE(daemon.setPresenceLock("aaaa", true), QString());
+        QVERIFY(service->fake.presence["aaaa"]);
+        QVERIFY(daemon.phones()[0].toMap()["presenceLock"].toBool());
+        QCOMPARE(daemon.setPresenceLock("zzzz", true), QString("no paired device zzzz"));
+        QCOMPARE(daemon.setPresenceLock("aaaa", false), QString());
+        QVERIFY(!daemon.phones()[0].toMap()["presenceLock"].toBool());
 
         // Battery updates come from the signal.
         service->emitSignal("BatteryChanged", {"aaaa", true, 56u, true});

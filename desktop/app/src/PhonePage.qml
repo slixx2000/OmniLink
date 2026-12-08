@@ -48,6 +48,8 @@ Item {
     property string tasksError: ""
     readonly property bool agentTasks: !!phone && phone.agentTasks
     readonly property bool agentTask: !!phone && phone.agentTask
+    property string presenceError: ""
+    readonly property bool presenceLock: !!phone && phone.presenceLock
     // Local: the phone reports nothing. It stops by itself after 2 minutes.
     property bool ringing: false
     onConnectedChanged: if (!connected) ringing = false
@@ -264,6 +266,42 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: page.ringError
+        color: theme.error
+        font.pixelSize: 13
+      }
+    }
+
+    Section { label: qsTr("presence lock") }
+    Card {
+      spacing: 8
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        Mono {
+          Layout.fillWidth: true
+          wrapMode: Text.Wrap
+          text: qsTr("Lock this computer when the phone leaves")
+        }
+        Switch {
+          id: presenceSwitch
+          checked: page.presenceLock
+          Accessible.name: qsTr("Lock this computer when the phone leaves")
+          onToggled: {
+            page.presenceError = daemon.setPresenceLock(page.phone.id, checked)
+            // Back to the daemon's word, whether or not it took.
+            checked = Qt.binding(function() { return page.presenceLock })
+          }
+        }
+      }
+      Body {
+        font.pixelSize: 13
+        text: qsTr("Locks about a minute after the phone goes out of reach. It never unlocks.")
+      }
+      Mono {
+        visible: page.presenceError !== ""
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: page.presenceError
         color: theme.error
         font.pixelSize: 13
       }

@@ -7,8 +7,8 @@
 //! first connected phone; the tooltip lists every paired one. `phones` (absent
 //! when stopped) lists every paired phone with its id, connection, battery,
 //! clipboard sync, remote input setting, whether it is controlling this
-//! computer now, agent task setting and whether an agent task it started
-//! runs, for richer clients such as the Omarchy popup.
+//! computer now, agent task setting, whether an agent task it started
+//! runs and presence lock, for richer clients such as the Omarchy popup.
 
 use crate::{battery::Reading, dbus};
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ pub struct Phone {
     pub controlling: bool,
     pub agent_tasks: bool,
     pub agent_task: bool,
+    pub presence_lock: bool,
 }
 
 /// Asks the daemon on `bus`; no bus or no daemon gives `class: stopped`.
@@ -65,6 +66,13 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
             Ok(reply) => reply.body().deserialize().unwrap_or(false),
             Err(_) => false,
         };
+        let presence_lock = match bus
+            .call_method(dest, path, iface, "PresenceLock", &id)
+            .await
+        {
+            Ok(reply) => reply.body().deserialize().unwrap_or(false),
+            Err(_) => false,
+        };
         let agent_tasks = match bus.call_method(dest, path, iface, "AgentTasks", &id).await {
             Ok(reply) => reply.body().deserialize().unwrap_or(false),
             Err(_) => false,
@@ -79,6 +87,7 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
             controlling,
             agent_tasks,
             agent_task,
+            presence_lock,
         });
     }
     Ok(phones)
@@ -102,6 +111,7 @@ pub fn render(phones: Option<&[Phone]>) -> Value {
                     "controlling": phone.controlling,
                     "agent_tasks": phone.agent_tasks,
                     "agent_task": phone.agent_task,
+                    "presence_lock": phone.presence_lock,
                 })
             })
             .collect();
@@ -157,6 +167,7 @@ mod tests {
             controlling: connected,
             agent_tasks: connected,
             agent_task: !connected,
+            presence_lock: !connected,
         }
     }
 
@@ -210,10 +221,12 @@ mod tests {
             json!([
                 {"id": "id-Old", "name": "Old", "connected": false, "percentage": null,
                  "charging": false, "clipboard": false, "remote_input": true,
-                 "controlling": false, "agent_tasks": false, "agent_task": true},
+                 "controlling": false, "agent_tasks": false, "agent_task": true,
+                 "presence_lock": true},
                 {"id": "id-Pixel", "name": "Pixel", "connected": true, "percentage": 85,
                  "charging": true, "clipboard": true, "remote_input": false,
-                 "controlling": true, "agent_tasks": true, "agent_task": false},
+                 "controlling": true, "agent_tasks": true, "agent_task": false,
+                 "presence_lock": false},
             ])
         );
     }
