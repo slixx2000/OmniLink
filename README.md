@@ -14,7 +14,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Links, both ways | "Open on computer" in the share menu | `omnilinkd send-link`, bar popup |
 | Files, both ways, resumable | share menu, Files page, progress with Cancel | drag and drop, `send-file`, lands in Downloads |
 | Send the last screenshot | lands in Download/OmniLink | bar popup, desktop app, `send-screenshot` |
-| Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss and buttons work both ways; hidden while locked |
+| Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss, press buttons and type replies; hidden while locked |
 | Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
 | Media paused during calls (opt-in) | phone or VoIP calls, Android 12+, no permission | pauses what plays, resumes it after |
 | Find my phone | rings at full alarm volume, even on silent, Stop on the lock screen | bar popup, desktop app, `omnilinkd ring` |
@@ -25,11 +25,10 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Everything picked so far is built. The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next, in order: a low phone battery notification (3.9), transfer progress in the bar (4.1), chameleon-tongue meters (4.8) and the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 
-- Replying to phone notifications from the desktop (3.2 without the reply is done).
 - Transfer progress in the bar (4.1); the bar widget and app following the live Omarchy theme everywhere (4.4).
 - Phone as webcam (V4L2) or microphone (PipeWire) (5.1, 5.2); SMS and calls from the desktop (5.3).
 - Pairing by QR code from the desktop app, for networks that block mDNS.

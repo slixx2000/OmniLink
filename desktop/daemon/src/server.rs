@@ -630,6 +630,11 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
         notifications::dismissed(daemon, peer_id, wire::unpack(envelope)?).await?;
         return Ok(true);
     }
+    if kind == v1::NotificationReplied::full_name() {
+        // One that comes too late is ignored.
+        notifications::replied(daemon, peer_id, &envelope.request_id, Ok(()));
+        return Ok(true);
+    }
     if kind == v1::FileOffer::full_name() {
         let offer = wire::unpack(envelope)?;
         files::offered(daemon, peer_id, &envelope.message_id, offer).await?;
@@ -674,7 +679,11 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     // Never answered, or two peers could trade Errors forever.
     if kind == v1::Error::full_name() {
-        files::error(daemon, peer_id, envelope);
+        let reason = wire::unpack::<v1::Error>(envelope).map(|error| error.message);
+        let reason = Err(reason.unwrap_or_default());
+        if !notifications::replied(daemon, peer_id, &envelope.request_id, reason) {
+            files::error(daemon, peer_id, envelope);
+        }
         return Ok(true);
     }
     Ok(false)

@@ -81,7 +81,7 @@ import kotlinx.coroutines.withContext
  */
 enum class Plugin(val key: String, val glyph: String, val title: String, val blurb: String, val switchable: Boolean) {
     CLIPBOARD("clipboard", "[]", "Clipboard sync", "Copy on one device, paste on the other.", true),
-    NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer.", true),
+    NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer, with replies.", true),
     MEDIA("media", "|>", "Media control", "Play, pause and skip the computer's music from this phone.", true),
     CALLS("calls", "||", "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
     AGENTS("agents", "*", "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),

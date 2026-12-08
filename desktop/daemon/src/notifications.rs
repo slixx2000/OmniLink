@@ -6,7 +6,10 @@
 //! `image-path` file, actions keyed "a<index>"); a repeated key replaces its
 //! card. The phone's `NotificationDismissed` closes the card. The user
 //! dismissing a card sends `NotificationDismissed` to the phone, pressing an
-//! action `NotificationActionInvoked`. While the screen is locked a card
+//! action `NotificationActionInvoked`. A notification that takes a reply has
+//! that as its first button (keyed "r<index>") where the desktop can ask for
+//! text (`Desktop::ask`): the typed line goes out as `NotificationReply`, and
+//! if the phone does not confirm it the user is told. While the screen is locked a card
 //! says only "<app>: new notification". A device's cards are closed when its
 //! session ends. Nothing about notifications goes over the daemon's D-Bus API.
 //!
@@ -30,6 +33,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+use tokio::{sync::oneshot, time::timeout};
 use tracing::{debug, info, warn};
 
 /// Title and text longer than this are cut, with an ellipsis.
@@ -39,7 +43,11 @@ const MAX_LABEL: usize = 256;
 const MAX_KEY: usize = 1024;
 /// A larger icon, or one that is not a PNG, is left out.
 pub const MAX_ICON: usize = 64 * 1024;
-/// Further actions are left out.
+/// A longer reply is not sent; the phone counts UTF-16 code units.
+pub const MAX_REPLY: usize = 4096;
+/// How long the phone has to confirm a reply.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Further buttons, the reply's included, are left out.
 pub const MAX_ACTIONS: usize = 3;
 /// Notifications a device may post per second; more are dropped.
 pub const MAX_PER_SECOND: u32 = 20;
@@ -50,9 +58,14 @@ pub const UNSEEN: Duration = Duration::from_secs(1);
 const DISMISSED_BY_USER: u32 = 2;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// What the phone said about a reply; the error is its reason.
+type Outcome = Result<(), String>;
+
 struct Card {
     device: String,
     key: String,
+    /// The card's summary, to say what is being replied to.
+    title: String,
     posted: Instant,
     /// Posted without its content (screen locked): dismissing it on the
     /// desktop does not dismiss what the user never saw.
@@ -69,6 +82,8 @@ pub struct Notifications {
     cards: Mutex<HashMap<u32, Card>>,
     /// Device → (start of its current second, notifications in it).
     rate: Mutex<HashMap<String, (Instant, u32)>>,
+    /// Replies the phone has not confirmed yet: message id → device, outcome.
+    replies: Mutex<HashMap<String, (String, oneshot::Sender<Outcome>)>>,
 }
 
 impl Notifications {
@@ -130,19 +145,17 @@ pub async fn received(
     };
     let app_name = truncate(app_name, MAX_LABEL);
     let private = daemon.desktop.locked().await;
+    let reply = message.reply.filter(|_| daemon.desktop.can_ask());
+    let buttons = buttons(reply.as_ref(), &message.actions);
     let (summary, body, actions) = if private {
         let summary = format!("{app_name}: new notification");
         (summary, String::new(), Vec::new())
     } else if message.title.is_empty() {
         let body = escape(&truncate(&message.text, MAX_TEXT));
-        (app_name.clone(), body, actions(&message.actions))
+        (app_name.clone(), body, buttons)
     } else {
         let body = escape(&truncate(&message.text, MAX_TEXT));
-        (
-            truncate(&message.title, MAX_TEXT),
-            body,
-            actions(&message.actions),
-        )
+        (truncate(&message.title, MAX_TEXT), body, buttons)
     };
     let image = icon(&*daemon.desktop, &message.icon_png);
     let app = format!("{app_name} · {device}");
@@ -161,6 +174,7 @@ pub async fn received(
     let card = Card {
         device: device_id.into(),
         key,
+        title: summary,
         posted: Instant::now(),
         private,
     };
@@ -198,6 +212,9 @@ pub async fn dismissed(
 pub fn forget(daemon: &Daemon, device_id: &str) {
     let state = &daemon.notifications;
     state.rate.lock().unwrap().remove(device_id);
+    let mut replies = state.replies.lock().unwrap();
+    replies.retain(|_, (device, _)| device != device_id);
+    drop(replies);
     let mut ids = Vec::new();
     state.cards.lock().unwrap().retain(|id, card| {
         let ours = card.device == device_id;
@@ -225,6 +242,16 @@ async fn follow(daemon: Arc<Daemon>, bus: zbus::Connection) {
     };
     while let Some(reply) = replies.next().await {
         let (id, index) = match &reply {
+            Reply::Action(id, action) if action.starts_with('r') => {
+                let Ok(index) = action[1..].parse() else {
+                    continue;
+                };
+                let card = daemon.notifications.cards.lock().unwrap().remove(id);
+                if let Some(card) = card {
+                    tokio::spawn(ask_reply(daemon.clone(), bus.clone(), card, index));
+                }
+                continue;
+            }
             Reply::Action(id, action) => {
                 let index = action.strip_prefix('a').and_then(|n| n.parse().ok());
                 // Not one of ours: if the card closes, that counts.
@@ -263,15 +290,88 @@ async fn follow(daemon: Arc<Daemon>, bus: zbus::Connection) {
     }
 }
 
-/// Up to three buttons, keyed by the phone's index.
-fn actions(actions: &[v1::NotificationAction]) -> Vec<String> {
-    actions
-        .iter()
-        .filter(|action| !action.title.is_empty())
+/// Asks the user for a reply to `card` and sends it. If it does not get
+/// through, the user is told, with what they typed.
+async fn ask_reply(daemon: Arc<Daemon>, bus: zbus::Connection, card: Card, index: u32) {
+    let question = format!("Reply to {}", truncate(&card.title, MAX_LABEL));
+    let text = match daemon.desktop.ask(&question).await {
+        Ok(Some(text)) => text,
+        Ok(None) => return,
+        Err(error) => return warn!("could not ask for a reply: {error:#}"),
+    };
+    let Err(error) = send_reply(&daemon, &card, index, &text).await else {
+        return info!(peer = %card.device, "reply handed to the phone's app");
+    };
+    warn!(peer = %card.device, "reply not confirmed: {error:#}");
+    let summary = format!("Reply to {} may not have been sent", card.title);
+    let mut body = escape(&error.to_string());
+    if !daemon.desktop.locked().await {
+        body += &format!("\nYou wrote: {}", escape(&truncate(&text, MAX_TEXT)));
+    }
+    if let Err(error) = notify::reply_failed(&bus, &summary, &body).await {
+        warn!("could not say that a reply failed: {error}");
+    }
+}
+
+async fn send_reply(daemon: &Daemon, card: &Card, index: u32, text: &str) -> Result<()> {
+    let length = text.encode_utf16().count();
+    ensure!(
+        length <= MAX_REPLY,
+        "It is over {MAX_REPLY} characters long."
+    );
+    let message = v1::NotificationReply {
+        key: card.key.clone(),
+        index,
+        text: text.into(),
+    };
+    let envelope = wire::pack(&daemon.identity.device_id, "", &message);
+    let id = envelope.message_id.clone();
+    let (sender, outcome) = oneshot::channel();
+    let replies = &daemon.notifications.replies;
+    let waiting = (card.device.clone(), sender);
+    replies.lock().unwrap().insert(id.clone(), waiting);
+    let outcome = async {
+        let queued = daemon.queue(&card.device, envelope).await;
+        queued.context("The phone is not connected.")?;
+        let outcome = outcome.await.context("The phone disconnected.")?;
+        outcome.map_err(|reason| anyhow::anyhow!("The phone refused it: {reason}"))
+    };
+    let outcome = timeout(REPLY_TIMEOUT, outcome).await;
+    replies.lock().unwrap().remove(&id);
+    outcome.context("The phone did not confirm it.")?
+}
+
+/// The device's answer to the `NotificationReply` with id `request_id`.
+/// False if it answers no reply of ours.
+pub fn replied(daemon: &Daemon, device_id: &str, request_id: &str, outcome: Outcome) -> bool {
+    let mut replies = daemon.notifications.replies.lock().unwrap();
+    if replies
+        .get(request_id)
+        .is_none_or(|(device, _)| device != device_id)
+    {
+        return false;
+    }
+    if let Some((_, sender)) = replies.remove(request_id) {
+        let _ = sender.send(outcome);
+    }
+    true
+}
+
+/// Up to three buttons keyed by the phone's index, the reply's first.
+fn buttons(
+    reply: Option<&v1::NotificationAction>,
+    actions: &[v1::NotificationAction],
+) -> Vec<String> {
+    let reply = reply.map(|action| ('r', action));
+    let actions = actions.iter().map(|action| ('a', action));
+    reply
+        .into_iter()
+        .chain(actions)
+        .filter(|(_, action)| !action.title.is_empty())
         .take(MAX_ACTIONS)
-        .flat_map(|action| {
+        .flat_map(|(kind, action)| {
             [
-                format!("a{}", action.index),
+                format!("{kind}{}", action.index),
                 truncate(&action.title, MAX_LABEL),
             ]
         })

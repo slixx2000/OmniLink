@@ -65,6 +65,10 @@ const UTF8_TEXT: &str = "text/plain;charset=utf-8";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 /// Omarchy's: opens the default agent in a terminal with a prompt.
 const AGENT_LAUNCHER: &str = "omarchy-agent-prompt";
+/// Omarchy's: asks for a line of text in its menu and prints it.
+const ASK: &str = "omarchy-menu-input";
+/// A question left unanswered this long is withdrawn.
+const ASK_TIMEOUT: Duration = Duration::from_secs(600);
 
 type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -97,6 +101,15 @@ pub trait Desktop: Send + Sync {
     /// to read. None: notifications go without icons.
     fn icon_dir(&self) -> Option<PathBuf> {
         None
+    }
+    /// Whether `ask` can work here (feature 3.2). No by default.
+    fn can_ask(&self) -> bool {
+        false
+    }
+    /// Asks the user for a line of text. None when they cancel or leave it
+    /// blank.
+    fn ask<'a>(&'a self, _question: &'a str) -> Pending<'a, Result<Option<String>>> {
+        Box::pin(async { anyhow::bail!("there is no text prompt here") })
     }
     /// Whether `input` can work here (feature 3.8). No by default.
     fn input_supported(&self) -> Pending<'_, bool> {
@@ -406,6 +419,34 @@ impl Desktop for Wayland {
     fn icon_dir(&self) -> Option<PathBuf> {
         let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
         Some(PathBuf::from(runtime).join("omnilink/icons"))
+    }
+
+    fn can_ask(&self) -> bool {
+        on_path(ASK) || on_path("zenity")
+    }
+
+    /// Omarchy's menu prompt, else zenity's. Both exit with an error when
+    /// cancelled.
+    fn ask<'a>(&'a self, question: &'a str) -> Pending<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            let mut command = if on_path(ASK) {
+                let mut command = self.command(ASK);
+                command.arg(question);
+                command
+            } else {
+                let mut command = self.command("zenity");
+                // --text is markup.
+                let text = crate::notifications::escape(question);
+                command.args(["--entry", "--title=OmniLink"]);
+                command.arg(format!("--text={text}"));
+                command
+            };
+            let output = timeout(ASK_TIMEOUT, command.output())
+                .await
+                .context("nothing was typed in time")??;
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            Ok((output.status.success() && !text.is_empty()).then_some(text))
+        })
     }
 
     fn input_supported(&self) -> Pending<'_, bool> {
