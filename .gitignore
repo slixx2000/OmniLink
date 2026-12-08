@@ -9,3 +9,10 @@ local.properties
 CLAUDE.local.md
 *.jks
 *.keystore
+
+# makepkg in packages/arch
+packages/arch/src/
+packages/arch/pkg/
+packages/arch/out/
+packages/arch/omnilink/
+*.pkg.tar.zst

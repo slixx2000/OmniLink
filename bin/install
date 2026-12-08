@@ -1,20 +1,62 @@
 #!/bin/sh
-# Installs OmniLink for the current user, from a checkout (builds first) or
-# from an extracted release archive. Safe to run again: it re-points every
-# link, so it also switches between a release and a checkout.
+# Installs OmniLink for the current user, from a checkout (builds first),
+# an extracted release archive, or the Arch package (as omnilink-setup).
+# Safe to run again: it re-points every link, so it also switches between
+# a checkout, a release and the package.
 #
 #   bin/install            build (if a checkout) and install
 #   bin/install --no-build install what is already built
+#   bin/install --remove   undo all of it for this user (keeps paired phones
+#                          and settings in ~/.local/share/omnilink)
 #
-# ponytail: symlinks into this directory, not copies; the Arch package (4.5)
-# is the real install. Keep this directory where it is.
+# ponytail: a checkout or release is used in place (symlinks); keep the
+# directory where it is, or use the Arch package (packages/arch).
 set -eu
 
-ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ROOT="$(CDPATH= cd -- "$(dirname -- "$(readlink -f "$0")")/.." && pwd)"
 BIN="$HOME/.local/bin"
 APPS="$HOME/.local/share/applications"
 ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
-UNIT="$HOME/.config/systemd/user/omnilink.service.d"
+UNITS="$HOME/.config/systemd/user"
+HYPR="$HOME/.config/hypr"
+MENU="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+PLUGIN="$HOME/.config/omarchy/plugins/omnilink.phone"
+
+# Removes our links from ~/.local and the user unit (the package has its
+# own in /usr); only symlinks, never a file the user put there.
+unlink_local() {
+    for f in "$BIN/omnilinkd" "$BIN/omnilink" "$BIN/omnilink-notify" \
+        "$APPS/omnilink.desktop" "$APPS/omnilink-pair.desktop" \
+        "$ICONS/omnilink.svg" "$ICONS/omnilink-symbolic.svg"; do
+        [ -L "$f" ] && rm -f "$f"
+    done
+    if [ -L "$UNITS/omnilink.service" ]; then
+        systemctl --user disable omnilink.service >/dev/null 2>&1 || true
+        rm -f "$UNITS/omnilink.service"
+    fi
+    rm -f "$UNITS/omnilink.service.d/dev.conf"
+    rmdir "$UNITS/omnilink.service.d" 2>/dev/null || true
+    return 0
+}
+
+if [ "${1:-}" = "--remove" ]; then
+    systemctl --user disable --now omnilink.service >/dev/null 2>&1 || true
+    unlink_local
+    systemctl --user daemon-reload
+    if [ -L "$PLUGIN" ]; then
+        omarchy plugin disable omnilink.phone >/dev/null 2>&1 || true
+        rm -f "$PLUGIN"
+        omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    fi
+    if [ -f "$HYPR/bindings.lua" ]; then
+        sed -i '/^-- OmniLink keybindings/d; /hypr\.omnilink/d' "$HYPR/bindings.lua"
+        [ -L "$HYPR/omnilink.lua" ] && rm -f "$HYPR/omnilink.lua"
+        hyprctl reload >/dev/null 2>&1 || true
+    fi
+    [ -f "$MENU" ] && sed -i '/>>> OmniLink/,/<<< OmniLink/d' "$MENU"
+    echo "OmniLink removed for $USER. Paired phones and settings stay in ~/.local/share/omnilink; delete it to forget them."
+    exit 0
+fi
 
 if [ -f "$ROOT/desktop/Cargo.toml" ]; then
     if [ "${1:-}" != "--no-build" ]; then
@@ -23,27 +65,33 @@ if [ -f "$ROOT/desktop/Cargo.toml" ]; then
     fi
     DAEMON="$ROOT/desktop/target/debug/omnilinkd"
     APP="$ROOT/desktop/app/build/omnilink"
-else
+elif [ -x "$ROOT/omnilinkd" ]; then
     DAEMON="$ROOT/omnilinkd"
     APP="$ROOT/omnilink"
+else
+    DAEMON=  # the Arch package: binaries, entries, icons and unit are in /usr
 fi
 
-mkdir -p "$BIN" "$APPS" "$ICONS" "$UNIT"
-ln -sfn "$DAEMON" "$BIN/omnilinkd"
-[ -x "$APP" ] && ln -sfn "$APP" "$BIN/omnilink"
-for f in "$ROOT"/packages/desktop-entry/*.desktop; do ln -sfn "$f" "$APPS/"; done
-for f in "$ROOT"/packages/icons/hicolor/scalable/apps/*.svg; do ln -sfn "$f" "$ICONS/"; done
-
-# The unit says /usr/bin/omnilinkd (the package's path); the drop-in runs ours.
-systemctl --user link "$ROOT/packages/systemd/omnilink.service" >/dev/null
-printf '[Service]\nExecStart=\nExecStart=%%h/.local/bin/omnilinkd\n' > "$UNIT/dev.conf"
+if [ -n "$DAEMON" ]; then
+    mkdir -p "$BIN" "$APPS" "$ICONS" "$UNITS/omnilink.service.d"
+    ln -sfn "$DAEMON" "$BIN/omnilinkd"
+    [ -x "$APP" ] && ln -sfn "$APP" "$BIN/omnilink"
+    ln -sfn "$ROOT/packages/bin/omnilink-notify" "$BIN/omnilink-notify"
+    for f in "$ROOT"/packages/desktop-entry/*.desktop; do ln -sfn "$f" "$APPS/"; done
+    for f in "$ROOT"/packages/icons/hicolor/scalable/apps/*.svg; do ln -sfn "$f" "$ICONS/"; done
+    # The unit says /usr/bin/omnilinkd (the package's path); the drop-in runs ours.
+    systemctl --user link "$ROOT/packages/systemd/omnilink.service" >/dev/null
+    printf '[Service]\nExecStart=\nExecStart=%%h/.local/bin/omnilinkd\n' > "$UNITS/omnilink.service.d/dev.conf"
+else
+    unlink_local
+fi
 systemctl --user daemon-reload
 systemctl --user enable omnilink.service >/dev/null 2>&1
 systemctl --user restart omnilink.service
 
 if command -v omarchy-shell >/dev/null 2>&1; then
-    mkdir -p "$HOME/.config/omarchy/plugins"
-    ln -sfn "$ROOT/desktop/integrations/omarchy" "$HOME/.config/omarchy/plugins/omnilink.phone"
+    mkdir -p "$(dirname "$PLUGIN")"
+    ln -sfn "$ROOT/desktop/integrations/omarchy" "$PLUGIN"
     omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
     omarchy plugin list 2>/dev/null | grep -q '^omnilink.phone  *enabled' ||
         omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth >/dev/null 2>&1 || true
@@ -52,7 +100,6 @@ fi
 # Keybindings (Omarchy's Lua Hyprland config): our own file, loaded by one
 # line in the user's bindings.lua. pcall, so a removed checkout cannot break
 # their config.
-HYPR="$HOME/.config/hypr"
 if [ -f "$HYPR/bindings.lua" ]; then
     ln -sfn "$ROOT/packages/hypr/omnilink.lua" "$HYPR/omnilink.lua"
     if ! grep -q 'hypr.omnilink' "$HYPR/bindings.lua"; then
@@ -65,16 +112,14 @@ fi
 # kept between markers in the user's menu extension and replaced on every
 # run. It goes right after the opening brace: the menu's JSONC allows
 # trailing commas, so this never depends on how the user's last entry ends.
-MENU="$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
 if command -v omarchy-shell >/dev/null 2>&1; then
-    ln -sfn "$ROOT/packages/bin/omnilink-notify" "$BIN/omnilink-notify"
     mkdir -p "$(dirname "$MENU")"
     [ -s "$MENU" ] || printf '{\n}\n' > "$MENU"
     sed -i '/>>> OmniLink/,/<<< OmniLink/d' "$MENU"
     sed -i "0,/^[[:space:]]*{/r $ROOT/packages/omarchy/omarchy-menu.jsonc" "$MENU"
 fi
 
-echo "OmniLink installed: daemon running as omnilink.service ($(readlink "$BIN/omnilinkd"))."
+echo "OmniLink installed: daemon running as omnilink.service (${DAEMON:-/usr/bin/omnilinkd})."
 if command -v ufw >/dev/null 2>&1; then
     echo "If ufw is on, let phones reach the daemon: sudo ufw allow 47821/tcp comment OmniLink"
 fi

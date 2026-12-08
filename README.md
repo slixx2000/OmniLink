@@ -40,6 +40,8 @@ Add yours to the plan's backlog as `candidate` in a PR, or open an issue.
 
 ## Install
 
+**Arch package.** The nightly release also has `omnilink-git-*.pkg.tar.zst`, or build it from a checkout with `cd packages/arch && makepkg -si` (it builds the committed `HEAD`). Then, as your user, `omnilink-setup`: it starts the daemon (the systemd user service) and, on Omarchy, adds the bar widget, the Phone menu and the keybindings. To uninstall, run `omnilink-setup --remove` first, then `sudo pacman -R omnilink-git`; paired phones stay in `~/.local/share/omnilink` until you delete it.
+
 **From a release.** The [nightly release](../../releases/tag/nightly) is rebuilt from every merge to `main`: `omnilink.apk` for the phone and `omnilink-linux-x86_64.tar.gz` (built on Arch) for the computer:
 
 ```bash
@@ -49,6 +51,8 @@ tar -xzf omnilink-linux-x86_64.tar.gz -C ~/.local/share/omnilink --strip-compone
 ```
 
 **From source**, for development: clone, install the [prerequisites](#prerequisites), then `bin/install` (builds the daemon and the desktop app, links them into `~/.local/bin`, starts the systemd user service, adds the launcher entries, icons and the Omarchy bar widget). Build the phone app with `cd android && ./gradlew assembleDebug`.
+
+`bin/install --remove` undoes either of those for your user.
 
 Either way, then open **Pair a phone (OmniLink)** from the launcher, or run `omnilinkd pair`, and pair from the phone app. With `ufw` on, allow the port: `sudo ufw allow 47821/tcp comment OmniLink`.
 

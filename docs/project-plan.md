@@ -1016,8 +1016,8 @@ Picked on 2026-12-07: 2.1, 2.2, 2.5 and 2.4, built in that order.
 2.1, 2.2 and 2.5 are done. The systemd user service from 4.5 was pulled
 forward (2026-12-07): packages/systemd/omnilink.service, tied to
 graphical-session.target; the app's desktop entry
-(packages/desktop-entry/omnilink.desktop) exists, the Arch package does
-not yet. File
+(packages/desktop-entry/omnilink.desktop) exists; the Arch package
+(packages/arch) came with 4.5 on 2026-12-08. File
 transfer (2.3) was picked later the same day, so 2.4 is built on it;
 both are done (2026-12-08). Before 2.1, two foundations
 that every feature needs: an Android foreground service so the
@@ -1094,7 +1094,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
         the Qt Quick app and bar  (`docs/theming.md`)           
         widget                                                  
 
-  4.5   Clean install and removal Follow the optional-app       building
+  4.5   Clean install and removal Follow the optional-app       done    
         with desktop entry,       install pattern               
         systemd user unit, Arch                                 
         package                                                 
