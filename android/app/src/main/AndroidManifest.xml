@@ -103,6 +103,9 @@
             android:name=".CancelTransferReceiver"
             android:exported="false" />
         <receiver
+            android:name=".MediaCommandReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".BootReceiver"
             android:exported="false">
             <intent-filter>

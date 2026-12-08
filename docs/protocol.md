@@ -171,6 +171,18 @@ Either side may send `FileCancel{transfer_id}` at any time before `FileDone`; th
 - **Notifications.** Progress with Cancel in both directions (`FileCancel`), at most twice a second; "Received <name> from <computer>" opens the file, with a preview for images.
 - **Limit.** A daemon refusing a data connection closes it without a reply, which the phone cannot tell apart from an interrupted transfer.
 
+## Media control
+
+Feature 3.3 (`media.proto`): the phone controls the desktop's media player. Opt-in per device, chosen on the phone; all messages are unsolicited (empty `request_id`).
+
+- **Enabling.** Control is off for every new session until the daemon receives `MediaControl{enabled: true}`, which it answers by sending the current `MediaState` at once (also when control was already on, so the phone's resend after every `Hello` always gets a state). `MediaControl{enabled: false}` turns it off. It is off again when the session ends or the device is unpaired.
+- **State.** The daemon follows every MPRIS player on the session bus (`org.mpris.MediaPlayer2.*`, re-reading a player's properties on each of its `PropertiesChanged`, 2 s timeout per read; a player that does not answer is left out until it next reports a change). The current player is the one playing that started most recently; else the one whose playback started or stopped most recently; players that have not played since the daemon started rank below those, by bus name. `player` is the MPRIS `Identity` (the bus-name suffix when empty), `artist` is `xesam:artist` joined with ", ", `playing` means `PlaybackStatus` is `Playing`, and with `CanControl` false every `can_*` is false. `active` is false only when there is no player at all. Whenever the current state changes it goes to every device with control on, never the same state twice in a row to one device.
+- **Commands.** `MediaCommand` with control off, or with `MEDIA_ACTION_UNSPECIFIED`, gets `Error{INVALID}` and the session stays open. Otherwise the daemon calls `PlayPause`, `Play`, `Pause`, `Next` or `Previous` on the current player (2 s timeout, in the background) if it can (`CanPlay`/`CanPause` for play-pause by its current state, the matching `Can*` for the others). No player, a capability it lacks or a failing call is ignored without an error. The lock screen is not consulted: media keys work on a locked desktop too.
+
+Nothing is stored and local D-Bus clients get nothing about media.
+
+**On the phone** (`Media.kt`). A "Media control" switch per paired desktop, off by default, stored with the pairing and removed on unpair; the phone sends `MediaControl` after every `Hello` (including `false`) and on every change, and ignores `MediaState` while its switch is off. While a desktop reports an active player, the phone shows a media notification (channel "Media", low importance, visible on the lock screen) backed by a framework `MediaSession` with the title, artist, album and playing state, so the system's media controls appear in the shade and on the lock screen; it plays nothing and never takes audio focus. Previous, play/pause and next are offered only as the `can_*` flags allow, and play/pause sends `PLAY` or `PAUSE` by the current state (never `PLAY_PAUSE`). The notification and session go away when the player becomes inactive, the switch is turned off, the session ends or the desktop is unpaired. The Media control plugin page shows the same controls.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.
@@ -183,4 +195,4 @@ The pairing code has a shared test vector asserted in `desktop/daemon/src/pairin
 
 ## Not yet defined
 
-Capability negotiation beyond the version check, and every feature message other than `BatteryStatus`, the clipboard messages, `OpenUrl`, the notification messages and the file-transfer messages.
+Capability negotiation beyond the version check, and every feature message other than `BatteryStatus`, the clipboard messages, `OpenUrl`, the notification messages, the file-transfer messages and the media messages.

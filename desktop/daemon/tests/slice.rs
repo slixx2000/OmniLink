@@ -2028,3 +2028,176 @@ async fn cancel_while_hashing_offers_nothing() {
     assert!(call(&client, "CancelTransfer", &transfer).await.is_err());
     std::fs::remove_file(&file).unwrap();
 }
+
+/// Stands in for an MPRIS player: `org.mpris.MediaPlayer2.Player`, with
+/// the methods it is asked for sent down `calls`.
+struct FakePlayer {
+    status: String,
+    title: String,
+    calls: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+impl FakePlayer {
+    fn next(&self) {
+        self.calls.send("Next".into()).unwrap();
+    }
+
+    fn play_pause(&self) {
+        self.calls.send("PlayPause".into()).unwrap();
+    }
+
+    #[zbus(property)]
+    fn playback_status(&self) -> String {
+        self.status.clone()
+    }
+
+    #[zbus(property)]
+    fn metadata(&self) -> std::collections::HashMap<String, zbus::OwnedVariant> {
+        let owned = |value: zbus::Variant| value.try_into().unwrap();
+        let artists = vec!["Ann".to_string(), "Bo".into()];
+        std::collections::HashMap::from([
+            ("xesam:title".into(), owned(self.title.clone().into())),
+            ("xesam:artist".into(), owned(artists.into())),
+            ("xesam:album".into(), owned("Album".into())),
+        ])
+    }
+
+    #[zbus(property)]
+    fn can_go_next(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn can_pause(&self) -> bool {
+        true
+    }
+}
+
+/// `org.mpris.MediaPlayer2`, for the player's name.
+struct FakePlayerRoot;
+
+#[zbus::interface(name = "org.mpris.MediaPlayer2")]
+impl FakePlayerRoot {
+    #[zbus(property)]
+    fn identity(&self) -> &str {
+        "Fake Player"
+    }
+}
+
+fn media_control(enabled: bool) -> v1::MediaControl {
+    v1::MediaControl { enabled }
+}
+
+fn media_command(action: v1::MediaAction) -> v1::MediaCommand {
+    v1::MediaCommand {
+        action: action as i32,
+    }
+}
+
+#[tokio::test]
+async fn media_control_follows_the_player() {
+    let Some(bus) = Bus::start() else {
+        eprintln!("dbus-daemon not installed; skipping");
+        return;
+    };
+    let (calls, mut called) = tokio::sync::mpsc::unbounded_channel();
+    let fake = FakePlayer {
+        status: "Playing".into(),
+        title: "Song".into(),
+        calls,
+    };
+    let path = "/org/mpris/MediaPlayer2";
+    let player = bus
+        .connect()
+        .name("org.mpris.MediaPlayer2.fake")
+        .serve_at(path, fake)
+        .serve_at(path, FakePlayerRoot)
+        .build()
+        .await
+        .unwrap();
+    let (desktop, _, addr) = clipboard_desktop().await;
+    omnilinkd::media::attach(&desktop, bus.connect().build().await.unwrap());
+    let mut phone = Phone::connect(addr).await;
+    let mut other = Phone::connect(addr).await;
+
+    // Off: commands are refused, nothing is pushed.
+    phone
+        .conn
+        .send(&media_command(v1::MediaAction::Next))
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+
+    // On: the state at once (the watcher may report the player a moment
+    // after an inactive first state).
+    phone.conn.send(&media_control(true)).await.unwrap();
+    let mut state: v1::MediaState = phone.receive().await;
+    if !state.active {
+        state = phone.receive().await;
+    }
+    let expected = v1::MediaState {
+        active: true,
+        player: "Fake Player".into(),
+        title: "Song".into(),
+        artist: "Ann, Bo".into(),
+        album: "Album".into(),
+        playing: true,
+        can_play: false,
+        can_pause: true,
+        can_go_next: true,
+        can_go_previous: false,
+    };
+    assert_eq!(state, expected);
+
+    // A change on the player is pushed, to the enabled phone only.
+    let iface = player
+        .object_server()
+        .interface::<_, FakePlayer>(path)
+        .await
+        .unwrap();
+    iface.get_mut().await.title = "Next song".into();
+    let emitter = iface.signal_emitter();
+    iface.get().await.metadata_changed(emitter).await.unwrap();
+    let state: v1::MediaState = phone.receive().await;
+    assert_eq!(state.title, "Next song");
+    other.got_nothing(&desktop).await;
+
+    // Commands reach the player; one it cannot do is ignored.
+    phone.send(&media_command(v1::MediaAction::Previous)).await;
+    phone.send(&media_command(v1::MediaAction::Next)).await;
+    let call = timeout(Duration::from_secs(5), called.recv())
+        .await
+        .unwrap();
+    assert_eq!(call.unwrap(), "Next");
+    phone
+        .conn
+        .send(&media_command(v1::MediaAction::Unspecified))
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+
+    // The player going away is pushed as no player.
+    iface.get_mut().await.status = "Paused".into();
+    drop(iface);
+    drop(player);
+    let mut state: v1::MediaState = phone.receive().await;
+    while state.active {
+        state = phone.receive().await;
+    }
+    assert_eq!(state, v1::MediaState::default());
+
+    // Off again: refused, and the other phone, never on, is refused too.
+    phone.send(&media_control(false)).await;
+    phone
+        .conn
+        .send(&media_command(v1::MediaAction::PlayPause))
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    other.got_nothing(&desktop).await;
+    assert!(called.try_recv().is_err());
+}

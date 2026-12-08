@@ -1011,7 +1011,7 @@ graphical-session.target; the app's desktop entry
 (packages/desktop-entry/omnilink.desktop) exists, the Arch package does
 not yet. File
 transfer (2.3) was picked later the same day, so 2.4 is built on it;
-both are building (desktop side done, phone side in progress). Before 2.1, two foundations
+both are done (2026-12-08). Before 2.1, two foundations
 that every feature needs: an Android foreground service so the
 connection survives with the app closed, and a D-Bus API on the daemon
 with sessions that carry messages in both directions.
@@ -1036,6 +1036,10 @@ with sessions that carry messages in both directions.
 
 **Phase 3 (Milestone 3) --- what Omarchy users do not already have**
 
+Picked on 2026-12-08, with 4.2, 4.3, 4.5's Arch package, 4.6 and 4.7:
+every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
+3.5, 3.6, 3.8.
+
   ---------------------------------------------------------------------------
   \#    Feature                   Omarchy hook                  Status
   ----- ------------------------- ----------------------------- -------------
@@ -1046,22 +1050,22 @@ with sessions that carry messages in both directions.
         (reply, dismiss) sent     20.1                          
         back to phone                                           
 
-  3.3   Media control from phone  MPRIS, no per-app code        candidate
+  3.3   Media control from phone  MPRIS, no per-app code        done     
 
-  3.4   Find my phone             Menu entry, keybinding        candidate
+  3.4   Find my phone             Menu entry, keybinding        picked   
 
-  3.5   Keybindings: send         Hyprland binds calling the    candidate
+  3.5   Keybindings: send         Hyprland binds calling the    picked   
         clipboard, send file,     daemon over D-Bus             
         ring phone                                              
 
-  3.6   Presence lock: lock       `omarchy.lock`                candidate
+  3.6   Presence lock: lock       `omarchy.lock`                picked   
         desktop when phone leaves                               
         the network                                             
 
-  3.7   Pause media on incoming   MPRIS                         candidate
+  3.7   Pause media on incoming   MPRIS                         picked   
         call                                                    
 
-  3.8   Remote touchpad /         Needs explicit authorization  candidate
+  3.8   Remote touchpad /         Needs explicit authorization  picked   
         presentation remote       (section 5)                   
   ---------------------------------------------------------------------------
 
@@ -1072,10 +1076,10 @@ with sessions that carry messages in both directions.
   ----- ------------------------- ----------------------------- -------------
   4.1   Transfer progress in bar  Bar widget plugin             candidate
 
-  4.2   OmniLink entry in the     `omarchy.menu`                candidate
+  4.2   OmniLink entry in the     `omarchy.menu`                picked   
         Omarchy menu                                            
 
-  4.3   Launcher actions: pair,   Depends on unchecked item in  candidate
+  4.3   Launcher actions: pair,   Depends on unchecked item in  picked   
         send, ring                20.1                          
 
   4.4   Follow the live theme in  Theme tokens                  candidate
@@ -1087,7 +1091,7 @@ with sessions that carry messages in both directions.
         systemd user unit, Arch                                 
         package                                                 
 
-  4.6   AI agent usage on the     `omarchy.agents` bar panel    candidate
+  4.6   AI agent usage on the     `omarchy.agents` bar panel    picked   
         phone: usage, rate        and its `omarchy-agent-usage-*`
         limits, pace and prepaid  collectors; elsewhere           
         balances of the desktop's OmniLink's own collectors       
@@ -1098,7 +1102,7 @@ with sessions that carry messages in both directions.
         requested by the user                                   
         2026-12-07                                              
 
-  4.7   Agentic actions from the  `omarchy-agent-prompt`,       candidate
+  4.7   Agentic actions from the  `omarchy-agent-prompt`,       picked   
         phone: start or follow a  default agent                 
         desktop AI agent task                                   
         (needs explicit                                         

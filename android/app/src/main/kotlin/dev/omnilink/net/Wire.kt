@@ -50,6 +50,9 @@ object Types {
     const val TRANSFER_OPEN = "olp.v1.TransferOpen"
     const val FILE_DONE = "olp.v1.FileDone"
     const val FILE_CANCEL = "olp.v1.FileCancel"
+    const val MEDIA_CONTROL = "olp.v1.MediaControl"
+    const val MEDIA_STATE = "olp.v1.MediaState"
+    const val MEDIA_COMMAND = "olp.v1.MediaCommand"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

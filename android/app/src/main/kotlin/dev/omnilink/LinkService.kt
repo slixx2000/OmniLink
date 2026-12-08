@@ -110,6 +110,7 @@ class LinkService : Service() {
             app.clipboard.attach(id, link)
             app.links.attach(id, link)
             app.notifications.attach(id, link)
+            app.media.attach(id, link)
             // In this service's scope, so a transfer outlives the screen that started it.
             app.files.attach(id, link, scope)
             // E.g. the desktop refusing clipboard text or a link while its screen is locked; nothing to do but note it.

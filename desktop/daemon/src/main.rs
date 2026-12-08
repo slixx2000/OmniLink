@@ -3,7 +3,7 @@ use omnilinkd::{
     DEFAULT_PORT, clipboard, dbus, discovery,
     files::{self, What},
     identity::Identity,
-    link, notifications,
+    link, media, notifications,
     pairing::Prompt,
     registry::Registry,
     server::{self, Approver, Daemon, PAIRING_WINDOW},
@@ -289,6 +289,9 @@ async fn main() -> Result<ExitCode> {
         }
         Err(_) => dbus.as_ref().map(|(bus, _)| bus.clone()),
     };
+    if let Some((bus, _)) = &dbus {
+        media::attach(&daemon, bus.clone());
+    }
     if let Some(bus) = notify_bus {
         files::attach(&daemon, bus.clone());
         notifications::attach(&daemon, bus);
