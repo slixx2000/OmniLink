@@ -6,8 +6,9 @@
 //! (paired, none connected), `connected` or `charging`. The text shows the
 //! first connected phone; the tooltip lists every paired one. `phones` (absent
 //! when stopped) lists every paired phone with its id, connection, battery,
-//! clipboard sync, remote input setting and whether it is controlling this
-//! computer now, for richer clients such as the Omarchy popup.
+//! clipboard sync, remote input setting, whether it is controlling this
+//! computer now, agent task setting and whether an agent task it started
+//! runs, for richer clients such as the Omarchy popup.
 
 use crate::{battery::Reading, dbus};
 use serde_json::{Value, json};
@@ -23,6 +24,8 @@ pub struct Phone {
     pub clipboard: bool,
     pub remote_input: bool,
     pub controlling: bool,
+    pub agent_tasks: bool,
+    pub agent_task: bool,
 }
 
 /// Asks the daemon on `bus`; no bus or no daemon gives `class: stopped`.
@@ -40,7 +43,8 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
     let devices: Vec<(String, String, bool)> = reply.body().deserialize()?;
     let mut phones = Vec::new();
     for (id, name, connected) in devices {
-        let (mut battery, mut clipboard, mut controlling) = (None, false, false);
+        let (mut battery, mut clipboard) = (None, false);
+        let (mut controlling, mut agent_task) = (false, false);
         if connected {
             let reply = bus.call_method(dest, path, iface, "Battery", &id).await?;
             let (known, percent, charging): (bool, u32, bool) = reply.body().deserialize()?;
@@ -51,9 +55,17 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
             if let Ok(reply) = bus.call_method(dest, path, iface, "Controlling", &id).await {
                 controlling = reply.body().deserialize().unwrap_or(false);
             }
+            let running = bus.call_method(dest, path, iface, "AgentTaskRunning", &id);
+            if let Ok(reply) = running.await {
+                agent_task = reply.body().deserialize().unwrap_or(false);
+            }
         }
         // A daemon older than the setting, or a phone unpaired meanwhile: off.
         let remote_input = match bus.call_method(dest, path, iface, "RemoteInput", &id).await {
+            Ok(reply) => reply.body().deserialize().unwrap_or(false),
+            Err(_) => false,
+        };
+        let agent_tasks = match bus.call_method(dest, path, iface, "AgentTasks", &id).await {
             Ok(reply) => reply.body().deserialize().unwrap_or(false),
             Err(_) => false,
         };
@@ -65,6 +77,8 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
             clipboard,
             remote_input,
             controlling,
+            agent_tasks,
+            agent_task,
         });
     }
     Ok(phones)
@@ -86,6 +100,8 @@ pub fn render(phones: Option<&[Phone]>) -> Value {
                     "clipboard": phone.clipboard,
                     "remote_input": phone.remote_input,
                     "controlling": phone.controlling,
+                    "agent_tasks": phone.agent_tasks,
+                    "agent_task": phone.agent_task,
                 })
             })
             .collect();
@@ -139,6 +155,8 @@ mod tests {
             clipboard: connected,
             remote_input: !connected,
             controlling: connected,
+            agent_tasks: connected,
+            agent_task: !connected,
         }
     }
 
@@ -192,10 +210,10 @@ mod tests {
             json!([
                 {"id": "id-Old", "name": "Old", "connected": false, "percentage": null,
                  "charging": false, "clipboard": false, "remote_input": true,
-                 "controlling": false},
+                 "controlling": false, "agent_tasks": false, "agent_task": true},
                 {"id": "id-Pixel", "name": "Pixel", "connected": true, "percentage": 85,
                  "charging": true, "clipboard": true, "remote_input": false,
-                 "controlling": true},
+                 "controlling": true, "agent_tasks": true, "agent_task": false},
             ])
         );
     }

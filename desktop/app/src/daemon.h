@@ -83,6 +83,10 @@ public:
     // presentation keys. Each phone's entry has it as `remoteInput`, and
     // `controlling` while the phone is using it (RemoteInputActive).
     Q_INVOKABLE QString setRemoteInput(const QString &id, bool on);
+    // Agent tasks (feature 4.7): the phone may start this computer's AI agent
+    // with a prompt. Each phone's entry has it as `agentTasks`, and
+    // `agentTask` while one it started runs (AgentTaskActive).
+    Q_INVOKABLE QString setAgentTasks(const QString &id, bool on);
     // Cancels the phone's running transfer, if any.
     Q_INVOKABLE void cancelTransfer(const QString &id);
 
@@ -97,6 +101,7 @@ signals:
 private slots:
     void onBattery(const QString &id, bool known, uint percent, bool charging);
     void onRemoteInputActive(const QString &id, bool active);
+    void onAgentTaskActive(const QString &id, bool active);
     void onPairingRequested(const QString &requestId, const QString &name, const QString &code);
     void onPairingEnded(const QString &id, const QString &name, bool paired);
     void onTransferProgress(const QString &transferId, const QString &id, qulonglong done, qulonglong total);
@@ -107,6 +112,9 @@ private:
     QDBusMessage call(const QString &method, const QVariantList &arguments = {}) const;
     QVariant property(const QString &name) const;
     void setRunning(bool running);
+    // Sets one key of a phone's entry, or re-reads all for an unknown phone.
+    void setPhoneFlag(const QString &id, const QString &key, bool value);
+    QString setSetting(const QString &method, const QString &id, bool on);
     void updatePairing(bool on);
     QString startTransfer(const QString &id, const QDBusMessage &reply, const QString &name);
     // The phone's entry for `transferId`, afresh if it held another one.

@@ -24,6 +24,7 @@ pub mod pairing;
 pub mod registry;
 pub mod server;
 pub mod status;
+pub mod tasks;
 pub mod tls;
 pub mod wire;
 

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import dev.omnilink.ui.Amber
 import dev.omnilink.ui.Card
 import dev.omnilink.ui.Chevron
+import dev.omnilink.ui.Coral
 import dev.omnilink.ui.Dim
 import dev.omnilink.ui.Dot
 import dev.omnilink.ui.Field
@@ -66,6 +67,8 @@ import dev.omnilink.net.LinkState
 import dev.omnilink.protocol.v1.Agent
 import dev.omnilink.protocol.v1.MediaAction
 import dev.omnilink.protocol.v1.RemoteInputState
+import android.text.format.DateUtils
+import java.text.DateFormat
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -81,7 +84,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
     NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer.", true),
     MEDIA("media", "|>", "Media control", "Play, pause and skip the computer's music from this phone.", true),
     CALLS("calls", "||", "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
-    AGENTS("agents", "*", "AI agents", "Your AI coding agents' usage limits and balances from the computer.", true),
+    AGENTS("agents", "*", "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),
     FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
     FIND("find", "))", "Find my phone", "The computer makes this phone ring.", false),
@@ -311,14 +314,72 @@ private fun AgentsSection(app: OmniLinkApp) {
         }
         received?.usage?.agentsList?.forEach { agent -> AgentCard(agent, received.at / 1000, now) }
     }
+    AgentTaskSection(app)
     Explain(
         "how it works",
-        "With this on, a computer sends what it knows about your AI coding agents: how much of each usage limit " +
+        "With usage on, a computer sends what it knows about your AI coding agents: how much of each usage limit " +
             "is used and when it resets, prepaid balances, and today's prompts and tokens. Numbers and names only, " +
             "never prompts, code or account details. Pace compares the share used with the share of the window gone " +
             "by. The last numbers stay here and on the home-screen widget while the computer is away; turning this " +
-            "off forgets them.",
+            "off forgets them.\n\n" +
+            "A task opens in a terminal window on the computer with its default agent, exactly as if the prompt " +
+            "were typed there: the agent's own permission settings apply (Omarchy starts Claude Code in auto mode, " +
+            "which runs what it judges safe without asking). The computer decides: turn on Allow agent tasks for this " +
+            "phone there; it is off by default and never allowed while the computer is locked, so this phone has no " +
+            "switch for it. Sharing text to Ask agent on computer starts it on the first connected computer that " +
+            "allows it. You get a notification when the task's window closes.",
     )
+}
+
+/** Per computer: whether it takes agent tasks, a prompt to start one, and the tasks this phone started there. */
+@Composable
+private fun AgentTaskSection(app: OmniLinkApp) {
+    val paired by app.paired.collectAsState()
+    val links by app.linkStates.collectAsState()
+    val states by app.agentTasks.states.collectAsState()
+    val tasks by app.agentTasks.book.tasks.collectAsState()
+    if (paired.isEmpty()) return
+    SectionLabel("start a task")
+    paired.forEach { device ->
+        val state = states[device.id]
+        val status = taskStatus(state, links[device.id] is LinkState.Connected, device.name)
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(device.name, style = MaterialTheme.typography.titleSmall)
+                if (state?.allowed == true && links[device.id] is LinkState.Connected) {
+                    Dot("allowed", Mint)
+                    var prompt by rememberSaveable(device.id) { mutableStateOf("") }
+                    OutlinedTextField(
+                        value = prompt,
+                        onValueChange = { prompt = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Ask the agent…") },
+                        minLines = 3,
+                        maxLines = 8,
+                    )
+                    Button(
+                        onClick = { app.agentTasks.start(device.id, prompt); prompt = "" },
+                        enabled = validPrompt(normalizePrompt(prompt)),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small,
+                    ) { Text("start on ${device.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                } else {
+                    Text(status, color = Dim, style = MaterialTheme.typography.bodySmall)
+                }
+                tasks.filter { it.deviceId == device.id }.forEach { task ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(task.excerpt, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val color = when (task.status) {
+                            TaskStatus.STARTING, TaskStatus.LOST -> Amber
+                            TaskStatus.RUNNING, TaskStatus.DONE -> Mint
+                            TaskStatus.FAILED, TaskStatus.REFUSED -> Coral
+                        }
+                        Dot(taskLine(task), color, DateUtils.formatSameDayTime(task.startedAt, System.currentTimeMillis(), DateFormat.SHORT, DateFormat.SHORT).toString())
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -31,6 +31,8 @@ pub struct Connection {
     pub peer_id: String,
     /// What the daemon said about remote input right after its Hello.
     pub remote_input: v1::RemoteInputState,
+    /// What the daemon said about agent tasks right after that.
+    pub agent_tasks: v1::AgentTaskState,
 }
 
 impl Connection {
@@ -55,6 +57,7 @@ impl Connection {
             peer_id: fingerprint(&peer_cert),
             peer_cert,
             remote_input: Default::default(),
+            agent_tasks: Default::default(),
         })
     }
 
@@ -79,7 +82,8 @@ impl Connection {
     }
 
     /// Starts a session with an already-paired peer. The daemon follows its
-    /// Hello with `RemoteInputState`, kept in `remote_input`.
+    /// Hello with `RemoteInputState` and `AgentTaskState`, kept in
+    /// `remote_input` and `agent_tasks`.
     pub async fn open_session(&mut self, registry: &Registry) -> Result<v1::DeviceInfo> {
         ensure!(registry.is_trusted(&self.peer_id), "peer is not paired");
         let hello = v1::Hello {
@@ -93,6 +97,7 @@ impl Connection {
             "device id does not match certificate"
         );
         self.remote_input = self.receive(registry).await?;
+        self.agent_tasks = self.receive(registry).await?;
         Ok(peer)
     }
 
@@ -120,11 +125,9 @@ impl Connection {
         Ok(started.elapsed())
     }
 
-    /// Sends a message that expects no particular reply.
-    pub async fn send<M: Message + Name>(&mut self, message: &M) -> Result<()> {
-        wire::send(&mut self.stream, &self.own.device_id, "", message)
-            .await
-            .map(drop)
+    /// Sends a message that is not a reply; returns its message id.
+    pub async fn send<M: Message + Name>(&mut self, message: &M) -> Result<String> {
+        wire::send(&mut self.stream, &self.own.device_id, "", message).await
     }
 
     /// Sends a message answering the one with id `request_id`.

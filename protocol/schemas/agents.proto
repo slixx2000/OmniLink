@@ -61,3 +61,42 @@ message AgentBalance {
   // ISO 4217, e.g. "USD".
   string currency = 2;
 }
+
+// Agentic actions from the phone (feature 4.7): start a task for the
+// desktop's default AI agent. It opens in a terminal window on the desktop
+// (Omarchy's `omarchy-agent-prompt`), where the agent asks its user there
+// before acting, as it would for a typed prompt. The desktop authorizes it
+// per phone ("Allow agent tasks", off by default), like remote input.
+
+// Desktop to phone, unsolicited: right after every Hello, before anything
+// else, and whenever it changes. reason when not allowed, checked in this
+// order: "off" (the setting), "locked" (the screen is locked),
+// "unsupported" (no agent launcher on this desktop), "no-agent" (no
+// default agent chosen there).
+message AgentTaskState {
+  bool allowed = 1;
+  string reason = 2;
+}
+
+// Phone to desktop, a request: start the default agent with this prompt
+// (at most 16 KiB of UTF-8; no control characters but newline and tab).
+// Answered with AgentTaskStarted, or Error{INVALID} when not allowed, the
+// prompt is empty, too long or has control characters, or the phone
+// started another within 5 s.
+message StartAgentTask {
+  string prompt = 1;
+}
+
+message AgentTaskStarted {
+  // Names this task in AgentTaskEnded.
+  string task_id = 1;
+}
+
+// Desktop to phone, unsolicited: the agent's terminal window closed. ok
+// is false when the launcher failed to open the agent (it exited
+// non-zero within 3 s); a window the user closed later is ok, whatever its
+// exit status. Not sent for tasks whose session ended meanwhile.
+message AgentTaskEnded {
+  string task_id = 1;
+  bool ok = 2;
+}

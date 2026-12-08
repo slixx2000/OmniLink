@@ -31,7 +31,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::Command,
+    process::{Child, Command},
     time::{sleep, timeout},
 };
 use tracing::{debug, info, warn};
@@ -63,6 +63,8 @@ const FILE_TYPES: [&str; 3] = [
 ];
 const UTF8_TEXT: &str = "text/plain;charset=utf-8";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+/// Omarchy's: opens the default agent in a terminal with a prompt.
+const AGENT_LAUNCHER: &str = "omarchy-agent-prompt";
 
 type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -101,6 +103,21 @@ pub trait Desktop: Send + Sync {
     /// Injects remote input without waiting for it to take effect.
     fn input(&self, _input: Input) -> Result<()> {
         anyhow::bail!("remote input is not supported here")
+    }
+    /// Whether `start_agent` can work here (feature 4.7). No by default.
+    fn agent_supported(&self) -> Pending<'_, bool> {
+        Box::pin(async { false })
+    }
+    /// Whether a default agent is chosen for `start_agent` to open. Yes by
+    /// default.
+    fn agent_chosen(&self) -> Pending<'_, bool> {
+        Box::pin(async { true })
+    }
+    /// Starts the desktop's default AI agent with `prompt` (checked by
+    /// `tasks::validate`) in a window of its own. The child exits when that
+    /// window closes; dropping it leaves the agent running.
+    fn start_agent(&self, _prompt: &str) -> Result<Child> {
+        anyhow::bail!("there is no agent launcher here")
     }
 }
 
@@ -273,31 +290,33 @@ impl Wayland {
         output.status.success().then(|| stdout.trim().to_string())
     }
 
+    /// `command` for a program that starts an app which must outlive this
+    /// daemon, and is not killed when its child is dropped. Under systemd
+    /// (INVOCATION_ID is set for every unit) an app started here would join
+    /// this service and die when it stops or restarts, so it gets a scope of
+    /// its own. `systemd-run --scope` execs the program, so the child still
+    /// is the program and its exit status is the program's.
+    fn detached(&self, program: &str) -> Command {
+        let mut command = if std::env::var_os("INVOCATION_ID").is_some() {
+            let mut command = self.command("systemd-run");
+            let args = ["--user", "--scope", "--quiet", "--collect", "--"];
+            command.args(args).arg(program);
+            command
+        } else {
+            self.command(program)
+        };
+        command.kill_on_drop(false);
+        command
+    }
+
     /// `xdg-open arg`. `arg` is an http(s) URL or an absolute path, so never
     /// read as an option.
     async fn xdg_open(&self, arg: &OsStr) -> Result<()> {
         // xdg-open may stay until the app it started exits; then it is
         // left running (tokio reaps it) and the target counts as opened.
-        // Under systemd (INVOCATION_ID is set for every unit) a browser
-        // started here would join this service and die when it stops or
-        // restarts, so give xdg-open and what it starts a scope of their own.
-        let mut command = if std::env::var_os("INVOCATION_ID").is_some() {
-            let mut command = self.command("systemd-run");
-            command.args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "--",
-                "xdg-open",
-            ]);
-            command
-        } else {
-            self.command("xdg-open")
-        };
-        let mut child = command
+        let mut child = self
+            .detached("xdg-open")
             .arg(arg)
-            .kill_on_drop(false)
             .spawn()
             .context("xdg-open")?;
         if let Ok(status) = timeout(COMMAND_TIMEOUT, child.wait()).await {
@@ -372,6 +391,29 @@ impl Desktop for Wayland {
 
     fn input(&self, input: Input) -> Result<()> {
         self.injector.send(input)
+    }
+
+    fn agent_supported(&self) -> Pending<'_, bool> {
+        Box::pin(async { on_path(AGENT_LAUNCHER) })
+    }
+
+    fn agent_chosen(&self) -> Pending<'_, bool> {
+        // Without one, Omarchy's launcher only prints how to choose it.
+        Box::pin(async {
+            let agent = self.output("omarchy-default-agent", &[]).await;
+            agent.is_some_and(|agent| !agent.is_empty())
+        })
+    }
+
+    /// The prompt is one argument, never through a shell. The agent starts
+    /// in the home directory, as from Omarchy's own keybinding.
+    fn start_agent(&self, prompt: &str) -> Result<Child> {
+        let mut command = self.detached(AGENT_LAUNCHER);
+        command.arg(prompt);
+        if let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) {
+            command.current_dir(home);
+        }
+        command.spawn().context(AGENT_LAUNCHER)
     }
 
     fn locked(&self) -> Pending<'_, bool> {

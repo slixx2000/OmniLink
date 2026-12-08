@@ -34,6 +34,8 @@ public:
     QStringList rung;
     QMap<QString, bool> remote{{"aaaa", false}, {"bbbb", true}};
     bool controlling = false;
+    QMap<QString, bool> tasks{{"aaaa", false}, {"bbbb", true}};
+    bool agentTask = false;
 
 public slots:
     QList<Device> Devices() { return {{"aaaa", "Pixel", true}, {"bbbb", "Tablet", false}}; }
@@ -54,6 +56,18 @@ public slots:
             sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
         else
             remote[id] = on;
+    }
+    bool AgentTaskRunning(const QString &id) { return id == "aaaa" && agentTask; }
+    bool AgentTasks(const QString &id) {
+        if (!tasks.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        return tasks.value(id);
+    }
+    void SetAgentTasks(const QString &id, bool on) {
+        if (!tasks.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        else
+            tasks[id] = on;
     }
     void SetPairing(bool on) { m_pairing = on; }
     void AnswerPairing(const QString &request, bool accept) { answer = request + (accept ? ":yes" : ":no"); }
@@ -151,6 +165,24 @@ private slots:
         service->fake.controlling = false;
         service->emitSignal("RemoteInputActive", {"aaaa", false});
         QTRY_VERIFY(!daemon.phones()[0].toMap()["controlling"].toBool());
+
+        // Agent tasks: the setting like remote input's, the running state
+        // read with the phones and then followed by the signal.
+        QVERIFY(!pixel["agentTasks"].toBool());
+        QVERIFY(daemon.phones()[1].toMap()["agentTasks"].toBool());
+        QCOMPARE(daemon.setAgentTasks("aaaa", true), QString());
+        QVERIFY(service->fake.tasks["aaaa"]);
+        QVERIFY(daemon.phones()[0].toMap()["agentTasks"].toBool());
+        QCOMPARE(daemon.setAgentTasks("zzzz", true), QString("no paired device zzzz"));
+        QVERIFY(!pixel["agentTask"].toBool());
+        service->fake.agentTask = true;
+        daemon.refresh();
+        QVERIFY(daemon.phones()[0].toMap()["agentTask"].toBool());
+        service->fake.agentTask = false;
+        service->emitSignal("AgentTaskActive", {"aaaa", false});
+        QTRY_VERIFY(!daemon.phones()[0].toMap()["agentTask"].toBool());
+        service->emitSignal("AgentTaskActive", {"aaaa", true});
+        QTRY_VERIFY(daemon.phones()[0].toMap()["agentTask"].toBool());
 
         // Battery updates come from the signal.
         service->emitSignal("BatteryChanged", {"aaaa", true, 56u, true});
