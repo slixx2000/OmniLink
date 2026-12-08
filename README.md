@@ -25,7 +25,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next: the presence lock's phone test (3.6, built in PR #6). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Everything picked so far is built. The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 

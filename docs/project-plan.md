@@ -1066,7 +1066,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
         clipboard, send file,     daemon over D-Bus             
         ring phone                                              
 
-  3.6   Presence lock: lock       `omarchy.lock`                built, device test pending
+  3.6   Presence lock: lock       `omarchy.lock`                done     
         desktop when phone leaves                               
         the network                                             
 
