@@ -2,9 +2,58 @@
 
 Secure, local-first integration between a Linux computer and an Android phone: discovery, pairing, file sharing, synchronization and remote control, with no account or cloud service. Omarchy / Arch Linux is the first-class desktop target.
 
-**Status:** Phase 2 (first useful features). A phone and a computer find each other, pair by comparing a 6-digit code and stay connected over an encrypted link, with the app closed. Built on that: the phone's battery in the Omarchy bar, opt-in clipboard sync in both directions, sending links either way, file transfer both ways (being built; the phone side is in progress), and opt-in phone notifications on the desktop (dismissing and buttons work both ways). A desktop app shows it all. See [docs/project-plan.md](docs/project-plan.md) for the plan and feature backlog, and [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+A phone and a computer on the same network find each other, pair by comparing a 6-digit code, and stay connected over mutually authenticated TLS 1.3 with the phone app closed. Nothing leaves your network.
 
-## Try it
+## What works today
+
+| Feature | Phone | Desktop |
+| --- | --- | --- |
+| Discovery, pairing, reconnect, unpairing | mDNS or IP address, 6-digit code | `omnilinkd pair`, notification, desktop app |
+| Phone battery and connection | sent while connected | Omarchy bar widget, desktop app, `omnilinkd status` |
+| Clipboard sync, both ways (opt-in) | send from notification, tile or share menu | follows the clipboard, skips passwords, pauses while locked |
+| Links, both ways | "Open on computer" in the share menu | `omnilinkd send-link`, bar popup |
+| Files, both ways, resumable | share menu, Files page, progress with Cancel | drag and drop, `send-file`, lands in Downloads |
+| Send the last screenshot | lands in Download/OmniLink | bar popup, desktop app, `send-screenshot` |
+| Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss and buttons work both ways; hidden while locked |
+| Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
+
+Being built: pausing the desktop's media during phone calls (3.7). Picked next, in order: find my phone (3.4), Hyprland keybindings (3.5), presence lock (3.6), remote touchpad and presentation remote (3.8), an OmniLink entry in the Omarchy menu (4.2), launcher actions (4.3), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+
+### Ideas that would be cool (not picked yet)
+
+- Replying to phone notifications from the desktop (3.2 without the reply is done).
+- Transfer progress in the bar (4.1); the bar widget and app following the live Omarchy theme everywhere (4.4).
+- Phone as webcam (V4L2) or microphone (PipeWire) (5.1, 5.2); SMS and calls from the desktop (5.3).
+- Pairing by QR code from the desktop app, for networks that block mDNS.
+- Browsing the phone's photos from the desktop, and sending a photo the moment it is taken.
+- A phone keyboard for the desktop, and a presentation remote with a laser pointer.
+- Desktop to desktop (two Omarchy machines sharing clipboard and files).
+- Low phone battery as a desktop notification; "find my phone" from the lock screen.
+- Sandboxed third-party plugins (6.1).
+
+Add yours to the plan's backlog as `candidate` in a PR, or open an issue.
+
+## Install
+
+**From a release.** The [nightly release](../../releases/tag/nightly) is rebuilt from every merge to `main`: `omnilink.apk` for the phone and `omnilink-linux-x86_64.tar.gz` (built on Arch) for the computer:
+
+```bash
+mkdir -p ~/.local/share/omnilink
+tar -xzf omnilink-linux-x86_64.tar.gz -C ~/.local/share/omnilink --strip-components=1
+~/.local/share/omnilink/bin/install
+```
+
+**From source**, for development: clone, install the [prerequisites](#prerequisites), then `bin/install` (builds the daemon and the desktop app, links them into `~/.local/bin`, starts the systemd user service, adds the launcher entries, icons and the Omarchy bar widget). Build the phone app with `cd android && ./gradlew assembleDebug`.
+
+Either way, then open **Pair a phone (OmniLink)** from the launcher, or run `omnilinkd pair`, and pair from the phone app. With `ufw` on, allow the port: `sudo ufw allow 47821/tcp comment OmniLink`.
+
+Working on OmniLink? Read [CONTRIBUTING.md](CONTRIBUTING.md): branches, pull requests, and working with Claude Code.
+
+See [docs/protocol.md](docs/protocol.md) for the protocol as implemented.
+
+## Using it from the terminal
+
+The commands below use `cargo run` from `desktop/`; after `bin/install`, `omnilinkd` works the same way.
 
 On the computer:
 
@@ -27,7 +76,7 @@ cargo run -p omnilinkd -- send-screenshot                   # send the newest sc
 
 ### Run it as a service
 
-The daemon is meant to run as a systemd user service tied to the graphical session (`packages/systemd/omnilink.service`). For a development install that runs the binary from this checkout:
+The daemon is meant to run as a systemd user service tied to the graphical session (`packages/systemd/omnilink.service`). `bin/install` sets this up; by hand, for a development install that runs the binary from this checkout:
 
 ```bash
 cd desktop && cargo build
@@ -106,6 +155,7 @@ omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 | `desktop/app/` | Desktop app (C++ and Qt Quick, a D-Bus client of the daemon) |
 | `desktop/integrations/omarchy/` | Omarchy shell bar widget |
 | `packages/` | systemd user service, launcher entries and icons |
+| `bin/install` | Per-user install from a checkout or a release archive |
 | `android/` | Android companion app (Kotlin, Jetpack Compose) |
 
 ## Prerequisites
@@ -113,6 +163,8 @@ omarchy plugin enable omnilink.phone --section right --before omarchy.bluetooth
 - Rust (stable, edition 2024), `protoc`, and a C compiler (for the TLS library's crypto backend)
 - For the desktop app: Qt 6.6 or newer with Qt Quick (`qmake6`, `make`, a C++17 compiler)
 - A JDK supported by Gradle 9.5 and the Android SDK with platform 37.1 (`ANDROID_HOME` set, or `android/local.properties`)
+
+On Arch / Omarchy: `sudo pacman -S --needed base-devel rust protobuf qt6-base qt6-declarative jdk21-openjdk`, plus the Android SDK (Android Studio, or `android-sdk` from the AUR) for the phone app.
 
 ## Build and test
 

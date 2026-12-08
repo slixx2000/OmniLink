@@ -142,4 +142,13 @@ Omarchy (checked at 4.5.0) no longer uses Waybar, Walker or Mako. Its desktop is
 
 Check integration points against the current https://github.com/omacom/omarchy repository and maintainer conventions before writing adapters. Do not imply official Omarchy endorsement or use its branding as OmniLink's identity.
 
+## Collaboration
+
+Two developers work on this repository, each with Claude Code; `CONTRIBUTING.md` has the full rules. In short:
+
+- Never commit to `main` or push it. Work on a branch from an up-to-date `main` (`feat/3.4-find-my-phone`, `fix/…`, `docs/…`, `chore/…`), one feature or fix per branch, and open a pull request with `gh pr create` filling in `.github/pull_request_template.md`. The author merges with squash after the other developer approves. Rebase on `main` instead of merging it in.
+- Before starting a backlog item, check open issues and PRs (`gh pr list`, `gh issue list`) so the other developer is not already building it.
+- `main` is released as the `nightly` pre-release on every merge (`.github/workflows/release.yml`); `bin/install` installs from a checkout or a release archive.
+- Keep edits to shared files (`CLAUDE.md`, `README.md`, `docs/protocol.md`, the plan's status table) to the lines about your change.
+
 Do not add Co-Authored-By or other Claude attribution to commits or PRs.
