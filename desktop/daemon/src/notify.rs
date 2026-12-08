@@ -98,6 +98,12 @@ pub async fn relay(
     reply.body().deserialize()
 }
 
+/// A reply typed here did not reach the phone's app (`notifications`).
+/// `body` is body markup.
+pub async fn reply_failed(bus: &zbus::Connection, summary: &str, body: &str) -> zbus::Result<u32> {
+    notify(bus, summary, body, &[], false).await
+}
+
 /// A received file: normal urgency, the server's default expiry, with
 /// `actions` as (key, label) pairs.
 pub async fn file_received(

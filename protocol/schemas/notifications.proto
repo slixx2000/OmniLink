@@ -22,10 +22,12 @@ message PhoneNotification {
   string text = 5;
   // Unix time in milliseconds when the notification was posted.
   int64 posted = 6;
-  // Buttons the desktop may show. Reply actions are not included.
+  // Buttons the desktop may show. Reply actions are not among them.
   repeated NotificationAction actions = 7;
   // PNG of the app icon, at most 64 KiB; empty when not available.
   bytes icon_png = 8;
+  // The action that takes a typed reply, if there is one.
+  NotificationAction reply = 9;
 }
 
 message NotificationAction {
@@ -46,3 +48,18 @@ message NotificationActionInvoked {
   string key = 1;
   uint32 index = 2;
 }
+
+// Desktop → phone: the user typed a reply to a notification that came with
+// `reply`. Answered with NotificationReplied, or Error if it was not handed
+// to the app.
+message NotificationReply {
+  string key = 1;
+  // `PhoneNotification.reply.index`.
+  uint32 index = 2;
+  // Not blank, at most 4,096 UTF-16 code units.
+  string text = 3;
+}
+
+// Phone → desktop: the reply was handed to the app (request_id: the
+// NotificationReply).
+message NotificationReplied {}

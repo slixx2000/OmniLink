@@ -1057,8 +1057,8 @@ line of it, so Reply is a button that opens that prompt.
   3.1   Phone notifications on    Desktop notification service; done
         desktop                   content hidden while locked   
 
-  3.2   Notification actions      Depends on unchecked item in  done, reply
-        (reply, dismiss) sent     20.1                          picked
+  3.2   Notification actions      Depends on unchecked item in  done
+        (reply, dismiss) sent     20.1                          
         back to phone                                           
 
   3.3   Media control from phone  MPRIS, no per-app code        done     

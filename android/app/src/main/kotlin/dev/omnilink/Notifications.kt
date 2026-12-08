@@ -3,9 +3,12 @@ package dev.omnilink
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.ComponentName
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -16,6 +19,8 @@ import dev.omnilink.net.LinkState
 import dev.omnilink.net.Types
 import dev.omnilink.protocol.v1.NotificationActionInvoked
 import dev.omnilink.protocol.v1.NotificationDismissed
+import dev.omnilink.protocol.v1.NotificationReplied
+import dev.omnilink.protocol.v1.NotificationReply
 import dev.omnilink.protocol.v1.PhoneNotification
 import dev.omnilink.protocol.v1.notificationAction
 import dev.omnilink.protocol.v1.notificationDismissed
@@ -36,6 +41,8 @@ const val MAX_ACTIONS = 3
 const val MAX_NOTIFICATION_CHARS = 4096
 /** Repeats of the same content for one key within this window are dropped. */
 const val COALESCE_MS = 1_000L
+/** Longest reply taken from a desktop, in characters. */
+const val MAX_REPLY_CHARS = 4096
 const val ICON_PX = 96
 const val MAX_ICON_BYTES = 64 * 1024
 
@@ -88,6 +95,11 @@ class Notifications(private val app: OmniLinkApp) {
         link.on(Types.NOTIFICATION_ACTION_INVOKED, actionReceiver({ key, index ->
             enabled(deviceId) && relayed.knowsAction(deviceId, key, index)
         }, ::invoke))
+        link.on(Types.NOTIFICATION_REPLY, replyReceiver({ key, index ->
+            enabled(deviceId) && relayed.knowsAction(deviceId, key, index)
+        }, ::reply) { requestId ->
+            link.send(Types.NOTIFICATION_REPLIED, NotificationReplied.getDefaultInstance(), requestId)
+        })
     }
 
     private fun enabled(deviceId: String) = app.paired.value.any { it.id == deviceId && it.notificationSync }
@@ -131,7 +143,8 @@ class Notifications(private val app: OmniLinkApp) {
         val targets = targets()
         if (targets.isEmpty()) return
         val message = phoneNotification(n, label(n.packageName), icon(n.packageName))
-        val indexes = message.actionsList.map { it.index.toInt() }.toSet()
+        // The reply's index too: [invoke] and [reply] check which kind of action it is.
+        val indexes = message.actionsList.map { it.index }.toSet() + listOfNotNull(message.reply.index.takeIf { message.hasReply() })
         for (id in targets) {
             try {
                 links[id]?.send(Types.PHONE_NOTIFICATION, message) ?: continue
@@ -161,10 +174,29 @@ class Notifications(private val app: OmniLinkApp) {
         return app.paired.value.filter { it.notificationSync && states[it.id] is LinkState.Connected }.map { it.id }
     }
 
+    /** The action as it is on the phone now; null once the notification is gone. */
+    private fun action(key: String, index: Int): Notification.Action? {
+        val sbn = runCatching { listener?.getActiveNotifications(arrayOf(key)) }.getOrNull()?.firstOrNull()
+        return sbn?.notification?.actions?.getOrNull(index)
+    }
+
+    /** Hands [text] to the app as if typed into the notification's reply field; throws if it cannot. */
+    private fun reply(key: String, index: Int, text: String) {
+        val action = checkNotNull(action(key, index)) { "the notification is gone" }
+        val inputs = action.remoteInputs.orEmpty()
+        val field = checkNotNull(inputs.firstOrNull { it.allowFreeFormInput }) { "the notification takes no reply" }
+        val intent = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        RemoteInput.addResultsToIntent(inputs, intent, Bundle().apply { putCharSequence(field.resultKey, text) })
+        RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
+        try {
+            checkNotNull(action.actionIntent) { "the notification takes no reply" }.send(app, 0, intent)
+        } catch (e: PendingIntent.CanceledException) {
+            throw IllegalStateException("the app no longer takes this reply", e)
+        }
+    }
+
     private fun invoke(key: String, index: Int) {
-        val listener = listener ?: return
-        val sbn = runCatching { listener.getActiveNotifications(arrayOf(key)) }.getOrNull()?.firstOrNull() ?: return
-        val action = sbn.notification.actions?.getOrNull(index) ?: return
+        val action = action(key, index) ?: return
         if (!action.remoteInputs.isNullOrEmpty()) return
         try {
             // ponytail: no background-activity-start opt-in, so an action that opens
@@ -232,10 +264,15 @@ data class Posted(
     val groupSummary: Boolean = false,
     val media: Boolean = false,
     val secret: Boolean = false,
+    /** The latest thing in it is the user's own message: they have just replied, here or from a desktop. */
+    val answered: Boolean = false,
 )
 
-/** An action of the notification; [index] is its position in Notification.actions. */
-data class PostedAction(val index: Int, val title: String, val reply: Boolean)
+/**
+ * An action of the notification; [index] is its position in Notification.actions. A [reply] action takes
+ * input, and unless [freeForm] only from a list of choices.
+ */
+data class PostedAction(val index: Int, val title: String, val reply: Boolean, val freeForm: Boolean = reply)
 
 fun StatusBarNotification.toPosted(): Posted {
     val n = notification
@@ -252,7 +289,8 @@ fun StatusBarNotification.toPosted(): Posted {
         text = text?.toString().orEmpty(),
         postTime = postTime,
         actions = n.actions.orEmpty().mapIndexed { i, action ->
-            PostedAction(i, action.title?.toString().orEmpty(), !action.remoteInputs.isNullOrEmpty())
+            val inputs = action.remoteInputs.orEmpty()
+            PostedAction(i, action.title?.toString().orEmpty(), inputs.isNotEmpty(), inputs.any { it.allowFreeFormInput })
         },
         ongoing = n.flags and Notification.FLAG_ONGOING_EVENT != 0,
         clearable = isClearable,
@@ -262,20 +300,27 @@ fun StatusBarNotification.toPosted(): Posted {
         media = extras.getString(Notification.EXTRA_TEMPLATE).orEmpty().contains("Media") ||
             extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
         secret = n.visibility == Notification.VISIBILITY_SECRET,
+        // A message without a sender is the user's own. Apps without MessagingStyle list sent replies instead.
+        answered = if (last != null) last.senderPerson == null
+        else !extras.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY).isNullOrEmpty(),
     )
 }
 
 /**
  * Whether [n] may go to a desktop: a clearable, non-ongoing notification that
- * is not a foreground-service, group-summary, media or secret one, from an
- * app other than OmniLink that is not excluded, with something to show.
+ * is not a foreground-service, group-summary, media or secret one, not one
+ * the user has just answered, from an app other than OmniLink that is not
+ * excluded, with something to show.
  */
 fun forwardable(n: Posted, ownPackage: String, excluded: Set<String>): Boolean =
-    n.clearable && !n.ongoing && !n.foregroundService && !n.groupSummary && !n.media && !n.secret &&
+    n.clearable && !n.ongoing && !n.foregroundService && !n.groupSummary && !n.media && !n.secret && !n.answered &&
         n.packageName != ownPackage && n.packageName !in excluded &&
         (n.title.isNotBlank() || n.text.isNotBlank())
 
-/** The message for [n]: reply actions and untitled ones dropped, at most [MAX_ACTIONS], each keeping its index. */
+/**
+ * The message for [n]: at most [MAX_ACTIONS] actions, each keeping its index, untitled ones dropped. The first
+ * one taking typed text goes apart, as `reply`; others taking input are dropped.
+ */
 fun phoneNotification(n: Posted, appName: String, icon: ByteString): PhoneNotification = phoneNotification {
     key = n.key
     appId = n.packageName
@@ -285,6 +330,12 @@ fun phoneNotification(n: Posted, appName: String, icon: ByteString): PhoneNotifi
     posted = n.postTime
     n.actions.filter { !it.reply && it.title.isNotBlank() }.take(MAX_ACTIONS).forEach { action ->
         actions += notificationAction {
+            index = action.index
+            title = action.title
+        }
+    }
+    n.actions.firstOrNull { it.freeForm && it.title.isNotBlank() }?.let { action ->
+        reply = notificationAction {
             index = action.index
             title = action.title
         }
@@ -347,4 +398,20 @@ fun actionReceiver(allowed: (String, Int) -> Boolean, invoke: (String, Int) -> U
     val request = NotificationActionInvoked.parseFrom(envelope.payload)
     // uint32 on the wire: a huge value arrives negative and is unknown anyway.
     if (allowed(request.key, request.index)) invoke(request.key, request.index)
+}
+
+/**
+ * Hands a desktop's typed reply to the app and confirms it. If not [allowed] (feature on, key and index sent to
+ * it), or if [reply] throws, the desktop gets an Error and tells its user.
+ */
+fun replyReceiver(
+    allowed: (String, Int) -> Boolean,
+    reply: (String, Int, String) -> Unit,
+    confirm: suspend (String) -> Unit,
+): Handler = { envelope ->
+    val request = NotificationReply.parseFrom(envelope.payload)
+    check(allowed(request.key, request.index)) { "the notification is gone" }
+    require(request.text.isNotBlank() && request.text.length <= MAX_REPLY_CHARS) { "the reply is blank or too long" }
+    reply(request.key, request.index, request.text)
+    confirm(envelope.messageId)
 }

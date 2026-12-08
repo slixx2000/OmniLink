@@ -5,9 +5,11 @@ import dev.omnilink.net.Types
 import dev.omnilink.net.pack
 import dev.omnilink.protocol.v1.notificationActionInvoked
 import dev.omnilink.protocol.v1.notificationDismissed
+import dev.omnilink.protocol.v1.notificationReply
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -27,6 +29,8 @@ class NotificationsTest {
         assertFalse(forwardable(chat.copy(groupSummary = true), own, emptySet()))
         assertFalse(forwardable(chat.copy(media = true), own, emptySet()))
         assertFalse(forwardable(chat.copy(secret = true), own, emptySet()))
+        // The user's own message, which apps add to the notification after a reply.
+        assertFalse(forwardable(chat.copy(answered = true), own, emptySet()))
         assertFalse(forwardable(chat.copy(title = " ", text = ""), own, emptySet()))
         assertFalse(forwardable(chat, own, setOf("com.whatsapp")))
         assertTrue(forwardable(chat, own, setOf("com.other")))
@@ -57,6 +61,51 @@ class NotificationsTest {
         // No reply, no untitled action, at most three, each with its index on the phone.
         assertEquals(listOf(1 to "Mark as read", 3 to "Mute", 4 to "Archive"), message.actionsList.map { it.index to it.title })
         assertEquals("png", message.iconPng.toStringUtf8())
+        // The reply goes apart from them.
+        assertEquals(0 to "Reply", message.reply.index to message.reply.title)
+
+        // Choices only, nothing to type into: not a reply, and not a button either.
+        val choices = chat.copy(actions = listOf(PostedAction(0, "Pick", reply = true, freeForm = false)))
+        val none = phoneNotification(choices, "WhatsApp", ByteString.EMPTY)
+        assertFalse(none.hasReply())
+        assertEquals(0, none.actionsCount)
+    }
+
+    @Test
+    fun confirmsOnlyRepliesTheAppGot() {
+        val relayed = Relayed()
+        relayed.sent("d1", chat.key, setOf(0))
+        var enabled = true
+        var gone = false
+        val replies = mutableListOf<Triple<String, Int, String>>()
+        val confirmed = mutableListOf<String>()
+        val receiver = replyReceiver({ key, index -> enabled && relayed.knowsAction("d1", key, index) }, { key, index, text ->
+            check(!gone)
+            replies += Triple(key, index, text)
+        }) { confirmed += it }
+        fun typed(key: String, index: Int, text: String) =
+            pack("d1", Types.NOTIFICATION_REPLY, notificationReply { this.key = key; this.index = index; this.text = text })
+
+        val reply = typed(chat.key, 0, "on my way")
+        runBlocking { receiver(reply) }
+        assertEquals(listOf(Triple(chat.key, 0, "on my way")), replies)
+        assertEquals(listOf(reply.messageId), confirmed)
+
+        // Everything else throws, which the session answers with an Error.
+        fun refused(key: String, index: Int, text: String) {
+            assertThrows(RuntimeException::class.java) { runBlocking { receiver(typed(key, index, text)) } }
+        }
+        refused("unknown", 0, "hi")
+        refused(chat.key, 1, "hi")
+        refused(chat.key, 0, " ")
+        refused(chat.key, 0, "x".repeat(MAX_REPLY_CHARS + 1))
+        gone = true
+        refused(chat.key, 0, "hi")
+        gone = false
+        enabled = false
+        refused(chat.key, 0, "hi")
+        assertEquals(1, replies.size)
+        assertEquals(1, confirmed.size)
     }
 
     @Test

@@ -61,6 +61,11 @@ struct FakeDesktop {
     /// The agent fails at once (`false`).
     agent_fails: std::sync::atomic::AtomicBool,
     no_agent: std::sync::atomic::AtomicBool,
+    /// What the user types when asked; None cancels.
+    typed: Mutex<Option<String>>,
+    no_ask: std::sync::atomic::AtomicBool,
+    /// Questions asked, in order.
+    asked: Mutex<Vec<String>>,
 }
 
 impl Default for FakeDesktop {
@@ -80,6 +85,9 @@ impl Default for FakeDesktop {
             agents: Mutex::default(),
             agent_fails: Default::default(),
             no_agent: Default::default(),
+            typed: Mutex::default(),
+            no_ask: Default::default(),
+            asked: Mutex::default(),
         }
     }
 }
@@ -153,6 +161,16 @@ impl Desktop for FakeDesktop {
 
     fn screenshot_dir(&self) -> PathBuf {
         self.screenshots.clone()
+    }
+
+    fn can_ask(&self) -> bool {
+        !self.no_ask.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn ask<'a>(&'a self, question: &'a str) -> Pending<'a, anyhow::Result<Option<String>>> {
+        self.asked.lock().unwrap().push(question.into());
+        let typed = self.typed.lock().unwrap().clone();
+        Box::pin(async move { Ok(typed) })
     }
 
     fn input_supported(&self) -> Pending<'_, bool> {
@@ -1475,6 +1493,89 @@ async fn what_the_user_does_with_a_card_reaches_the_phone() {
     let left = desktop.next_notification().await;
     drop(phone);
     assert!(matches!(desktop.next_call().await, Call::Close(id) if id == left.id));
+}
+
+#[tokio::test]
+async fn a_typed_reply_reaches_the_phone_or_the_user_hears_why_not() {
+    let fake = Arc::new(FakeDesktop::default());
+    let window = Duration::from_secs(30);
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake.clone()).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let emitter = desktop.emitter.clone();
+    let press = |id| FakeNotifications::action_invoked(&emitter, id, "r4");
+    let mut message = notification("k", "Ann", "hi");
+    message.actions = (0..3).map(|i| action(i, &format!("Do {i}"))).collect();
+    message.reply = Some(action(4, "Reply"));
+
+    // Nowhere to type: no Reply button.
+    fake.no_ask
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    phone.send(&message).await;
+    let card = desktop.next_notification().await;
+    assert_eq!(card.actions, ["a0", "Do 0", "a1", "Do 1", "a2", "Do 2"]);
+    fake.no_ask
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+
+    // Reply comes first. Cancelled: nothing is sent, as what the phone gets
+    // next shows.
+    phone.send(&message).await;
+    let card = desktop.next_notification().await;
+    assert_eq!(card.actions, ["r4", "Reply", "a0", "Do 0", "a1", "Do 1"]);
+    press(card.id).await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        while fake.asked.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("not asked");
+    assert_eq!(*fake.asked.lock().unwrap(), ["Reply to Ann"]);
+
+    // Typed, and refused by the phone: the user is told, with the text.
+    *fake.typed.lock().unwrap() = Some("on <my> way".into());
+    phone.send(&message).await;
+    press(desktop.next_notification().await.id).await.unwrap();
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let reply: v1::NotificationReply = wire::unpack(&envelope).unwrap();
+    assert_eq!(
+        (reply.key.as_str(), reply.index, reply.text.as_str()),
+        ("k", 4, "on <my> way")
+    );
+    let refusal = v1::Error {
+        code: v1::ErrorCode::Invalid as i32,
+        message: "it is gone".into(),
+    };
+    let request = &envelope.message_id;
+    phone.conn.reply(request, &refusal).await.unwrap();
+    let notice = desktop.next_notification().await;
+    assert_eq!(notice.summary, "Reply to Ann may not have been sent");
+    assert_eq!(
+        notice.body,
+        "The phone refused it: it is gone\nYou wrote: on &lt;my&gt; way"
+    );
+
+    // Confirmed: nothing more is said, as the next card shows.
+    phone.send(&message).await;
+    press(desktop.next_notification().await.id).await.unwrap();
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let request = &envelope.message_id;
+    let replied = v1::NotificationReplied {};
+    phone.conn.reply(request, &replied).await.unwrap();
+    phone.send(&message).await;
+    let card = desktop.next_notification().await;
+    assert_eq!(card.summary, "Ann");
+
+    // The phone goes away before confirming.
+    press(card.id).await.unwrap();
+    phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    drop(phone);
+    let notice = desktop.next_notification().await;
+    assert_eq!(
+        notice.body,
+        "The phone disconnected.\nYou wrote: on &lt;my&gt; way"
+    );
 }
 
 // ---------- File transfer (2.3) and the screenshot (2.4) ----------
