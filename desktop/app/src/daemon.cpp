@@ -189,6 +189,16 @@ QString Daemon::sendLink(const QString &id, const QString &url) {
     return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
 }
 
+QString Daemon::ring(const QString &id) {
+    const auto reply = call("Ring", {id});
+    return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
+}
+
+QString Daemon::stopRinging(const QString &id) {
+    const auto reply = call("StopRinging", {id});
+    return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
+}
+
 QString Daemon::unpair(const QString &id) {
     const auto reply = call("Unpair", {id});
     if (reply.type() == QDBusMessage::ErrorMessage)

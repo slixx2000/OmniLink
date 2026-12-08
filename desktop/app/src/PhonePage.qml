@@ -41,6 +41,16 @@ Item {
     property string linkError: ""
     property string linkSent: ""
     property string fileError: ""
+    property string ringError: ""
+    // Local: the phone reports nothing. It stops by itself after 2 minutes.
+    property bool ringing: false
+    onConnectedChanged: if (!connected) ringing = false
+
+    Timer {
+      running: page.ringing
+      interval: 2 * 60 * 1000
+      onTriggered: page.ringing = false
+    }
     readonly property var transfer: phone ? daemon.transfers[phone.id] || null : null
     readonly property bool sending: !!transfer && transfer.active
 
@@ -211,6 +221,43 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: page.fileError
+        color: theme.error
+        font.pixelSize: 13
+      }
+    }
+
+    Section { label: qsTr("find the phone") }
+    Card {
+      spacing: 12
+      Body {
+        text: page.connected
+          ? qsTr("Rings at full volume, even on silent, until it is stopped on the phone or here, or for 2 minutes.")
+          : qsTr("The phone needs to be connected to ring.")
+      }
+      RowLayout {
+        spacing: 12
+        CommandButton {
+          enabled: page.connected
+          text: qsTr("Ring phone")
+          onClicked: {
+            page.ringError = daemon.ring(page.phone.id)
+            page.ringing = page.ringError === ""
+          }
+        }
+        CommandButton {
+          visible: page.ringing
+          text: qsTr("Stop ringing")
+          onClicked: {
+            page.ringError = daemon.stopRinging(page.phone.id)
+            page.ringing = false
+          }
+        }
+      }
+      Mono {
+        visible: page.ringError !== ""
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: page.ringError
         color: theme.error
         font.pixelSize: 13
       }

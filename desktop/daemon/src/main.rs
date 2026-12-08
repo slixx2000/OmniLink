@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use omnilinkd::{
     DEFAULT_PORT, clipboard, dbus, discovery,
     files::{self, What},
+    find,
     identity::Identity,
     link, media, notifications,
     pairing::Prompt,
@@ -46,6 +47,11 @@ Usage:
                              a connected phone, which offers to open it. ID
                              (a prefix is enough) is needed only when more
                              than one phone is connected.
+  omnilinkd ring [--stop] [ID]
+                             Have the running daemon ring a connected phone,
+                             even on silent, until it is stopped there or 2
+                             minutes pass; --stop stops it. ID as for
+                             send-link.
   omnilinkd send-file PATH [ID]
                              Have the running daemon send a file to a
                              connected phone; shows progress and waits for
@@ -235,6 +241,22 @@ async fn main() -> Result<ExitCode> {
                     .context("no D-Bus session bus; is the daemon running?")?;
                 let name = link::request(&bus, &url, prefix.as_deref()).await?;
                 println!("Sent to {name}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            "ring" => {
+                let mut next = args.next();
+                let stop = next.as_deref() == Some("--stop");
+                if stop {
+                    next = args.next();
+                }
+                let bus = zbus::Connection::session()
+                    .await
+                    .context("no D-Bus session bus; is the daemon running?")?;
+                let name = find::request(&bus, !stop, next.as_deref()).await?;
+                match stop {
+                    true => println!("Stopped ringing {name}"),
+                    false => println!("Ringing {name}"),
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             "send-file" => {

@@ -21,6 +21,7 @@ import dev.omnilink.protocol.v1.Error
 import dev.omnilink.protocol.v1.ErrorCode
 import dev.omnilink.protocol.v1.Ping
 import dev.omnilink.protocol.v1.Revoke
+import dev.omnilink.protocol.v1.RingPhone
 import dev.omnilink.protocol.v1.DeviceType
 import dev.omnilink.protocol.v1.batteryStatus
 import dev.omnilink.protocol.v1.callState
@@ -626,6 +627,29 @@ class SliceTest {
             withTimeout(5_000) { while (phone.list()!!.isNotEmpty()) delay(50) }
         } finally {
             scope.cancel()
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun desktopRingsAndStopsPhone() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        privateBus()
+        val usage = omnilinkd("ring", mergeErrors = true).inputStream.bufferedReader().readText()
+        assumeTrue("the daemon has no ring yet", "unknown argument ring" !in usage)
+        val link = pairedLink()
+        val rings = Channel<Boolean>(Channel.UNLIMITED)
+        link.on(Types.RING_PHONE) { rings.trySend(RingPhone.parseFrom(it.payload).ring) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        try {
+            withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+            for ((args, ring) in listOf(arrayOf("ring") to true, arrayOf("ring", "--stop") to false)) {
+                val cli = omnilinkd(*args)
+                assertTrue(cli.waitFor(20, TimeUnit.SECONDS))
+                assertEquals(0, cli.exitValue())
+                assertEquals(ring, withTimeout(20_000) { rings.receive() })
+            }
+        } finally {
             job.cancelAndJoin()
         }
     }

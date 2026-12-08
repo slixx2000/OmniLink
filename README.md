@@ -17,8 +17,9 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss and buttons work both ways; hidden while locked |
 | Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
 | Media paused during calls (opt-in) | phone or VoIP calls, Android 12+, no permission | pauses what plays, resumes it after |
+| Find my phone | rings at full alarm volume, even on silent, Stop on the lock screen | bar popup, desktop app, `omnilinkd ring` |
 
-Picked next, in order: find my phone (3.4), Hyprland keybindings (3.5), presence lock (3.6), remote touchpad and presentation remote (3.8), an OmniLink entry in the Omarchy menu (4.2), launcher actions (4.3), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next, in order: Hyprland keybindings (3.5), presence lock (3.6), remote touchpad and presentation remote (3.8), an OmniLink entry in the Omarchy menu (4.2), launcher actions (4.3), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 
@@ -69,6 +70,7 @@ cargo run -p omnilinkd -- status      # phone connection and battery, as JSON
 cargo run -p omnilinkd -- send-link https://example.com/   # offer a link on the connected phone
 cargo run -p omnilinkd -- send-file ~/notes.pdf             # send a file; shows progress, Ctrl-C cancels
 cargo run -p omnilinkd -- send-screenshot                   # send the newest screenshot
+cargo run -p omnilinkd -- ring                              # find my phone: ring it (--stop stops it)
 ```
 
 `send-link` talks to the running daemon. With several phones connected, add the phone's id (a prefix from `devices` is enough) after the URL. Links shared from the phone open in the default browser, unless the screen is locked. Only `http` and `https` links up to 8 KiB are accepted either way.

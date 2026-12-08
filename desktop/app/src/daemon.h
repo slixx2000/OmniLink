@@ -76,6 +76,9 @@ public:
     Q_INVOKABLE QString unpair(const QString &id);
     Q_INVOKABLE QString sendFile(const QString &id, const QUrl &file);
     Q_INVOKABLE QString sendScreenshot(const QString &id);
+    // RingPhone{true|false}; the daemon reports no ringing state.
+    Q_INVOKABLE QString ring(const QString &id);
+    Q_INVOKABLE QString stopRinging(const QString &id);
     // Cancels the phone's running transfer, if any.
     Q_INVOKABLE void cancelTransfer(const QString &id);
 

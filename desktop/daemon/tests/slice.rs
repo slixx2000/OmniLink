@@ -2322,3 +2322,49 @@ async fn calls_pause_and_resume_the_player() {
     assert_eq!(next_call().await, "Pause");
     assert!(called.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn ring_over_dbus() {
+    let Some(desktop) = NotifyingDesktop::start(Duration::from_secs(30)).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let client = &desktop.client;
+    let id = phone.id.clone();
+
+    call(client, "Ring", &id).await.unwrap();
+    assert!(phone.receive::<v1::RingPhone>().await.ring);
+    call(client, "StopRinging", &id).await.unwrap();
+    assert!(!phone.receive::<v1::RingPhone>().await.ring);
+    // `omnilinkd ring [--stop] [ID]` calls the same methods.
+    let name = omnilinkd::find::request(client, true, Some(&id[..8]))
+        .await
+        .unwrap();
+    assert_eq!(name, "phone");
+    assert!(phone.receive::<v1::RingPhone>().await.ring);
+    omnilinkd::find::request(client, false, None).await.unwrap();
+    assert!(!phone.receive::<v1::RingPhone>().await.ring);
+
+    // Not connected: InvalidArgs, nothing pushed.
+    for method in ["Ring", "StopRinging"] {
+        let error = call(client, method, &"nobody").await.unwrap_err();
+        let invalid = "org.freedesktop.DBus.Error.InvalidArgs";
+        assert!(error.to_string().starts_with(invalid), "{error}");
+    }
+    assert!(
+        omnilinkd::find::request(client, true, Some("zz"))
+            .await
+            .is_err()
+    );
+    phone.got_nothing(&desktop.daemon).await;
+
+    // The phone never rings the desktop: an unknown message to it.
+    phone
+        .conn
+        .send(&v1::RingPhone { ring: true })
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
+    phone.conn.ping(&phone.registry).await.unwrap();
+}

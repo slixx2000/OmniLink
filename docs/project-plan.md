@@ -1052,7 +1052,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
 
   3.3   Media control from phone  MPRIS, no per-app code        done     
 
-  3.4   Find my phone             Menu entry, keybinding        picked   
+  3.4   Find my phone             Menu entry, keybinding        done     
 
   3.5   Keybindings: send         Hyprland binds calling the    picked   
         clipboard, send file,     daemon over D-Bus             
