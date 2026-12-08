@@ -31,6 +31,7 @@ Daemon::Daemon(QDBusConnection bus, QObject *parent)
     // restarts; the watcher says when it comes and goes.
     m_bus.connect(Service, Path, Interface, "DevicesChanged", this, SLOT(refresh()));
     m_bus.connect(Service, Path, Interface, "BatteryChanged", this, SLOT(onBattery(QString, bool, uint, bool)));
+    m_bus.connect(Service, Path, Interface, "RemoteInputActive", this, SLOT(onRemoteInputActive(QString, bool)));
     m_bus.connect(Service, Path, Interface, "PairingRequested", this,
                   SLOT(onPairingRequested(QString, QString, QString)));
     m_bus.connect(Service, Path, Interface, "PairingEnded", this, SLOT(onPairingEnded(QString, QString, bool)));
@@ -98,7 +99,9 @@ void Daemon::refresh() {
             for (const auto &device : devices) {
                 QVariantMap phone{{"id", device.id},     {"name", device.name}, {"connected", device.connected},
                                   {"known", false},      {"percent", 0},        {"charging", false},
-                                  {"clipboard", false}};
+                                  {"clipboard", false},  {"remoteInput", false}, {"controlling", false}};
+                const auto remote = call("RemoteInput", {device.id}).arguments();
+                phone["remoteInput"] = !remote.isEmpty() && remote.first().toBool();
                 if (device.connected) {
                     const auto battery = call("Battery", {device.id}).arguments();
                     if (battery.size() == 3) {
@@ -108,6 +111,8 @@ void Daemon::refresh() {
                     }
                     const auto clipboard = call("Clipboard", {device.id}).arguments();
                     phone["clipboard"] = !clipboard.isEmpty() && clipboard.first().toBool();
+                    const auto controlling = call("Controlling", {device.id}).arguments();
+                    phone["controlling"] = !controlling.isEmpty() && controlling.first().toBool();
                 }
                 phones.append(phone);
             }
@@ -127,6 +132,19 @@ void Daemon::onBattery(const QString &id, bool known, uint percent, bool chargin
         phone["known"] = known;
         phone["percent"] = percent;
         phone["charging"] = charging;
+        entry = phone;
+        emit phonesChanged();
+        return;
+    }
+    refresh();
+}
+
+void Daemon::onRemoteInputActive(const QString &id, bool active) {
+    for (auto &entry : m_phones) {
+        auto phone = entry.toMap();
+        if (phone["id"] != id)
+            continue;
+        phone["controlling"] = active;
         entry = phone;
         emit phonesChanged();
         return;
@@ -197,6 +215,14 @@ QString Daemon::ring(const QString &id) {
 QString Daemon::stopRinging(const QString &id) {
     const auto reply = call("StopRinging", {id});
     return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
+}
+
+QString Daemon::setRemoteInput(const QString &id, bool on) {
+    const auto reply = call("SetRemoteInput", {id, on});
+    if (reply.type() == QDBusMessage::ErrorMessage)
+        return reply.errorMessage();
+    refresh();
+    return {};
 }
 
 QString Daemon::unpair(const QString &id) {

@@ -58,6 +58,7 @@ class OmniLinkApp : Application() {
     val media = Media(this)
     val calls = Calls(this)
     val find = Find(this)
+    val remoteInput = RemoteInput(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }

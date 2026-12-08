@@ -72,6 +72,11 @@ pub struct Notifications {
 }
 
 impl Notifications {
+    /// The notification server's bus, once `attach`ed.
+    pub(crate) fn bus(&self) -> Option<&zbus::Connection> {
+        self.bus.get()
+    }
+
     fn id_of(&self, device: &str, key: &str) -> Option<u32> {
         let cards = self.cards.lock().unwrap();
         cards

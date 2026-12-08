@@ -1065,7 +1065,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
   3.7   Pause media on incoming   MPRIS                         done     
         call                                                    
 
-  3.8   Remote touchpad /         Needs explicit authorization  picked   
+  3.8   Remote touchpad /         Needs explicit authorization  done     
         presentation remote       (section 5)                   
   ---------------------------------------------------------------------------
 

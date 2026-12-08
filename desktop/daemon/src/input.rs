@@ -1,0 +1,669 @@
+//! Feature 3.8: remote touchpad and presentation remote. The phone moves
+//! the pointer, clicks, scrolls and presses four keys (Right, Left, F5,
+//! Escape).
+//!
+//! This is remote control, so the desktop must authorize it: a per-phone
+//! setting "Allow remote input" in the registry, off by default (D-Bus
+//! `RemoteInput`/`SetRemoteInput`). After every `Hello`, and whenever it
+//! changes, the phone gets `RemoteInputState`: not allowed while the setting
+//! is off (reason "off"), the screen is locked ("locked") or this desktop
+//! cannot inject input ("unsupported"). The lock state is polled every
+//! `LOCK_POLL` while a session exists. `RemoteInput` is injected only if the
+//! last state sent said allowed; otherwise it gets `Error{INVALID}`, at most
+//! once a second per device. A button still held is released when the
+//! session ends or input stops being allowed.
+//!
+//! From the first input until `INDICATOR_IDLE` without input (or the
+//! session's end) the device is "controlling": `Event::RemoteInputActive`
+//! (D-Bus `RemoteInputActive`, `Controlling`) says so for the bar widget and
+//! the app, which show it even under Do Not Disturb, and a low-urgency
+//! notification "<phone> is controlling this computer" says it on desktops
+//! without them.
+//!
+//! Injection sits behind `Desktop::input`; `Injector` is the real one, a
+//! Wayland client on its own thread using the wlroots virtual pointer and
+//! the virtual keyboard protocols, so no privileges are needed.
+
+use crate::{
+    notify,
+    server::{Daemon, Event},
+};
+use anyhow::{Context, Result, bail, ensure};
+use olp::v1::{self, MouseButton, PresentationKey};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::time::sleep;
+use tracing::{info, warn};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_pointer, wl_registry, wl_seat},
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
+
+/// How often the lock state is checked while a phone with the setting on
+/// is connected.
+const LOCK_POLL: Duration = Duration::from_secs(2);
+/// The indicator goes after this long without input.
+pub const INDICATOR_IDLE: Duration = Duration::from_secs(10);
+/// At most one refusal a second per device.
+const REFUSAL_INTERVAL: Duration = Duration::from_secs(1);
+
+pub const OFF: &str = "off";
+pub const LOCKED: &str = "locked";
+pub const UNSUPPORTED: &str = "unsupported";
+
+/// One input event for the desktop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    /// Relative motion in logical pixels.
+    Motion(f64, f64),
+    /// A button pressed (true) or released.
+    Button(MouseButton, bool),
+    /// Scroll in logical pixels, positive = down / right.
+    Scroll(f64, f64),
+    /// A key pressed and released.
+    Key(PresentationKey),
+}
+
+#[derive(Default)]
+pub struct RemoteInput {
+    /// Devices that had a Hello → the last state sent to each.
+    sent: Mutex<HashMap<String, v1::RemoteInputState>>,
+    /// One refresh at a time, so an older state never overtakes a newer.
+    refreshing: tokio::sync::Mutex<()>,
+    /// Buttons each device holds down.
+    held: Mutex<HashMap<String, HashSet<MouseButton>>>,
+    /// When each device was last refused.
+    refused: Mutex<HashMap<String, Instant>>,
+    /// Devices controlling the desktop → their last input.
+    shown: Mutex<HashMap<String, Instant>>,
+    /// `INDICATOR_IDLE` unless a test set another.
+    idle: Mutex<Option<Duration>>,
+    polling: AtomicBool,
+}
+
+impl RemoteInput {
+    /// Whether the last state sent to the device said allowed.
+    fn allowed(&self, device_id: &str) -> bool {
+        let sent = self.sent.lock().unwrap();
+        sent.get(device_id).is_some_and(|state| state.allowed)
+    }
+
+    /// Whether the device is controlling the desktop now (D-Bus
+    /// `Controlling`).
+    pub fn controlling(&self, device_id: &str) -> bool {
+        self.shown.lock().unwrap().contains_key(device_id)
+    }
+
+    /// How long without input before the device stops controlling (tests).
+    pub fn set_idle(&self, idle: Duration) {
+        *self.idle.lock().unwrap() = Some(idle);
+    }
+
+    fn idle(&self) -> Duration {
+        self.idle.lock().unwrap().unwrap_or(INDICATOR_IDLE)
+    }
+}
+
+/// What the device may do now.
+async fn state(daemon: &Daemon, device_id: &str) -> v1::RemoteInputState {
+    let refused = |reason: &str| v1::RemoteInputState {
+        allowed: false,
+        reason: reason.into(),
+    };
+    if daemon.registry.remote_input(device_id) != Some(true) {
+        return refused(OFF);
+    }
+    if daemon.desktop.locked().await {
+        return refused(LOCKED);
+    }
+    if !daemon.desktop.input_supported().await {
+        return refused(UNSUPPORTED);
+    }
+    v1::RemoteInputState {
+        allowed: true,
+        reason: String::new(),
+    }
+}
+
+/// The device's session is starting: its first state, to go right after
+/// the Hello. Releases what an older session left held.
+pub async fn hello(daemon: &Arc<Daemon>, device_id: &str) -> v1::RemoteInputState {
+    poll(daemon);
+    let _one = daemon.input.refreshing.lock().await;
+    release(daemon, device_id);
+    let state = state(daemon, device_id).await;
+    let sent = &daemon.input.sent;
+    sent.lock().unwrap().insert(device_id.into(), state.clone());
+    state
+}
+
+/// Sends the device its state if it changed; releases its buttons when it
+/// is no longer allowed. Nothing for a device without a session.
+pub async fn refresh(daemon: &Daemon, device_id: &str) {
+    let input = &daemon.input;
+    let _one = input.refreshing.lock().await;
+    if !input.sent.lock().unwrap().contains_key(device_id) {
+        return;
+    }
+    let state = state(daemon, device_id).await;
+    match input.sent.lock().unwrap().get_mut(device_id) {
+        Some(old) if *old != state => *old = state.clone(),
+        _ => return,
+    }
+    if !state.allowed {
+        release(daemon, device_id);
+    }
+    info!(peer = %device_id, allowed = state.allowed, reason = %state.reason, "remote input");
+    let _ = daemon.send_to(device_id, &state).await;
+}
+
+/// D-Bus `SetRemoteInput`. Returns whether the device is paired.
+pub async fn set(daemon: &Arc<Daemon>, device_id: &str, on: bool) -> Result<bool> {
+    if !daemon.registry.set_remote_input(device_id, on)? {
+        return Ok(false);
+    }
+    poll(daemon);
+    refresh(daemon, device_id).await;
+    Ok(true)
+}
+
+/// Refreshes every session's state every `LOCK_POLL`, for as long as the
+/// daemon lives. Only a device with the setting on costs a lock check.
+fn poll(daemon: &Arc<Daemon>) {
+    if daemon.input.polling.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let daemon = Arc::downgrade(daemon);
+    tokio::spawn(async move {
+        loop {
+            sleep(LOCK_POLL).await;
+            let Some(daemon) = daemon.upgrade() else {
+                return;
+            };
+            let ids: Vec<String> = daemon.input.sent.lock().unwrap().keys().cloned().collect();
+            for id in ids {
+                refresh(&daemon, &id).await;
+            }
+        }
+    });
+}
+
+/// `RemoteInput` from a connected device.
+pub fn received(daemon: &Arc<Daemon>, device_id: &str, message: v1::RemoteInput) -> Result<()> {
+    let input = &daemon.input;
+    if !input.allowed(device_id) {
+        let mut refused = input.refused.lock().unwrap();
+        let now = Instant::now();
+        let recent = refused
+            .get(device_id)
+            .is_some_and(|last| now.duration_since(*last) < REFUSAL_INTERVAL);
+        if recent {
+            return Ok(());
+        }
+        refused.insert(device_id.into(), now);
+        bail!("remote input is not allowed; wait for RemoteInputState{{allowed: true}}");
+    }
+    let event = event(message)?;
+    if let Input::Button(button, pressed) = event {
+        let mut held = input.held.lock().unwrap();
+        let buttons = held.entry(device_id.into()).or_default();
+        match pressed {
+            true => buttons.insert(button),
+            false => buttons.remove(&button),
+        };
+    }
+    daemon
+        .desktop
+        .input(event)
+        .context("could not inject input")?;
+    indicate(daemon, device_id);
+    Ok(())
+}
+
+fn event(message: v1::RemoteInput) -> Result<Input> {
+    use v1::remote_input::Event;
+    let finite = |x: f32| {
+        ensure!(x.is_finite(), "not a finite number");
+        Ok(f64::from(x))
+    };
+    Ok(
+        match message.event.context("RemoteInput without an event")? {
+            Event::Motion(m) => Input::Motion(finite(m.dx)?, finite(m.dy)?),
+            Event::Scroll(s) => Input::Scroll(finite(s.dx)?, finite(s.dy)?),
+            Event::Button(b) => {
+                ensure!(b.button() != MouseButton::Unspecified, "unknown button");
+                Input::Button(b.button(), b.pressed)
+            }
+            Event::Key(key) => {
+                let key = PresentationKey::try_from(key).unwrap_or_default();
+                ensure!(key != PresentationKey::Unspecified, "unknown key");
+                Input::Key(key)
+            }
+        },
+    )
+}
+
+/// Releases every button the device holds.
+fn release(daemon: &Daemon, device_id: &str) {
+    let held = daemon.input.held.lock().unwrap().remove(device_id);
+    for button in held.into_iter().flatten() {
+        if let Err(error) = daemon.desktop.input(Input::Button(button, false)) {
+            warn!(peer = %device_id, "could not release a button: {error:#}");
+        }
+    }
+}
+
+/// The device's session ended or it was unpaired.
+pub fn forget(daemon: &Daemon, device_id: &str) {
+    let input = &daemon.input;
+    input.sent.lock().unwrap().remove(device_id);
+    input.refused.lock().unwrap().remove(device_id);
+    // Its indicator task sees this and withdraws the notification.
+    if input.shown.lock().unwrap().remove(device_id).is_some() {
+        daemon.emit(Event::RemoteInputActive(device_id.into(), false));
+    }
+    release(daemon, device_id);
+}
+
+/// Shows that the device is in control, or keeps it shown.
+fn indicate(daemon: &Arc<Daemon>, device_id: &str) {
+    let shown = &daemon.input.shown;
+    if shown
+        .lock()
+        .unwrap()
+        .insert(device_id.into(), Instant::now())
+        .is_some()
+    {
+        return;
+    }
+    daemon.emit(Event::RemoteInputActive(device_id.into(), true));
+    let bus = daemon.notifications.bus().cloned();
+    let name = daemon.connected().remove(device_id).unwrap_or_default();
+    let summary = format!("{name} is controlling this computer");
+    let (desktop, id) = (daemon.desktop.clone(), device_id.to_string());
+    let daemon = Arc::downgrade(daemon);
+    tokio::spawn(async move {
+        let notification = match &bus {
+            Some(bus) => notify::controlling(bus, &summary)
+                .await
+                .inspect_err(|error| warn!("could not show the remote input notice: {error}"))
+                .ok(),
+            None => None,
+        };
+        while let Some(daemon) = daemon.upgrade() {
+            let input = &daemon.input;
+            let last = input.shown.lock().unwrap().get(&id).copied();
+            // Gone: `forget` said so.
+            let Some(last) = last else { break };
+            let (idle, quiet) = (input.idle(), last.elapsed());
+            if quiet < idle {
+                drop(daemon);
+                sleep(idle - quiet).await;
+                continue;
+            }
+            // Unless input came meanwhile, in which case keep going.
+            let mut shown = input.shown.lock().unwrap();
+            if shown.get(&id) == Some(&last) {
+                shown.remove(&id);
+                drop(shown);
+                daemon.emit(Event::RemoteInputActive(id.clone(), false));
+                break;
+            }
+        }
+        if let (Some(bus), Some(notification)) = (bus, notification) {
+            let _ = notify::close(&bus, notification).await;
+            desktop.dismiss_notification(&summary).await;
+        }
+    });
+}
+
+/// Linux input event codes (`linux/input-event-codes.h`).
+fn button_code(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left | MouseButton::Unspecified => 0x110,
+        MouseButton::Right => 0x111,
+        MouseButton::Middle => 0x112,
+    }
+}
+
+/// The presentation keys: evdev code, XKB key name, keysym.
+const KEYS: [(PresentationKey, u32, &str, &str); 4] = [
+    (PresentationKey::Next, 106, "RGHT", "Right"),
+    (PresentationKey::Previous, 105, "LEFT", "Left"),
+    (PresentationKey::Start, 63, "FK05", "F5"),
+    (PresentationKey::End, 1, "ESC", "Escape"),
+];
+
+fn key_code(key: PresentationKey) -> Option<u32> {
+    KEYS.iter().find(|k| k.0 == key).map(|k| k.1)
+}
+
+/// An XKB keymap with just the presentation keys (XKB code = evdev + 8).
+fn keymap() -> String {
+    let codes: String = KEYS
+        .iter()
+        .map(|(_, code, name, _)| format!("    <{name}> = {};\n", code + 8))
+        .collect();
+    let symbols: String = KEYS
+        .iter()
+        .map(|(_, _, name, sym)| format!("    key <{name}> {{ [ {sym} ] }};\n"))
+        .collect();
+    format!(
+        "xkb_keymap {{\n  xkb_keycodes \"omnilink\" {{\n    minimum = 8;\n    maximum = 255;\n{codes}  }};\n  \
+         xkb_types \"omnilink\" {{ include \"complete\" }};\n  \
+         xkb_compatibility \"omnilink\" {{ include \"complete\" }};\n  \
+         xkb_symbols \"omnilink\" {{\n{symbols}  }};\n}};\n"
+    )
+}
+
+/// Scroll as (wl_pointer axis, value) pairs, leaving out still axes.
+fn scroll_axes(dx: f64, dy: f64) -> Vec<(wl_pointer::Axis, f64)> {
+    [
+        (wl_pointer::Axis::VerticalScroll, dy),
+        (wl_pointer::Axis::HorizontalScroll, dx),
+    ]
+    .into_iter()
+    .filter(|(_, value)| *value != 0.0)
+    .collect()
+}
+
+enum Status {
+    Untried,
+    Unsupported,
+    Running(std::sync::mpsc::Sender<Input>),
+}
+
+/// The real injector: a Wayland client on a thread of its own, connected
+/// the first time `ready` is asked. Needs a compositor offering
+/// `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1`
+/// (Hyprland, Sway and other wlroots compositors).
+// ponytail: GNOME and KDE offer neither, so remote input is "unsupported"
+// there. The upgrade path is the RemoteDesktop portal with libei.
+pub struct Injector {
+    display: Option<String>,
+    status: Mutex<Status>,
+    starting: tokio::sync::Mutex<()>,
+}
+
+impl Injector {
+    /// `display`: a Wayland socket name in `XDG_RUNTIME_DIR`, or a path.
+    pub fn new(display: Option<String>) -> Self {
+        Self {
+            display,
+            status: Mutex::new(Status::Untried),
+            starting: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Whether input can be injected, connecting on first use. A compositor
+    /// without the protocols is not asked again; a lost connection is.
+    pub async fn ready(&self) -> bool {
+        let _one = self.starting.lock().await;
+        match &*self.status.lock().unwrap() {
+            Status::Running(_) => return true,
+            Status::Unsupported => return false,
+            Status::Untried => {}
+        }
+        let Some(display) = self.display.clone() else {
+            *self.status.lock().unwrap() = Status::Unsupported;
+            return false;
+        };
+        let (inputs, queue) = std::sync::mpsc::channel();
+        let (ready, connected) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || run(&display, ready, queue));
+        let ok = matches!(
+            tokio::time::timeout(Duration::from_secs(3), connected).await,
+            Ok(Ok(true))
+        );
+        *self.status.lock().unwrap() = match ok {
+            true => Status::Running(inputs),
+            false => Status::Unsupported,
+        };
+        ok
+    }
+
+    pub fn send(&self, input: Input) -> Result<()> {
+        let mut status = self.status.lock().unwrap();
+        let Status::Running(inputs) = &*status else {
+            bail!("remote input is not available on this desktop");
+        };
+        if inputs.send(input).is_err() {
+            *status = Status::Untried;
+            bail!("the Wayland connection was lost");
+        }
+        Ok(())
+    }
+}
+
+struct State;
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(State: ignore wl_seat::WlSeat);
+delegate_noop!(State: ZwlrVirtualPointerManagerV1);
+delegate_noop!(State: ZwlrVirtualPointerV1);
+delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
+delegate_noop!(State: ZwpVirtualKeyboardV1);
+
+struct Devices {
+    connection: Connection,
+    queue: EventQueue<State>,
+    pointer: ZwlrVirtualPointerV1,
+    keyboard: ZwpVirtualKeyboardV1,
+    started: Instant,
+}
+
+impl Devices {
+    fn connect(display: &str) -> Result<Self> {
+        let path = match display.starts_with('/') {
+            true => display.into(),
+            false => {
+                let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("no XDG_RUNTIME_DIR")?;
+                std::path::PathBuf::from(runtime).join(display)
+            }
+        };
+        let socket = std::os::unix::net::UnixStream::connect(&path)
+            .with_context(|| format!("connecting to {}", path.display()))?;
+        let connection = Connection::from_socket(socket)?;
+        let (globals, mut queue) = registry_queue_init::<State>(&connection)?;
+        let qh = queue.handle();
+        let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=1, ())?;
+        let pointers: ZwlrVirtualPointerManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .context("no wlroots virtual pointer")?;
+        let keyboards: ZwpVirtualKeyboardManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .context("no virtual keyboard")?;
+        let pointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
+        let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
+        let keymap = keymap_file()?;
+        let size = keymap.metadata()?.len() as u32;
+        use std::os::fd::AsFd;
+        keyboard.keymap(1, keymap.as_fd(), size); // 1: XKB_V1
+        // An unauthorized client gets a protocol error here.
+        queue.roundtrip(&mut State)?;
+        Ok(Self {
+            connection,
+            queue,
+            pointer,
+            keyboard,
+            started: Instant::now(),
+        })
+    }
+
+    fn inject(&self, input: Input) {
+        let time = self.started.elapsed().as_millis() as u32;
+        let pointer = &self.pointer;
+        match input {
+            Input::Motion(dx, dy) => pointer.motion(time, dx, dy),
+            Input::Button(button, pressed) => {
+                let state = match pressed {
+                    true => wl_pointer::ButtonState::Pressed,
+                    false => wl_pointer::ButtonState::Released,
+                };
+                pointer.button(time, button_code(button), state);
+            }
+            Input::Scroll(dx, dy) => {
+                pointer.axis_source(wl_pointer::AxisSource::Continuous);
+                for (axis, value) in scroll_axes(dx, dy) {
+                    pointer.axis(time, axis, value);
+                }
+            }
+            Input::Key(key) => {
+                if let Some(code) = key_code(key) {
+                    self.keyboard.key(time, code, 1);
+                    self.keyboard.key(time, code, 0);
+                }
+                return;
+            }
+        }
+        pointer.frame();
+    }
+
+    /// Sends what is queued and reads (and ignores) what the compositor
+    /// sent, so its buffer never fills. Fails once the connection is gone.
+    fn pump(&mut self) -> Result<()> {
+        self.connection.flush()?;
+        if let Some(guard) = self.queue.prepare_read() {
+            match guard.read() {
+                Ok(_) => {}
+                Err(wayland_client::backend::WaylandError::Io(e))
+                    if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.queue.dispatch_pending(&mut State)?;
+        Ok(())
+    }
+}
+
+/// The keymap in an unlinked file, as the protocol passes it.
+fn keymap_file() -> Result<std::fs::File> {
+    use std::{io::Write, os::fd::FromRawFd};
+    // SAFETY: a fresh descriptor we own, checked before use.
+    let fd = unsafe { libc::memfd_create(c"omnilink-keymap".as_ptr(), libc::MFD_CLOEXEC) };
+    ensure!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(keymap().as_bytes())?;
+    file.write_all(&[0])?;
+    Ok(file)
+}
+
+fn run(
+    socket: &str,
+    ready: tokio::sync::oneshot::Sender<bool>,
+    queue: std::sync::mpsc::Receiver<Input>,
+) {
+    let mut devices = match Devices::connect(socket) {
+        Ok(devices) => {
+            info!("remote input: virtual pointer and keyboard on {socket}");
+            let _ = ready.send(true);
+            devices
+        }
+        Err(error) => {
+            warn!("remote input unavailable: {error:#}");
+            let _ = ready.send(false);
+            return;
+        }
+    };
+    loop {
+        match queue.recv_timeout(Duration::from_secs(1)) {
+            Ok(input) => devices.inject(input),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if let Err(error) = devices.pump() {
+            warn!("remote input: lost the Wayland connection: {error:#}");
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_and_keys_map_to_linux_codes() {
+        assert_eq!(button_code(MouseButton::Left), 0x110); // BTN_LEFT
+        assert_eq!(button_code(MouseButton::Right), 0x111);
+        assert_eq!(button_code(MouseButton::Middle), 0x112);
+        assert_eq!(key_code(PresentationKey::Next), Some(106)); // KEY_RIGHT
+        assert_eq!(key_code(PresentationKey::Previous), Some(105)); // KEY_LEFT
+        assert_eq!(key_code(PresentationKey::Start), Some(63)); // KEY_F5
+        assert_eq!(key_code(PresentationKey::End), Some(1)); // KEY_ESC
+        assert_eq!(key_code(PresentationKey::Unspecified), None);
+    }
+
+    #[test]
+    fn keymap_names_each_key_at_its_xkb_code() {
+        let keymap = keymap();
+        for line in [
+            "<RGHT> = 114;",
+            "<LEFT> = 113;",
+            "<FK05> = 71;",
+            "<ESC> = 9;",
+            "key <RGHT> { [ Right ] };",
+            "key <FK05> { [ F5 ] };",
+            "key <ESC> { [ Escape ] };",
+        ] {
+            assert!(keymap.contains(line), "{line} missing from\n{keymap}");
+        }
+    }
+
+    #[test]
+    fn scroll_goes_on_the_moving_axes() {
+        use wl_pointer::Axis::*;
+        assert_eq!(scroll_axes(0.0, 12.5), vec![(VerticalScroll, 12.5)]);
+        assert_eq!(
+            scroll_axes(-3.0, 4.0),
+            vec![(VerticalScroll, 4.0), (HorizontalScroll, -3.0)]
+        );
+        assert!(scroll_axes(0.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn events_are_checked() {
+        use v1::remote_input::Event;
+        let message = |event| v1::RemoteInput { event: Some(event) };
+        let motion = v1::PointerMotion { dx: 1.5, dy: -2.0 };
+        assert_eq!(
+            event(message(Event::Motion(motion))).unwrap(),
+            Input::Motion(1.5, -2.0)
+        );
+        let nan = v1::PointerScroll {
+            dx: f32::NAN,
+            dy: 0.0,
+        };
+        assert!(event(message(Event::Scroll(nan))).is_err());
+        assert!(event(message(Event::Key(0))).is_err());
+        assert!(event(message(Event::Key(99))).is_err());
+        assert!(event(message(Event::Button(v1::PointerButton::default()))).is_err());
+        assert!(event(v1::RemoteInput { event: None }).is_err());
+    }
+}

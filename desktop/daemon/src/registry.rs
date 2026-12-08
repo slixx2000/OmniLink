@@ -2,9 +2,13 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex};
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Device {
     pub name: String,
+    /// Feature 3.8: the device may move the pointer and press keys here.
+    /// Absent in files written before it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_input: bool,
 }
 
 /// Paired devices, keyed by device id (certificate fingerprint).
@@ -40,11 +44,29 @@ impl Registry {
             .is_ok_and(|devices| devices.contains_key(device_id))
     }
 
+    /// Pairs a device, or renames one paired already (keeping its settings).
     pub fn trust(&self, device_id: &str, name: &str) -> Result<()> {
         let _guard = self.write_lock.lock().unwrap();
         let mut devices = self.list()?;
-        devices.insert(device_id.into(), Device { name: name.into() });
+        devices.entry(device_id.into()).or_default().name = name.into();
         self.save(&devices)
+    }
+
+    /// The device's remote input setting; `None` when it is not paired.
+    pub fn remote_input(&self, device_id: &str) -> Option<bool> {
+        Some(self.list().ok()?.get(device_id)?.remote_input)
+    }
+
+    /// Returns whether the device is paired (nothing changes if not).
+    pub fn set_remote_input(&self, device_id: &str, on: bool) -> Result<bool> {
+        let _guard = self.write_lock.lock().unwrap();
+        let mut devices = self.list()?;
+        let Some(device) = devices.get_mut(device_id) else {
+            return Ok(false);
+        };
+        device.remote_input = on;
+        self.save(&devices)?;
+        Ok(true)
     }
 
     /// Returns whether the device was paired.

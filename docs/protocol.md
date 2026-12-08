@@ -197,6 +197,17 @@ Feature 3.4 (`find.proto`): `RingPhone{ring}` from the desktop, unsolicited, onl
 
 There is no opt-in: pairing already authorizes the computer, ringing exposes nothing, and the phone stops it with one tap.
 
+## Remote input
+
+Feature 3.8 (`input.proto`): a remote touchpad and presentation remote. The phone moves the desktop's pointer and presses four keys, so the desktop authorizes it: a per-phone setting "Allow remote input", off by default, stored with the pairing (`remote_input` in the registry), set over D-Bus (`RemoteInput(id) -> b`, `SetRemoteInput(id, on)`, InvalidArgs for a device that is not paired), on the desktop app's phone page, and listed by `omnilinkd status`. The phone has no switch of its own.
+
+- **State.** `RemoteInputState{allowed, reason}` goes to the phone right after every `Hello`, before anything else, and whenever it changes. Reasons, checked in this order: `off` (setting off), `locked` (the screen is locked; re-checked every 2 s while a phone with the setting on is connected), `unsupported` (the desktop cannot inject input).
+- **Input.** `RemoteInput` (motion, button, scroll or presentation key) is applied only if the last state sent said allowed; otherwise it gets `Error{INVALID}`, at most once a second per device (further refusals in that second are silent). A missing event, an unspecified button or key, or a non-finite number also gets `Error{INVALID}`. A held button is released when the session ends or is replaced, when the device is unpaired, and when input stops being allowed.
+- **Injection** uses the Wayland virtual pointer (`zwlr_virtual_pointer_manager_v1`: relative motion, buttons, scroll as continuous axis values, positive down/right) and virtual keyboard (`zwp_virtual_keyboard_manager_v1`, with a small XKB keymap: next = Right, previous = Left, start = F5, end = Escape) protocols, from a Wayland client on its own thread: no `/dev/uinput`, no root. Hyprland, Sway and other wlroots compositors have them; GNOME and KDE do not, so there the state is `unsupported`.
+- **Indicator.** A phone is "controlling" from its first input until 10 s after its last, or until its session ends. Local clients learn it from the D-Bus signal `RemoteInputActive(id, active)` and `Controlling(id) -> b` (and `controlling` in `omnilinkd status`): the Omarchy bar widget draws the phone's mark and battery in the bar's active colour, with the tooltip "<phone> is controlling this computer", and the desktop app says so on the phone's page. Since a notification can be held back by Do Not Disturb, it is only the fallback for desktops without the bar widget: "<phone> is controlling this computer" (low urgency, no sound, no expiry), withdrawn when control ends.
+
+**On the phone** (`RemoteInput.kt`, `RemoteScreens.kt`). The Remote input plugin shows each computer's state and opens a touchpad or a presentation screen; both keep the screen on and send nothing unless the computer said allowed. Touchpad: one finger moves the pointer (relative, accelerated), tap = left click, two-finger tap = right click, two-finger drag = scroll, double-tap-and-hold then move = drag, plus left and right buttons; motion and scroll are summed and sent every 16 ms, clicks at once. Presentation: next, previous, start and end buttons; while it is in front and allowed, volume down = next and volume up = previous.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.

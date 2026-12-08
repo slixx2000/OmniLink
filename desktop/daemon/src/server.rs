@@ -1,7 +1,7 @@
 use crate::{
     battery, clipboard, device_info, files,
     identity::{Identity, fingerprint},
-    link, media, notifications,
+    input, link, media, notifications,
     pairing::{self, Prompt},
     registry::Registry,
     tls, wire,
@@ -52,6 +52,9 @@ pub enum Event {
     LinkOpened(String),
     /// Pairing mode turned on or off.
     Pairing(bool),
+    /// The device started (true) or stopped controlling the desktop with
+    /// remote input (feature 3.8).
+    RemoteInputActive(String, bool),
     /// Bytes of a file transfer moved so far, either direction, about four
     /// times a second per transfer and once at the end.
     TransferProgress {
@@ -107,6 +110,7 @@ pub struct Daemon {
     pub notifications: notifications::Notifications,
     pub files: files::Transfers,
     pub media: media::Media,
+    pub input: input::RemoteInput,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -127,6 +131,7 @@ impl Daemon {
             notifications: notifications::Notifications::default(),
             files: files::Transfers::default(),
             media: media::Media::default(),
+            input: input::RemoteInput::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -268,6 +273,7 @@ impl Daemon {
         notifications::forget(self, device_id);
         files::forget(self, device_id);
         media::forget(self, device_id);
+        input::forget(self, device_id);
         Ok(removed)
     }
 
@@ -320,6 +326,7 @@ impl Daemon {
             clipboard::forget(self, device_id);
             notifications::forget(self, device_id);
             media::forget(self, device_id);
+            input::forget(self, device_id);
         }
     }
 }
@@ -464,6 +471,9 @@ async fn handle(
     outgoing
         .send(wire::pack(own_id, &first.message_id, &reply))
         .await?;
+    // Right after the Hello, before anything `send_to` could queue.
+    let remote_input = input::hello(daemon, &peer_id).await;
+    outgoing.send(wire::pack(own_id, "", &remote_input)).await?;
     let stop = daemon.register(&peer_id, &peer.name, outgoing.clone());
     info!(peer = %peer_id, name = %peer.name, "connected");
     let (mut reader, writer) = tokio::io::split(stream);
@@ -603,6 +613,10 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::MediaCommand::full_name() {
         media::command(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    if kind == v1::RemoteInput::full_name() {
+        input::received(daemon, peer_id, wire::unpack(envelope)?)?;
         return Ok(true);
     }
     if kind == v1::CallState::full_name() {

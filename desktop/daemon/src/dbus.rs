@@ -15,7 +15,7 @@ use crate::{
     clipboard::Desktop,
     files, find,
     identity::hex,
-    link,
+    input, link,
     notify::{self, Reply},
     pairing::Prompt,
     server::{Approver, Daemon, Event},
@@ -161,6 +161,33 @@ impl Api {
         self.daemon.clipboard.enabled(id)
     }
 
+    /// Whether the device may move the pointer and press keys here
+    /// (feature 3.8). InvalidArgs for a device not paired.
+    fn remote_input(&self, id: &str) -> fdo::Result<bool> {
+        let on = self.daemon.registry.remote_input(id);
+        on.ok_or_else(|| fdo::Error::InvalidArgs(format!("no paired device {id}")))
+    }
+
+    /// Whether the device is controlling this computer with remote input
+    /// now: from its first input until 10 s after its last (false when not
+    /// connected). InvalidArgs for a device not paired.
+    fn controlling(&self, id: &str) -> fdo::Result<bool> {
+        match self.daemon.registry.is_trusted(id) {
+            true => Ok(self.daemon.input.controlling(id)),
+            false => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
+        }
+    }
+
+    /// Allows or forbids remote input for a paired device (InvalidArgs
+    /// otherwise). A connected device is told at once.
+    async fn set_remote_input(&self, id: &str, on: bool) -> fdo::Result<()> {
+        match input::set(&self.daemon, id, on).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
     /// Sends `url` to a connected device, which offers to open it. Refused
     /// (InvalidArgs) unless it is an http(s) link of at most 8 KiB with no
     /// whitespace, and the device is connected.
@@ -268,6 +295,15 @@ impl Api {
     /// goes over D-Bus.
     #[zbus(signal)]
     async fn clipboard_received(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
+
+    /// The device started or stopped controlling this computer (see
+    /// `Controlling`).
+    #[zbus(signal)]
+    async fn remote_input_active(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        active: bool,
+    ) -> zbus::Result<()>;
 
     /// A link from the device was opened in the browser. The URL itself
     /// never goes over D-Bus.
@@ -432,6 +468,9 @@ async fn forward(
             }
             Ok(Event::ClipboardReceived(id)) => Api::clipboard_received(&emitter, &id).await,
             Ok(Event::LinkOpened(id)) => Api::link_opened(&emitter, &id).await,
+            Ok(Event::RemoteInputActive(id, active)) => {
+                Api::remote_input_active(&emitter, &id, active).await
+            }
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
             Ok(Event::TransferProgress {
                 transfer_id,

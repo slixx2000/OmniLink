@@ -42,6 +42,9 @@ Item {
     property string linkSent: ""
     property string fileError: ""
     property string ringError: ""
+    property string remoteError: ""
+    readonly property bool remoteInput: !!phone && phone.remoteInput
+    readonly property bool controlling: !!phone && phone.controlling
     // Local: the phone reports nothing. It stops by itself after 2 minutes.
     property bool ringing: false
     onConnectedChanged: if (!connected) ringing = false
@@ -258,6 +261,49 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: page.ringError
+        color: theme.error
+        font.pixelSize: 13
+      }
+    }
+
+    Section { label: qsTr("remote input") }
+    Card {
+      spacing: 8
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        Mono {
+          Layout.fillWidth: true
+          wrapMode: Text.Wrap
+          text: qsTr("Allow remote input")
+        }
+        Switch {
+          checked: page.remoteInput
+          Accessible.name: qsTr("Allow remote input")
+          onToggled: {
+            page.remoteError = daemon.setRemoteInput(page.phone.id, checked)
+            // Back to the daemon's word, whether or not it took.
+            checked = Qt.binding(function() { return page.remoteInput })
+          }
+        }
+      }
+      Body {
+        font.pixelSize: 13
+        text: qsTr("The phone can move the pointer and change slides while this is on.")
+      }
+      Mono {
+        visible: page.controlling
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: qsTr("Controlling this computer now")
+        color: theme.accent
+        font.pixelSize: 13
+      }
+      Mono {
+        visible: page.remoteError !== ""
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: page.remoteError
         color: theme.error
         font.pixelSize: 13
       }

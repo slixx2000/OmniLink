@@ -22,6 +22,8 @@ import dev.omnilink.protocol.v1.ErrorCode
 import dev.omnilink.protocol.v1.Ping
 import dev.omnilink.protocol.v1.Revoke
 import dev.omnilink.protocol.v1.RingPhone
+import dev.omnilink.protocol.v1.RemoteInputState
+import dev.omnilink.protocol.v1.PresentationKey
 import dev.omnilink.protocol.v1.DeviceType
 import dev.omnilink.protocol.v1.batteryStatus
 import dev.omnilink.protocol.v1.callState
@@ -649,6 +651,32 @@ class SliceTest {
                 assertEquals(0, cli.exitValue())
                 assertEquals(ring, withTimeout(20_000) { rings.receive() })
             }
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun remoteInputNeedsPermission() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val link = pairedLink()
+        val states = Channel<RemoteInputState>(Channel.UNLIMITED)
+        val errors = Channel<Envelope>(Channel.UNLIMITED)
+        link.on(Types.REMOTE_INPUT_STATE) { states.send(RemoteInputState.parseFrom(it.payload)) }
+        link.on(Types.ERROR) { errors.send(it) }
+        val job = launch(Dispatchers.Default) { link.run() }
+        try {
+            withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+            // "Allow remote input" is off by default, so the state after Hello says not allowed...
+            assertFalse(withTimeout(20_000) { states.receive() }.allowed)
+            // ...and input sent anyway is refused, without dropping the session. (Allowed input would move the
+            // test machine's real pointer, so that is checked by hand.)
+            val sent = link.send(Types.REMOTE_INPUT, keyEvent(PresentationKey.PRESENTATION_KEY_NEXT))
+            val envelope = withTimeout(20_000) { errors.receive() }
+            val error = Error.parseFrom(envelope.payload)
+            assertEquals("${error.code}: ${error.message}", ErrorCode.ERROR_CODE_INVALID, error.code)
+            assertEquals(sent, envelope.requestId)
+            assertTrue(link.state.value is LinkState.Connected)
         } finally {
             job.cancelAndJoin()
         }
