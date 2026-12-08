@@ -1,5 +1,7 @@
 package dev.omnilink
 
+import androidx.annotation.DrawableRes
+import androidx.compose.material3.Icon
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -8,6 +10,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import androidx.compose.ui.res.painterResource
 import dev.omnilink.protocol.v1.PresentationKey
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -214,14 +217,14 @@ fun pluginIntent(context: Context, plugin: Plugin): Intent =
         .putExtra(EXTRA_ROUTE, PLUGIN + plugin.key)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
-private class Destination(val route: String, val glyph: String, val label: String)
+private class Destination(val route: String, @DrawableRes val icon: Int, val label: String)
 
 private val destinations = listOf(
-    Destination(HOME, ">_", "Computers"),
-    Destination(PAIR, "+", "Pair a computer"),
-    Destination(PLUGINS, "{}", "Plugins"),
-    Destination(SETTINGS, "=", "Settings"),
-    Destination(ABOUT, "?", "About"),
+    Destination(HOME, R.drawable.ic_computers, "Computers"),
+    Destination(PAIR, R.drawable.ic_pair, "Pair a computer"),
+    Destination(PLUGINS, R.drawable.ic_plugins, "Plugins"),
+    Destination(SETTINGS, R.drawable.ic_settings, "Settings"),
+    Destination(ABOUT, R.drawable.ic_about, "About"),
 )
 
 /** Which drawer entry a route belongs to. */
@@ -315,11 +318,7 @@ private fun Drawer(version: String, selected: String, onGo: (String) -> Unit) {
             destinations.forEach { d ->
                 NavigationDrawerItem(
                     label = { Text(d.label, style = MaterialTheme.typography.titleSmall) },
-                    icon = {
-                        Box(Modifier.size(28.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-                            Text(d.glyph, style = MaterialTheme.typography.titleSmall)
-                        }
-                    },
+                    icon = { Icon(painterResource(d.icon), contentDescription = null) },
                     selected = d.route == selected,
                     onClick = { onGo(d.route) },
                     shape = MaterialTheme.shapes.small,
@@ -468,24 +467,24 @@ private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: M
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val enabled = targets.isNotEmpty()
             ActionTile(
-                "->", "Send clipboard", sendDetail, sendColor,
+                R.drawable.ic_send_clipboard, "Send clipboard", sendDetail, sendColor,
                 Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled) {
                     context.startActivity(SendClipboardActivity.intent(context))
                 },
                 look = if (enabled) TileLook.PRIMARY else TileLook.DISABLED,
             )
             ActionTile(
-                Plugin.FILES.glyph, "Send file", if (reachable) "to ${device.name}" else "not connected", Dim,
+                R.drawable.ic_send_file, "Send file", if (reachable) "to ${device.name}" else "not connected", Dim,
                 Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(enabled = reachable) { pick.launch(arrayOf("*/*")) },
                 look = if (reachable) TileLook.PLAIN else TileLook.DISABLED,
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val (word, color) = Plugin.NOTIFICATIONS.forDevice(device, access)
-            ToggleTile("!", "Notifications", word, color, device.notificationSync, Modifier.weight(1f)) {
+            ToggleTile(Plugin.NOTIFICATIONS.icon, "Notifications", word, color, device.notificationSync, Modifier.weight(1f)) {
                 app.setNotificationSync(device.id, it)
             }
-            ToggleTile("[]", "Clipboard sync", if (device.clipboardSync) "on" else "off", if (device.clipboardSync) Mint else Dim, device.clipboardSync, Modifier.weight(1f)) {
+            ToggleTile(Plugin.CLIPBOARD.icon, "Clipboard sync", if (device.clipboardSync) "on" else "off", if (device.clipboardSync) Mint else Dim, device.clipboardSync, Modifier.weight(1f)) {
                 app.setClipboardSync(device.id, it)
             }
         }
@@ -495,16 +494,16 @@ private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: M
 private enum class TileLook { PLAIN, ON, PRIMARY, DISABLED }
 
 @Composable
-private fun ToggleTile(glyph: String, title: String, detail: String, detailColor: Color, on: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) =
+private fun ToggleTile(@DrawableRes icon: Int, title: String, detail: String, detailColor: Color, on: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) =
     ActionTile(
-        glyph, title, detail, detailColor,
+        icon, title, detail, detailColor,
         modifier.clip(MaterialTheme.shapes.medium).toggleable(on, role = Role.Switch, onValueChange = onChange),
         look = if (on) TileLook.ON else TileLook.PLAIN,
     )
 
-/** A quick action: glyph, name, and its state or why it is unavailable. [modifier] carries the click. */
+/** A quick action: icon, name, and its state or why it is unavailable. [modifier] carries the click. */
 @Composable
-private fun ActionTile(glyph: String, title: String, detail: String, detailColor: Color, modifier: Modifier, look: TileLook = TileLook.PLAIN) {
+private fun ActionTile(@DrawableRes icon: Int, title: String, detail: String, detailColor: Color, modifier: Modifier, look: TileLook = TileLook.PLAIN) {
     val (container, edge) = when (look) {
         TileLook.PRIMARY -> Mint to Mint
         TileLook.ON -> MintTint to Mint.copy(alpha = 0.4f)
@@ -512,7 +511,7 @@ private fun ActionTile(glyph: String, title: String, detail: String, detailColor
         // Unfilled, so it reads as unavailable rather than as one more button.
         TileLook.DISABLED -> Ink to Line
     }
-    val (glyphColor, titleColor) = when (look) {
+    val (iconColor, titleColor) = when (look) {
         TileLook.PRIMARY -> Ink to Ink
         TileLook.ON -> Mint to Paper
         TileLook.PLAIN -> Violet to Paper
@@ -520,7 +519,7 @@ private fun ActionTile(glyph: String, title: String, detail: String, detailColor
     }
     Surface(modifier.border(1.dp, edge, MaterialTheme.shapes.medium), shape = MaterialTheme.shapes.medium, color = container) {
         Column(Modifier.heightIn(min = 88.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(glyph, Modifier.padding(bottom = 6.dp).clearAndSetSemantics {}, color = glyphColor, style = MaterialTheme.typography.titleMedium)
+            Icon(painterResource(icon), contentDescription = null, Modifier.padding(bottom = 6.dp), tint = iconColor)
             Text(title, color = titleColor, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(detail, color = detailColor, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -666,7 +665,7 @@ private fun DeviceScreen(app: OmniLinkApp, device: PairedDevice, state: LinkStat
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                PluginIcon(plugin.glyph, small = true)
+                PluginIcon(plugin.icon, small = true)
                 Text(plugin.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Dot(word, color)
                 Chevron()

@@ -18,18 +18,18 @@ ColumnLayout {
 
     Repeater {
       model: [
-        { glyph: "%", title: qsTr("Battery"),
+        { icon: "battery", title: qsTr("Battery"),
           blurb: qsTr("The phone's battery level and charging state, here and in the bar."),
           state: qsTr("always on"), on: false },
-        { glyph: "@", title: qsTr("Link sharing"),
+        { icon: "links", title: qsTr("Link sharing"),
           blurb: qsTr("Send links both ways. Links from the phone open in the default browser, unless the screen is locked."),
           state: qsTr("always on"), on: false },
-        { glyph: "\"", title: qsTr("Clipboard sync"),
+        { icon: "clipboard-sync", title: qsTr("Clipboard sync"),
           blurb: qsTr("Copied text goes both ways. Password managers' copies are never sent."),
           state: clipboardOn > 0 ? qsTr("on for %1 of %2 connected").arg(clipboardOn).arg(connected)
             : qsTr("off · turn it on in the phone app"),
           on: clipboardOn > 0 },
-        { glyph: "!", title: qsTr("Phone notifications"),
+        { icon: "notifications", title: qsTr("Phone notifications"),
           blurb: qsTr("The phone's notifications appear as desktop notifications; dismissing and their buttons work both ways."),
           state: qsTr("switched in the phone app, with excluded apps"), on: false },
       ]
@@ -58,12 +58,12 @@ ColumnLayout {
             implicitHeight: 40
             radius: Math.min(6, theme.radius)
             color: Qt.alpha(theme.highlight, 0.12)
-            Mono {
+            LineIcon {
               anchors.centerIn: parent
-              text: modelData.glyph
+              width: 22
+              height: 22
+              name: modelData.icon
               color: theme.highlight
-              font.pixelSize: 17
-              font.bold: true
             }
           }
 

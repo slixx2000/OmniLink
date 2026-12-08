@@ -66,7 +66,7 @@ class Links(private val app: OmniLinkApp) {
         manager.notify(
             "link", id,
             Notification.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_share)
+                .setSmallIcon(R.drawable.ic_links)
                 .setContentTitle("Link from $from")
                 .setContentText(url)
                 .setContentIntent(PendingIntent.getActivity(app, id, view, PendingIntent.FLAG_IMMUTABLE))

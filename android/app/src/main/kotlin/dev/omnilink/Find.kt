@@ -150,7 +150,7 @@ class Find(private val app: OmniLinkApp) {
         manager.notify(
             TAG, 0,
             Notification.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setSmallIcon(R.drawable.ic_find_phone)
                 .setContentTitle("Ringing from $from")
                 .setContentText("Tap to stop")
                 .setCategory(Notification.CATEGORY_ALARM)
@@ -159,7 +159,7 @@ class Find(private val app: OmniLinkApp) {
                 .setContentIntent(stop)
                 // Android 14 lets an ongoing notification be swiped away; that stops it too.
                 .setDeleteIntent(stop)
-                .addAction(Notification.Action.Builder(Icon.createWithResource(app, android.R.drawable.ic_lock_idle_alarm), "Stop", stop).build())
+                .addAction(Notification.Action.Builder(Icon.createWithResource(app, R.drawable.ic_stop_ringing), "Stop", stop).build())
                 .build(),
         )
     }
