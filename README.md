@@ -13,7 +13,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Low phone battery | | a notification at 15%, once until the phone charges |
 | Clipboard sync, both ways (opt-in) | send from notification, tile or share menu | follows the clipboard, skips passwords, pauses while locked |
 | Links, both ways | "Open on computer" in the share menu | `omnilinkd send-link`, bar popup |
-| Files, both ways, resumable | share menu, Files page, progress with Cancel | drag and drop, `send-file`, lands in Downloads |
+| Files, both ways, resumable | share menu, Files page, progress with Cancel | drag and drop, `send-file`, lands in Downloads, progress in the Omarchy bar |
 | Send the last screenshot | lands in Download/OmniLink | bar popup, desktop app, `send-screenshot` |
 | Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss, press buttons and type replies; hidden while locked |
 | Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
@@ -26,11 +26,11 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next, in order: transfer progress in the bar (4.1), chameleon-tongue meters (4.8) and the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next, in order: chameleon-tongue meters (4.8) and the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 
-- Transfer progress in the bar (4.1); the bar widget and app following the live Omarchy theme everywhere (4.4).
+- The bar widget and app following the live Omarchy theme everywhere (4.4).
 - Phone as webcam (V4L2) or microphone (PipeWire) (5.1, 5.2); SMS and calls from the desktop (5.3).
 - Pairing by QR code from the desktop app, for networks that block mDNS.
 - Browsing the phone's photos from the desktop, and sending a photo the moment it is taken.

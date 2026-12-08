@@ -5,6 +5,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Transfers.js" as Transfers
 
 // OmniLink phone status: OmniLink's chameleon with the battery percent (and a
 // bolt while charging) when a phone is connected, dimmed while a paired phone
@@ -17,11 +18,14 @@ import qs.Ui
 // opens a popup in the style of Omarchy's own panels: the
 // phone, its battery and clipboard sync, then the actions (pair a phone, send
 // a link, send the last screenshot, ring the phone). Everything comes from `omnilinkd status`, which must be on the
-// shell's PATH; `omarchy-shell omnilink.phone toggle` opens it too.
+// shell's PATH; `omarchy-shell omnilink.phone toggle` opens it too. While
+// files move either way (4.1), a thin line under the bar's mark fills up, and
+// the popup has the same with numbers.
 //
 // Quickshell has no general D-Bus client, so `gdbus monitor` watches the
 // daemon's signals and its bus name coming and going; every line it prints
-// triggers a re-read. A slow poll covers anything the monitor misses (and
+// triggers a re-read, except file transfer progress, which is read from the
+// line itself. A slow poll covers anything the monitor misses (and
 // clipboard sync, which has no signal of its own); opening the popup re-reads.
 Panel {
   id: root
@@ -54,6 +58,10 @@ Panel {
   }
   readonly property string taskText: tasker ? tasker.name + " started an agent task" : ""
   readonly property string activeText: [controllingText, taskText].filter(function(t) { return t !== "" }).join("\n")
+
+  // File transfers running now, and all of them as one (null for none).
+  property var transfers: ({})
+  readonly property var transfer: Transfers.sum(transfers)
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
@@ -204,7 +212,11 @@ Panel {
     command: ["gdbus", "monitor", "--session", "--dest", "dev.omnilink.Daemon"]
     running: true
     stdout: SplitParser {
-      onRead: settle.restart()
+      onRead: function(line) {
+        var next = Transfers.apply(line, root.transfers, Date.now())
+        if (next) root.transfers = next
+        else settle.restart()
+      }
     }
     onExited: respawn.start()
   }
@@ -213,6 +225,13 @@ Panel {
     id: respawn
     interval: 5000
     onTriggered: monitor.running = true
+  }
+
+  Timer {
+    interval: 2000
+    running: root.transfer !== null
+    repeat: true
+    onTriggered: root.transfers = Transfers.live(root.transfers, Date.now())
   }
 
   // A disconnect sends DevicesChanged and BatteryChanged back to back; read
@@ -277,6 +296,19 @@ Panel {
         width: Math.round(height * 4 / 3)
         color: button.active ? button.activeColor : button.foreground
       }
+    }
+
+    // Under the content, so the bar's layout does not move. Omarchy marks an
+    // open popup's widget with a line in the same place.
+    Meter {
+      visible: root.transfer !== null && !root.opened
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(2)
+      width: button.vertical ? Style.bar.iconSize : barContent.width
+      height: Math.max(2, Style.space(2))
+      fraction: root.transfer ? root.transfer.fraction : 0
+      color: button.active ? button.activeColor : button.foreground
     }
   }
 
@@ -370,6 +402,23 @@ Panel {
               value: !modelData.connected ? "Not connected"
                 : modelData.percentage !== null ? modelData.percentage + "%" : "Connected"
             }
+          }
+        }
+
+        Column {
+          visible: root.transfer !== null
+          width: parent.width
+          spacing: Style.space(6)
+
+          InfoPair {
+            label: root.transfer && root.transfer.count > 1 ? root.transfer.count + " file transfers" : "File transfer"
+            value: root.transfer ? Transfers.describe(root.transfer) : ""
+          }
+          Meter {
+            width: parent.width
+            height: Style.space(4)
+            fraction: root.transfer ? root.transfer.fraction : 0
+            color: root.foreground
           }
         }
 
@@ -525,6 +574,26 @@ Panel {
             + "M43 60 C35 54 23 56 23 63.5 C23 69 31 70 33 65 C34.5 61.5 30.5 60 28.5 62.5"
         }
       }
+    }
+  }
+
+  component Meter: Item {
+    id: meter
+    property real fraction: 0
+    property color color: Commons.Color.foreground
+
+    Rectangle {
+      anchors.fill: parent
+      radius: height / 2
+      color: meter.color
+      opacity: 0.25
+    }
+    Rectangle {
+      width: Math.max(height, parent.width * meter.fraction)
+      height: parent.height
+      radius: height / 2
+      color: meter.color
+      Behavior on width { NumberAnimation { duration: 200 } }
     }
   }
 

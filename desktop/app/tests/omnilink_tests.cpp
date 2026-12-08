@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QJSEngine>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
@@ -270,6 +271,34 @@ private slots:
         QTRY_VERIFY(!daemon.running());
         QVERIFY(daemon.phones().isEmpty());
         QVERIFY(daemon.name().isEmpty());
+    }
+
+    // The Omarchy bar widget's transfer progress, which has no tests of its own.
+    void widgetFollowsTransfers() {
+        QFile file(QFINDTESTDATA("../../integrations/omarchy/Transfers.js"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QJSEngine js;
+        QVERIFY(!js.evaluate(file.readAll()).isError());
+        const auto result = js.evaluate(R"JS(
+            var all = {}, d = "/dev/omnilink/Daemon: dev.omnilink.Daemon1."
+            function line(text, now) { all = apply(d + text, all, now); return all ? sum(all) : "other" }
+            function check(ok, what) { if (!ok) throw new Error(what) }
+            check(apply(d + "DevicesChanged ()", {}, 0) === null, "another signal")
+            var s = line("TransferProgress ('a', 'p', uint64 45, uint64 100)", 1000)
+            check(s.count === 1 && s.fraction === 0.45 && describe(s) === "45% of 100 B", "one")
+            // An id made to look like the end of the line, and one that starts like another.
+            s = line("TransferProgress ('a\', uint64 9, uint64 9)', 'p', uint64 5, uint64 100)", 2000)
+            check(s.count === 2 && s.done === 50 && s.total === 200, "two")
+            s = line("TransferEnded ('a', 'p', true, '')", 2000)
+            check(s.count === 1 && s.done === 5, "ended")
+            check(sum(live(all, 11999)) !== null && sum(live(all, 12000)) === null, "quiet")
+            s = line("TransferProgress ('b', 'p', uint64 0, uint64 0)", 2000)
+            check(sum({ b: { done: 0, total: 0 } }).fraction === 1, "empty file")
+            check(describe({ fraction: 0.999, total: 1234567 }) === "99% of 1.2 MB", "size")
+            check(describe({ fraction: 1, total: 999999 }) === "100% of 1.0 MB", "rounding")
+            "ok"
+        )JS");
+        QCOMPARE(result.toString(), QString("ok"));
     }
 
     void themeFallsBackToOmniLink() {
