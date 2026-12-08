@@ -12,6 +12,19 @@
 //! current player (`current`) is the one playing that started last; with
 //! none playing, the one that played last. Players that have not played
 //! since the daemon started rank below those that have, by name.
+//!
+//! Feature 3.7: `CallState` pauses media during the phone's calls. No opt-in
+//! here; the phone sends it only when its user turned it on. When a device's
+//! `in_call` turns true, every player that is playing and can pause is
+//! paused and remembered for that device; when it turns false, those of them
+//! still there (same owner) and still paused are played again, and the rest
+//! are forgotten: one the user stopped, resumed or restarted meanwhile is
+//! left alone. A repeated value does nothing. Each device has its own list,
+//! so with two phones in calls a player is resumed when the call that paused
+//! it ends, even while the other call goes on. A session that ends (or an
+//! unpair) forgets the device's call and its players without resuming them;
+//! a newer session replacing the old one keeps them, and its first
+//! `CallState` settles them.
 
 use crate::server::Daemon;
 use anyhow::{Result, bail, ensure};
@@ -44,6 +57,8 @@ struct Player {
     owner: String,
     identity: String,
     playing: bool,
+    /// `PlaybackStatus` is `Paused` (not `Stopped`).
+    paused: bool,
     title: String,
     artist: String,
     album: String,
@@ -73,6 +88,8 @@ pub struct Media {
     players: Mutex<Players>,
     /// One `publish` at a time, so an older state never overtakes a newer.
     publishing: tokio::sync::Mutex<()>,
+    /// Devices in a call → the players paused for it: (bus name, owner).
+    calls: Mutex<HashMap<String, Vec<(String, String)>>>,
 }
 
 impl Media {
@@ -135,7 +152,51 @@ pub fn command(daemon: &Daemon, device_id: &str, message: v1::MediaCommand) -> R
             return Ok(());
         }
     };
-    // Off the session's reader loop: a stuck player must not hold it up.
+    call(bus, name, method);
+    Ok(())
+}
+
+/// `CallState` from a connected device: pauses or resumes for its call.
+pub fn call_state(daemon: &Daemon, device_id: &str, message: v1::CallState) {
+    let media = &daemon.media;
+    let names: Vec<String> = {
+        let mut calls = media.calls.lock().unwrap();
+        if calls.contains_key(device_id) == message.in_call {
+            return;
+        }
+        let players = &media.players.lock().unwrap().by_name;
+        if message.in_call {
+            let playing = players.iter().filter(|(_, p)| p.playing && p.can_pause);
+            let paused: Vec<_> = playing.map(|(n, p)| (n.clone(), p.owner.clone())).collect();
+            let names = paused.iter().map(|(name, _)| name.clone()).collect();
+            calls.insert(device_id.into(), paused);
+            names
+        } else {
+            let paused = calls.remove(device_id).unwrap_or_default();
+            let still = |(name, owner): &(String, String)| {
+                players
+                    .get(name)
+                    .is_some_and(|p| p.paused && p.owner == *owner)
+            };
+            paused
+                .into_iter()
+                .filter(still)
+                .map(|(name, _)| name)
+                .collect()
+        }
+    };
+    let method = if message.in_call { "Pause" } else { "Play" };
+    info!(peer = %device_id, in_call = message.in_call, players = ?names, "{method} media for a call");
+    if let Some(bus) = media.bus.get() {
+        for name in names {
+            call(bus.clone(), name, method);
+        }
+    }
+}
+
+/// Calls `method` on the player at `name`, in the background: a stuck
+/// player must not hold up the session's reader loop.
+fn call(bus: zbus::Connection, name: String, method: &'static str) {
     tokio::spawn(async move {
         let call = bus.call_method(Some(name.as_str()), PATH, Some(PLAYER), method, &());
         match timeout(CALL_TIMEOUT, call).await {
@@ -144,12 +205,19 @@ pub fn command(daemon: &Daemon, device_id: &str, message: v1::MediaCommand) -> R
             Err(_) => debug!(player = %name, method, "media command timed out"),
         }
     });
-    Ok(())
 }
 
-/// The device's session ended or a new one began: control is off again.
-pub fn forget(daemon: &Daemon, device_id: &str) {
+/// A newer session replaced the device's: control is off again; a call
+/// stays until the new session's `CallState`.
+pub fn restart(daemon: &Daemon, device_id: &str) {
     daemon.media.enabled.lock().unwrap().remove(device_id);
+}
+
+/// The device's session ended or it was unpaired: control is off, and its
+/// call and paused players are forgotten without resuming them.
+pub fn forget(daemon: &Daemon, device_id: &str) {
+    restart(daemon, device_id);
+    daemon.media.calls.lock().unwrap().remove(device_id);
 }
 
 /// The current player and its bus name: the one playing that started last;
@@ -345,6 +413,7 @@ fn read(name: &str, owner: String, root: &Props, props: &Props) -> Player {
             false => identity,
         },
         playing: text(props, "PlaybackStatus") == "Playing",
+        paused: text(props, "PlaybackStatus") == "Paused",
         title: text(&metadata, "xesam:title"),
         artist: artist.unwrap_or_default(),
         album: text(&metadata, "xesam:album"),

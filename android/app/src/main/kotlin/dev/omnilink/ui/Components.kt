@@ -147,9 +147,9 @@ fun NavRow(title: String, detail: String, leading: (@Composable () -> Unit)? = n
 fun Chevron() = Text("›", Modifier.clearAndSetSemantics {}, color = Dim, style = MaterialTheme.typography.headlineSmall)
 
 @Composable
-fun ToggleRow(title: String, explanation: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+fun ToggleRow(title: String, explanation: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange).heightIn(min = 56.dp).padding(16.dp),
+        Modifier.fillMaxWidth().toggleable(checked, enabled, role = Role.Switch, onValueChange = onChange).heightIn(min = 56.dp).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -157,7 +157,7 @@ fun ToggleRow(title: String, explanation: String?, checked: Boolean, onChange: (
             Text(title, style = MaterialTheme.typography.titleSmall)
             explanation?.let { Text(it, color = Dim, style = MaterialTheme.typography.bodySmall) }
         }
-        Switch(checked, onCheckedChange = null)
+        Switch(checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

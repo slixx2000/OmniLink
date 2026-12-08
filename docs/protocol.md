@@ -183,6 +183,12 @@ Nothing is stored and local D-Bus clients get nothing about media.
 
 **On the phone** (`Media.kt`). A "Media control" switch per paired desktop, off by default, stored with the pairing and removed on unpair; the phone sends `MediaControl` after every `Hello` (including `false`) and on every change, and ignores `MediaState` while its switch is off. While a desktop reports an active player, the phone shows a media notification (channel "Media", low importance, visible on the lock screen) backed by a framework `MediaSession` with the title, artist, album and playing state, so the system's media controls appear in the shade and on the lock screen; it plays nothing and never takes audio focus. Previous, play/pause and next are offered only as the `can_*` flags allow, and play/pause sends `PLAY` or `PAUSE` by the current state (never `PLAY_PAUSE`). The notification and session go away when the player becomes inactive, the switch is turned off, the session ends or the desktop is unpaired. The Media control plugin page shows the same controls.
 
+## Pausing media during calls
+
+Feature 3.7: `CallState{in_call}` (`media.proto`) from the phone, unsolicited. The phone has the setting ("Pause media during calls", per paired desktop, off by default, stored with the pairing) and sends `CallState` only while it is on: once after every `Hello`, then on each change. When the user turns it off right after sending `true`, the phone sends one `CallState{false}` first so the desktop resumes. The phone counts as in a call while Android's audio mode is `MODE_RINGTONE`, `MODE_IN_CALL`, `MODE_IN_COMMUNICATION` or `MODE_CALL_SCREENING` (`AudioManager.addOnModeChangedListener`, Android 12 and later; on 10 and 11 the switch is disabled), so cellular and VoIP calls both count, no phone permission is needed and nothing about the call is sent.
+
+The daemon has no switch of its own, and media control (3.3) need not be on. Only a change acts: when a device's `in_call` turns true it calls `Pause` on every player that is `Playing` and `CanPause` and remembers them (bus name and owner) for that device; when it turns false it calls `Play` on each remembered player that still exists under the same owner and is still `Paused`, so a player the user stopped, resumed or restarted meanwhile is left alone. Each device has its own list. When the device's session ends or it is unpaired, its call and list are forgotten without resuming; a newer connection replacing the session keeps them, and the phone's `CallState` after `Hello` settles it. A call that ends before a player has reported `Paused` does not resume it.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.
@@ -195,4 +201,4 @@ The pairing code has a shared test vector asserted in `desktop/daemon/src/pairin
 
 ## Not yet defined
 
-Capability negotiation beyond the version check, and every feature message other than `BatteryStatus`, the clipboard messages, `OpenUrl`, the notification messages, the file-transfer messages and the media messages.
+Capability negotiation beyond the version check, and every feature message other than `BatteryStatus`, the clipboard messages, `OpenUrl`, the notification messages, the file-transfer messages, the media messages and `CallState`.

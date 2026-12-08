@@ -56,6 +56,7 @@ class OmniLinkApp : Application() {
     val notifications = Notifications(this)
     val files = Files(this)
     val media = Media(this)
+    val calls = Calls(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }
@@ -79,6 +80,7 @@ class OmniLinkApp : Application() {
             .catch { status.value = it.message }
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyMap())
         paired.value = trust.list()
+        calls.start()
     }
 
     /**
@@ -165,6 +167,11 @@ class OmniLinkApp : Application() {
         trust.setMediaControl(deviceId, enabled)
         paired.value = trust.list()
         if (!enabled) media.forget(deviceId)
+    }
+
+    fun setPauseForCalls(deviceId: String, enabled: Boolean) {
+        trust.setPauseForCalls(deviceId, enabled)
+        paired.value = trust.list()
     }
 
     fun forget(deviceId: String) {

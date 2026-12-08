@@ -1062,7 +1062,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
         desktop when phone leaves                               
         the network                                             
 
-  3.7   Pause media on incoming   MPRIS                         picked   
+  3.7   Pause media on incoming   MPRIS                         done     
         call                                                    
 
   3.8   Remote touchpad /         Needs explicit authorization  picked   

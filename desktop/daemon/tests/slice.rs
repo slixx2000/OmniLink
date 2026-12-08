@@ -20,6 +20,7 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, time::timeout};
+use zbus::object_server::SignalEmitter;
 
 fn temp_dir() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(hex(&wire::random::<8>()));
@@ -942,7 +943,7 @@ impl FakeNotifications {
     async fn close_notification(
         &self,
         id: u32,
-        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
         self.calls.send(Call::Close(id)).unwrap();
         Ok(Self::notification_closed(&emitter, id, 3).await?)
@@ -950,17 +951,14 @@ impl FakeNotifications {
 
     #[zbus(signal)]
     async fn notification_closed(
-        emitter: &zbus::object_server::SignalEmitter<'_>,
+        emitter: &SignalEmitter<'_>,
         id: u32,
         reason: u32,
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    async fn action_invoked(
-        emitter: &zbus::object_server::SignalEmitter<'_>,
-        id: u32,
-        action: &str,
-    ) -> zbus::Result<()>;
+    async fn action_invoked(emitter: &SignalEmitter<'_>, id: u32, action: &str)
+    -> zbus::Result<()>;
 }
 
 /// A daemon serving D-Bus on a private bus that also has a fake
@@ -2030,7 +2028,8 @@ async fn cancel_while_hashing_offers_nothing() {
 }
 
 /// Stands in for an MPRIS player: `org.mpris.MediaPlayer2.Player`, with
-/// the methods it is asked for sent down `calls`.
+/// the methods it is asked for sent down `calls`. `Pause` and `Play` also
+/// change its `PlaybackStatus`, as a real player's would.
 struct FakePlayer {
     status: String,
     title: String,
@@ -2045,6 +2044,14 @@ impl FakePlayer {
 
     fn play_pause(&self) {
         self.calls.send("PlayPause".into()).unwrap();
+    }
+
+    async fn pause(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        self.set("Pause", "Paused", &emitter).await;
+    }
+
+    async fn play(&mut self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        self.set("Play", "Playing", &emitter).await;
     }
 
     #[zbus(property)]
@@ -2071,6 +2078,14 @@ impl FakePlayer {
     #[zbus(property)]
     fn can_pause(&self) -> bool {
         true
+    }
+}
+
+impl FakePlayer {
+    async fn set(&mut self, method: &str, status: &str, emitter: &SignalEmitter<'_>) {
+        self.calls.send(method.into()).unwrap();
+        self.status = status.into();
+        self.playback_status_changed(emitter).await.unwrap();
     }
 }
 
@@ -2199,5 +2214,111 @@ async fn media_control_follows_the_player() {
     let error: v1::Error = phone.receive().await;
     assert_eq!(error.code(), v1::ErrorCode::Invalid);
     other.got_nothing(&desktop).await;
+    assert!(called.try_recv().is_err());
+}
+
+fn call_state(in_call: bool) -> v1::CallState {
+    v1::CallState { in_call }
+}
+
+/// The next `MediaState` whose `playing` is `playing`: the daemon has seen
+/// the player change.
+async fn playing(phone: &mut Phone, playing: bool) {
+    while phone.receive::<v1::MediaState>().await.playing != playing {}
+}
+
+#[tokio::test]
+async fn calls_pause_and_resume_the_player() {
+    let Some(bus) = Bus::start() else {
+        eprintln!("dbus-daemon not installed; skipping");
+        return;
+    };
+    let (calls, mut called) = tokio::sync::mpsc::unbounded_channel();
+    let fake = FakePlayer {
+        status: "Playing".into(),
+        title: "Song".into(),
+        calls,
+    };
+    let path = "/org/mpris/MediaPlayer2";
+    let player = bus
+        .connect()
+        .name("org.mpris.MediaPlayer2.fake")
+        .serve_at(path, fake)
+        .serve_at(path, FakePlayerRoot)
+        .build()
+        .await
+        .unwrap();
+    let iface = player
+        .object_server()
+        .interface::<_, FakePlayer>(path)
+        .await
+        .unwrap();
+    // The user plays or pauses on the desktop.
+    let user = |status: &'static str| {
+        let iface = iface.clone();
+        async move {
+            iface.get_mut().await.status = status.into();
+            let emitter = iface.signal_emitter();
+            iface
+                .get()
+                .await
+                .playback_status_changed(emitter)
+                .await
+                .unwrap();
+        }
+    };
+    let mut next_call = async || {
+        timeout(Duration::from_secs(5), called.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let (desktop, _, addr) = clipboard_desktop().await;
+    omnilinkd::media::attach(&desktop, bus.connect().build().await.unwrap());
+    let mut phone = Phone::connect(addr).await;
+    // Media control only to see what the daemon has seen of the player.
+    // With it on, a push may come before a Pong, so `conn.send`.
+    phone.conn.send(&media_control(true)).await.unwrap();
+    playing(&mut phone, true).await;
+
+    // A call pauses it, its end plays it again; repeats change nothing.
+    phone.conn.send(&call_state(true)).await.unwrap();
+    phone.conn.send(&call_state(true)).await.unwrap();
+    assert_eq!(next_call().await, "Pause");
+    playing(&mut phone, false).await;
+    phone.conn.send(&call_state(false)).await.unwrap();
+    phone.conn.send(&call_state(false)).await.unwrap();
+    assert_eq!(next_call().await, "Play");
+    playing(&mut phone, true).await;
+
+    // Paused before the call: not played after it.
+    user("Paused").await;
+    playing(&mut phone, false).await;
+    phone.conn.send(&call_state(true)).await.unwrap();
+    phone.conn.send(&call_state(false)).await.unwrap();
+    // Turning control on again answers with the (unchanged) state, after
+    // the daemon handled both.
+    phone.conn.send(&media_control(true)).await.unwrap();
+    playing(&mut phone, false).await;
+    user("Playing").await;
+    playing(&mut phone, true).await;
+
+    // The session ends mid-call: forgotten, not resumed, and the next
+    // session's end of the call plays nothing either.
+    phone.conn.send(&call_state(true)).await.unwrap();
+    assert_eq!(next_call().await, "Pause");
+    playing(&mut phone, false).await;
+    let mut events = desktop.subscribe();
+    let fresh = Connection::connect(&phone.identity, "phone", addr).await;
+    drop(std::mem::replace(&mut phone.conn, fresh.unwrap()));
+    assert_eq!(next_event(&mut events).await, Event::DevicesChanged);
+    phone.conn.open_session(&phone.registry).await.unwrap();
+    phone.send(&call_state(false)).await;
+    // Only the next call's Pause follows.
+    phone.conn.send(&media_control(true)).await.unwrap();
+    user("Playing").await;
+    playing(&mut phone, true).await;
+    phone.conn.send(&call_state(true)).await.unwrap();
+    assert_eq!(next_call().await, "Pause");
     assert!(called.try_recv().is_err());
 }

@@ -16,8 +16,9 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Send the last screenshot | lands in Download/OmniLink | bar popup, desktop app, `send-screenshot` |
 | Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss and buttons work both ways; hidden while locked |
 | Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
+| Media paused during calls (opt-in) | phone or VoIP calls, Android 12+, no permission | pauses what plays, resumes it after |
 
-Being built: pausing the desktop's media during phone calls (3.7). Picked next, in order: find my phone (3.4), Hyprland keybindings (3.5), presence lock (3.6), remote touchpad and presentation remote (3.8), an OmniLink entry in the Omarchy menu (4.2), launcher actions (4.3), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next, in order: find my phone (3.4), Hyprland keybindings (3.5), presence lock (3.6), remote touchpad and presentation remote (3.8), an OmniLink entry in the Omarchy menu (4.2), launcher actions (4.3), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 

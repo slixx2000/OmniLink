@@ -51,6 +51,7 @@ data class PairedDevice(
     val clipboardSync: Boolean = false,
     val notificationSync: Boolean = false,
     val mediaControl: Boolean = false,
+    val pauseForCalls: Boolean = false,
 )
 
 /**
@@ -83,6 +84,10 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
         if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("media", enabled))
     }
 
+    fun setPauseForCalls(deviceId: String, enabled: Boolean) {
+        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("calls", enabled))
+    }
+
     fun address(deviceId: String): InetSocketAddress? =
         list().firstOrNull { it.id == deviceId && it.host != null }
             ?.let { InetSocketAddress.createUnresolved(it.host, it.port) }
@@ -92,6 +97,7 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
         PairedDevice(
             id, json.optString("name"), json.optString("host").ifEmpty { null }, json.optInt("port"),
             json.optBoolean("clipboard"), json.optBoolean("notifications"), json.optBoolean("media"),
+            json.optBoolean("calls"),
         )
     }
 

@@ -282,7 +282,7 @@ impl Daemon {
         // Clipboard sync and media control are per session: off until this
         // one turns them on.
         clipboard::forget(self, device_id);
-        media::forget(self, device_id);
+        media::restart(self, device_id);
         let session = Session {
             name: name.into(),
             outgoing,
@@ -603,6 +603,10 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::MediaCommand::full_name() {
         media::command(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    if kind == v1::CallState::full_name() {
+        media::call_state(daemon, peer_id, wire::unpack(envelope)?);
         return Ok(true);
     }
     // Never answered, or two peers could trade Errors forever.
