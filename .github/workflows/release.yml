@@ -51,6 +51,8 @@ jobs:
     steps:
       - run: pacman -Syu --noconfirm --needed base-devel cmake git protobuf rust qt6-base qt6-declarative
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the package version counts commits
       - run: cargo build --release -p omnilinkd
         working-directory: desktop
       - run: bin/build
@@ -63,10 +65,19 @@ jobs:
           cp -r bin packages $d/
           cp -r desktop/integrations/omarchy $d/desktop/integrations/
           tar -czf $d.tar.gz $d
+      - name: Arch package
+        run: |
+          git config --system --add safe.directory '*'
+          useradd -m builder
+          chown -R builder .
+          su builder -c 'cd packages/arch && PKGDEST=$PWD/out makepkg --noconfirm'
+          cp packages/arch/out/*.pkg.tar.zst .
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: omnilink-linux-x86_64.tar.gz
+          path: |
+            omnilink-linux-x86_64.tar.gz
+            *.pkg.tar.zst
 
   publish:
     needs: [android, linux]
@@ -80,7 +91,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files="omnilink.apk omnilink-linux-x86_64.tar.gz"
+          files="omnilink.apk omnilink-linux-x86_64.tar.gz $(ls *.pkg.tar.zst)"
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             gh release create "$GITHUB_REF_NAME" $files --generate-notes
           else

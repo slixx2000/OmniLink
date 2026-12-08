@@ -1,0 +1,13 @@
+post_install() {
+  echo '>>> Run omnilink-setup as your user: it starts the daemon (a systemd'
+  echo '>>> user service) and, on Omarchy, adds the bar widget, menu and keys.'
+}
+
+post_upgrade() {
+  echo '>>> Restart the daemon: systemctl --user restart omnilink'
+}
+
+pre_remove() {
+  echo '>>> Run omnilink-setup --remove as each user first (it removes the'
+  echo '>>> service link, bar widget, menu rows and keybindings).'
+}
