@@ -966,7 +966,15 @@ writing any adapter; this moves quickly.
     `/usr/share/omarchy/manual/32-shell-plugins.md`,
     `/usr/share/omarchy/docs/theming.md`.
 
-Not yet checked: how launcher actions are registered, how the shell
+Checked on 2026-12-08: Omarchy's launcher (Super+Space) is the Omarchy
+menu, and its search covers every row of every submenu, so launcher
+actions are menu rows. A third-party menu entry can only be added through
+the user's `~/.config/omarchy/extensions/omarchy-menu.jsonc` (the shell's
+providers are a fixed list). Plain `.desktop` launches show "Launching…"
+until a window appears or 15 s pass, so a windowless action does not
+belong there. Desktop Actions (`[Desktop Action]`) are not shown.
+
+Not yet checked: how the shell
 exposes lock and idle state to other programs, and whether notification
 actions (reply, dismiss) can be passed back to the sender.
 
@@ -1076,10 +1084,10 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
   ----- ------------------------- ----------------------------- -------------
   4.1   Transfer progress in bar  Bar widget plugin             candidate
 
-  4.2   OmniLink entry in the     `omarchy.menu`                picked   
+  4.2   OmniLink entry in the     `omarchy.menu`                done     
         Omarchy menu                                            
 
-  4.3   Launcher actions: pair,   Depends on unchecked item in  picked   
+  4.3   Launcher actions: pair,   Depends on unchecked item in  done     
         send, ring                20.1                          
 
   4.4   Follow the live theme in  Theme tokens                  candidate
