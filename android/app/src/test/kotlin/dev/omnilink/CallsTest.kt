@@ -53,6 +53,7 @@ class CallsTest {
         nothing()
         // Turned off when false was the last thing sent: nothing more to say.
         inCall.value = false
+        nothing() // let combine see it first, or it may pair the new setting with the old call state
         setting.value = true
         assertEquals(false, next())
         setting.value = false
