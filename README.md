@@ -19,10 +19,11 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Media paused during calls (opt-in) | phone or VoIP calls, Android 12+, no permission | pauses what plays, resumes it after |
 | Find my phone | rings at full alarm volume, even on silent, Stop on the lock screen | bar popup, desktop app, `omnilinkd ring` |
 | Remote touchpad and presentation remote (allowed per phone on the desktop) | touchpad gestures, slides with buttons or volume keys | wlroots compositors (Hyprland, Sway); the bar shows when a phone is in control |
+| AI agent usage on the phone (opt-in) | limits, reset times, pace and balances of the computer's AI agents, plus a home-screen widget | from Omarchy's agents panel; numbers only, never account details |
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next, in order: presence lock (3.6), the Arch package (4.5), AI agent usage on the phone (4.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next, in order: presence lock (3.6) and agentic actions from the phone (4.7). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 

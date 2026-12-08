@@ -1099,7 +1099,7 @@ every remaining Phase 3 candidate, built in the order 3.3, 3.7, 3.4,
         systemd user unit, Arch                                 
         package                                                 
 
-  4.6   AI agent usage on the     `omarchy.agents` bar panel    picked   
+  4.6   AI agent usage on the     `omarchy.agents` bar panel    done     
         phone: usage, rate        and its `omarchy-agent-usage-*`
         limits, pace and prepaid  collectors; elsewhere           
         balances of the desktop's OmniLink's own collectors       

@@ -63,10 +63,12 @@ import dev.omnilink.ui.ToggleRow
 import dev.omnilink.ui.TopBar
 import dev.omnilink.ui.Violet
 import dev.omnilink.net.LinkState
+import dev.omnilink.protocol.v1.Agent
 import dev.omnilink.protocol.v1.MediaAction
 import dev.omnilink.protocol.v1.RemoteInputState
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -79,6 +81,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
     NOTIFICATIONS("notifications", "!", "Phone notifications", "This phone's notifications on the computer.", true),
     MEDIA("media", "|>", "Media control", "Play, pause and skip the computer's music from this phone.", true),
     CALLS("calls", "||", "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
+    AGENTS("agents", "*", "AI agents", "Your AI coding agents' usage limits and balances from the computer.", true),
     FILES("files", "^v", "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", "->", "Link sharing", "Open links on the other device.", false),
     FIND("find", "))", "Find my phone", "The computer makes this phone ring.", false),
@@ -90,6 +93,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         NOTIFICATIONS -> device.notificationSync
         MEDIA -> device.mediaControl
         CALLS -> device.pauseForCalls
+        AGENTS -> device.agentUsage
         FILES, LINKS, FIND, BATTERY -> true
         // The computer allows it, not the phone: see forDevice.
         INPUT -> false
@@ -100,6 +104,7 @@ enum class Plugin(val key: String, val glyph: String, val title: String, val blu
         NOTIFICATIONS -> app.setNotificationSync(device.id, on)
         MEDIA -> app.setMediaControl(device.id, on)
         CALLS -> app.setPauseForCalls(device.id, on)
+        AGENTS -> app.setAgentUsage(device.id, on)
         FILES, LINKS, FIND, BATTERY, INPUT -> Unit
     }
 
@@ -221,6 +226,7 @@ fun PluginScreen(
                     "connection dropped meanwhile). Calls are noticed from the phone's audio mode, so no phone " +
                     "permission is needed and nothing about the call is sent. Needs Android 12 or newer.",
             )
+            Plugin.AGENTS -> AgentsSection(app)
             Plugin.FILES -> FilesSection(app)
             Plugin.LINKS -> Explain(
                 "always on",
@@ -282,6 +288,73 @@ private fun MediaSection(app: OmniLinkApp) {
         "With media control on, a computer shows its current player here and as a media notification, so its " +
             "controls are also in the notification shade and on the lock screen. Nothing plays on this phone.",
     )
+}
+
+/** Each computer's agents with this on: a meter per limit, balance, today's totals, how fresh it is. */
+@Composable
+private fun AgentsSection(app: OmniLinkApp) {
+    val paired by app.paired.collectAsState()
+    val usage by app.agents.usage.collectAsState()
+    // Relative times ("updated 5 min ago", "resets in 2h") move on while the screen is open.
+    val now by produceState(System.currentTimeMillis() / 1000) {
+        while (true) {
+            delay(30_000)
+            value = System.currentTimeMillis() / 1000
+        }
+    }
+    paired.filter { it.agentUsage || it.id in usage }.forEach { device ->
+        val received = usage[device.id]
+        SectionLabel(device.name)
+        when {
+            received == null -> Text("Waiting for ${device.name} to send its agents' usage.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            received.usage.agentsCount == 0 -> Text("${device.name} has no agent usage to show.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+        }
+        received?.usage?.agentsList?.forEach { agent -> AgentCard(agent, received.at / 1000, now) }
+    }
+    Explain(
+        "how it works",
+        "With this on, a computer sends what it knows about your AI coding agents: how much of each usage limit " +
+            "is used and when it resets, prepaid balances, and today's prompts and tokens. Numbers and names only, " +
+            "never prompts, code or account details. Pace compares the share used with the share of the window gone " +
+            "by. The last numbers stay here and on the home-screen widget while the computer is away; turning this " +
+            "off forgets them.",
+    )
+}
+
+@Composable
+private fun AgentCard(agent: Agent, receivedAt: Long, now: Long) {
+    Card {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(agent.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (agent.tier.isNotBlank()) Text(agent.tier, color = Dim, style = MaterialTheme.typography.labelMedium)
+            }
+            agent.limitsList.forEach { limit ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row {
+                        Text(limit.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${percent(limit.used)}%", style = MaterialTheme.typography.labelMedium)
+                    }
+                    LinearProgressIndicator(
+                        progress = { limit.used.coerceIn(0f, 1f) },
+                        Modifier.fillMaxWidth(),
+                        color = if (limit.used >= 0.9f) Amber else Mint,
+                        trackColor = Line,
+                        drawStopIndicator = {},
+                    )
+                    listOfNotNull(resetsIn(limit.resetsAt, now), pace(limit, now)?.label).takeIf { it.isNotEmpty() }?.let {
+                        Text(it.joinToString(" · "), color = Dim, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            if (agent.hasBalance()) Field("balance", balanceText(agent.balance))
+            if (agent.todayPrompts > 0 || agent.todayTokens > 0) {
+                Field("today", "${agent.todayPrompts} prompts · ${compact(agent.todayTokens)} tokens")
+            }
+            val updated = updatedAgo(agent.updatedAt.takeIf { it > 0 } ?: receivedAt, now)
+            if (agent.stale) Dot("stale", Amber, "last known numbers, $updated") else Text(updated, color = Dim, style = MaterialTheme.typography.labelSmall)
+        }
+    }
 }
 
 /** Each computer: whether it allows remote input, and the way to its touchpad and presentation remote. */

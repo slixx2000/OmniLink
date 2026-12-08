@@ -6,6 +6,7 @@
 //! and the application decides what the peer may do by looking its
 //! fingerprint up in the registry of paired devices.
 
+pub mod agents;
 pub mod battery;
 pub mod client;
 pub mod clipboard;

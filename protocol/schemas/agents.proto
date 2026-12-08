@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// AI agent usage on the phone (feature 4.6). Opt-in per desktop, chosen on
+// the phone. All messages are unsolicited (empty request_id).
+//
+// The phone sends AgentUsageSync after every Hello and whenever its user
+// changes the setting for this desktop. Until the desktop has received
+// AgentUsageSync{enabled: true} on the current session it sends no
+// AgentUsage. Numbers and names only: never prompts, code, account names,
+// emails or credentials.
+
+message AgentUsageSync {
+  bool enabled = 1;
+}
+
+// Desktop to phone: every agent the desktop has something to show for
+// (limits or a balance), sent once when sync is enabled and then whenever
+// anything in it changes. An empty list means nothing to show.
+message AgentUsage {
+  repeated Agent agents = 1;
+}
+
+message Agent {
+  // Stable id ("claude", "codex", ...) and display name ("Claude").
+  string id = 1;
+  string name = 2;
+  // The plan, e.g. "Max 20x", "Free", "Prepaid"; may be empty.
+  string tier = 3;
+  repeated AgentLimit limits = 4;
+  AgentBalance balance = 5;
+  // Today's prompts and tokens across the agent's models.
+  uint32 today_prompts = 6;
+  uint64 today_tokens = 7;
+  // Unix seconds the desktop last refreshed this agent.
+  int64 updated_at = 8;
+  // The limits are the last known ones, not current (sign-in lapsed,
+  // endpoint down).
+  bool stale = 9;
+}
+
+message AgentLimit {
+  // e.g. "Session (5-hour)", "Weekly (7-day)".
+  string label = 1;
+  // Used fraction of the window, 0.0 to 1.0.
+  float used = 2;
+  // Unix seconds the window resets; 0 if unknown.
+  int64 resets_at = 3;
+  // The window's length in seconds when the desktop can tell (for pace:
+  // used versus time elapsed); 0 if unknown.
+  int64 window_seconds = 4;
+}
+
+// Prepaid credit. Absent (no currency) for subscription agents.
+message AgentBalance {
+  double remaining = 1;
+  // ISO 4217, e.g. "USD".
+  string currency = 2;
+}
