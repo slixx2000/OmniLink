@@ -65,6 +65,7 @@ class OmniLinkApp : Application() {
     val files = Files(this)
     val media = Media(this)
     val calls = Calls(this)
+    val microphone = Microphone(this)
     val find = Find(this)
     val remoteInput = RemoteInput(this)
     val agents = Agents(this)

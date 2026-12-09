@@ -233,6 +233,12 @@ impl Api {
         }
     }
 
+    /// Whether the device's microphone is a microphone here now (feature
+    /// 5.2; false when not streaming).
+    fn microphone(&self, id: &str) -> bool {
+        self.daemon.microphones.active(id)
+    }
+
     /// Sends `url` to a connected device, which offers to open it. Refused
     /// (InvalidArgs) unless it is an http(s) link of at most 8 KiB with no
     /// whitespace, and the device is connected.
@@ -354,6 +360,15 @@ impl Api {
     /// ended (see `AgentTaskRunning`).
     #[zbus(signal)]
     async fn agent_task_active(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        active: bool,
+    ) -> zbus::Result<()>;
+
+    /// The device's microphone started or stopped being a microphone here
+    /// (see `Microphone`).
+    #[zbus(signal)]
+    async fn microphone_active(
         emitter: &SignalEmitter<'_>,
         id: &str,
         active: bool,
@@ -531,6 +546,9 @@ async fn forward(
             }
             Ok(Event::AgentTaskActive(id, active)) => {
                 Api::agent_task_active(&emitter, &id, active).await
+            }
+            Ok(Event::MicrophoneActive(id, active)) => {
+                Api::microphone_active(&emitter, &id, active).await
             }
             Ok(Event::PresenceLocked(id)) => Api::presence_locked(&emitter, &id).await,
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,

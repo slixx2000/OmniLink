@@ -66,6 +66,10 @@ struct FakeDesktop {
     no_ask: std::sync::atomic::AtomicBool,
     /// Questions asked, in order.
     asked: Mutex<Vec<String>>,
+    /// Virtual microphones made ("name|label|rate|channels"), and what the
+    /// latest one receives.
+    microphones: Mutex<Vec<String>>,
+    microphone: Mutex<Option<tokio::net::unix::pipe::Receiver>>,
 }
 
 impl Default for FakeDesktop {
@@ -88,6 +92,8 @@ impl Default for FakeDesktop {
             typed: Mutex::default(),
             no_ask: Default::default(),
             asked: Mutex::default(),
+            microphones: Mutex::default(),
+            microphone: Mutex::default(),
         }
     }
 }
@@ -186,6 +192,22 @@ impl Desktop for FakeDesktop {
     fn agent_supported(&self) -> Pending<'_, bool> {
         let no = self.no_agent.load(std::sync::atomic::Ordering::Relaxed);
         Box::pin(async move { !no })
+    }
+
+    fn microphone<'a>(
+        &'a self,
+        name: &'a str,
+        label: &'a str,
+        rate: u32,
+        channels: u32,
+    ) -> Pending<'a, anyhow::Result<omnilinkd::microphone::Source>> {
+        let made = format!("{name}|{label}|{rate}|{channels}");
+        self.microphones.lock().unwrap().push(made);
+        // A real pipe, as on the desktop: full means a write waits, all or nothing.
+        let (writer, reader) = tokio::net::unix::pipe::pipe().unwrap();
+        *self.microphone.lock().unwrap() = Some(reader);
+        let source = omnilinkd::microphone::Source::new(Box::new(writer), Box::new(|| {}));
+        Box::pin(async move { Ok(source) })
     }
 
     fn start_agent(&self, prompt: &str) -> anyhow::Result<tokio::process::Child> {
@@ -2641,6 +2663,76 @@ async fn ring_over_dbus() {
     let error: v1::Error = phone.receive().await;
     assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
     phone.conn.ping(&phone.registry).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_phones_microphone_streams_into_a_virtual_one() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fake = Arc::new(FakeDesktop::default());
+    let (desktop, addr) = start_with(
+        Some(approver(Arc::default(), true)),
+        fake.clone(),
+        presence::GRACE,
+    )
+    .await;
+    let phone = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    let open = v1::StreamOpen {
+        kind: v1::StreamKind::Microphone as i32,
+        sample_rate: 48_000,
+        channels: 1,
+    };
+    let connect = || Connection::connect(&phone.identity, "phone", addr);
+    let mut stream = connect().await.unwrap().open_stream(&open).await.unwrap();
+    stream.write_all(b"pcm bytes!").await.unwrap();
+    stream.flush().await.unwrap();
+
+    // On: an event, a source named after the phone, the bytes in it.
+    let on = Event::MicrophoneActive(phone.id.clone(), true);
+    while events.recv().await.unwrap() != on {}
+    assert!(desktop.microphones.active(&phone.id));
+    let made = fake.microphones.lock().unwrap().clone();
+    assert_eq!(
+        made,
+        [format!(
+            "omnilink_{}|phone (OmniLink)|48000|1",
+            &phone.id[..8]
+        )]
+    );
+    let mut source = fake.microphone.lock().unwrap().take().unwrap();
+    let mut heard = [0u8; 10];
+    source.read_exact(&mut heard).await.unwrap();
+    assert_eq!(&heard, b"pcm bytes!");
+    // Nothing reads the source (no app records from it): the phone is not held up, the rest is dropped.
+    let more = vec![7u8; 3 << 20];
+    timeout(Duration::from_secs(5), stream.write_all(&more))
+        .await
+        .expect("a source nobody reads must not stall the phone")
+        .unwrap();
+
+    // A second stream while it runs is closed.
+    let mut second = connect().await.unwrap().open_stream(&open).await.unwrap();
+    assert_eq!(second.read(&mut [0u8; 1]).await.unwrap_or(0), 0);
+
+    // The phone stops: the source goes, and the event says so.
+    drop(stream);
+    let off = Event::MicrophoneActive(phone.id.clone(), false);
+    while events.recv().await.unwrap() != off {}
+    assert!(!desktop.microphones.active(&phone.id));
+    // What fitted in the pipe is whole frames of it, and then the end.
+    let mut rest = Vec::new();
+    source.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.len() < more.len() && rest.len() % 2 == 0);
+    assert!(rest.iter().all(|&b| b == 7));
+
+    // Anything but a microphone, or odd audio, makes no source.
+    let odd = v1::StreamOpen {
+        sample_rate: 192_000,
+        ..open
+    };
+    let mut refused = connect().await.unwrap().open_stream(&odd).await.unwrap();
+    assert_eq!(refused.read(&mut [0u8; 1]).await.unwrap_or(0), 0);
+    assert_eq!(fake.microphones.lock().unwrap().len(), 1);
 }
 
 fn remote(event: v1::remote_input::Event) -> v1::RemoteInput {

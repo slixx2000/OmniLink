@@ -78,11 +78,18 @@ class Link(
      * session's, whose first frame is `TransferOpen`. [body] then reads or writes the raw bytes (blocking);
      * the connection closes when it returns. Cancelling closes it at once.
      */
-    suspend fun <T> openTransfer(transferId: String, offset: Long, body: (InputStream, OutputStream) -> T): T {
+    suspend fun <T> openTransfer(transferId: String, offset: Long, body: (InputStream, OutputStream) -> T): T =
+        openData { it.openTransfer(transferId, offset, body) }
+
+    /** A data connection whose first frame is [first], for a live capture (`StreamOpen`). */
+    suspend fun <T> openStream(type: String, first: MessageLite, body: (InputStream, OutputStream) -> T): T =
+        openData { it.openData(type, first, body) }
+
+    private suspend fun <T> openData(open: suspend (OlpConnection) -> T): T {
         val target = address() ?: throw IOException("Device not found on this network")
         return OlpConnection.connect(identity, own, trust, target.hostString, target.port).use { connection ->
             if (connection.peerId != deviceId) throw IOException("A different device answered")
-            connection.openTransfer(transferId, offset, body)
+            open(connection)
         }
     }
 

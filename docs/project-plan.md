@@ -1150,7 +1150,7 @@ per-device authorization and visible indicator as 3.8.
   ----- ------------------------- ----------------------------- -------------
   5.1   Phone as webcam           V4L2 virtual camera           candidate
 
-  5.2   Phone as microphone       PipeWire source               candidate
+  5.2   Phone as microphone       PipeWire source               building
 
   5.3   SMS and call handling     Notifications, menu           candidate
         from desktop (new; not in                               

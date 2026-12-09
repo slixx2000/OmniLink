@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Find my phone. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The phone as the computer's microphone (feature 5.2), asked for on first use. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Labels and launcher icons of the apps whose notifications are forwarded. -->
     <queries>
@@ -124,6 +127,10 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <service
+            android:name=".MicrophoneService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <service
             android:name=".LinkService"
             android:exported="false"

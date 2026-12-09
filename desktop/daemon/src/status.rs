@@ -24,6 +24,8 @@ pub struct Phone {
     pub clipboard: bool,
     pub remote_input: bool,
     pub controlling: bool,
+    /// Its microphone is a microphone here now (feature 5.2).
+    pub microphone: bool,
     pub agent_tasks: bool,
     pub agent_task: bool,
     pub presence_lock: bool,
@@ -45,7 +47,7 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
     let mut phones = Vec::new();
     for (id, name, connected) in devices {
         let (mut battery, mut clipboard) = (None, false);
-        let (mut controlling, mut agent_task) = (false, false);
+        let (mut controlling, mut agent_task, mut microphone) = (false, false, false);
         if connected {
             let reply = bus.call_method(dest, path, iface, "Battery", &id).await?;
             let (known, percent, charging): (bool, u32, bool) = reply.body().deserialize()?;
@@ -55,6 +57,9 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
             // A daemon older than 3.8's indicator: not controlling.
             if let Ok(reply) = bus.call_method(dest, path, iface, "Controlling", &id).await {
                 controlling = reply.body().deserialize().unwrap_or(false);
+            }
+            if let Ok(reply) = bus.call_method(dest, path, iface, "Microphone", &id).await {
+                microphone = reply.body().deserialize().unwrap_or(false);
             }
             let running = bus.call_method(dest, path, iface, "AgentTaskRunning", &id);
             if let Ok(reply) = running.await {
@@ -85,6 +90,7 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
             clipboard,
             remote_input,
             controlling,
+            microphone,
             agent_tasks,
             agent_task,
             presence_lock,
@@ -109,6 +115,7 @@ pub fn render(phones: Option<&[Phone]>) -> Value {
                     "clipboard": phone.clipboard,
                     "remote_input": phone.remote_input,
                     "controlling": phone.controlling,
+                    "microphone": phone.microphone,
                     "agent_tasks": phone.agent_tasks,
                     "agent_task": phone.agent_task,
                     "presence_lock": phone.presence_lock,
@@ -165,6 +172,7 @@ mod tests {
             clipboard: connected,
             remote_input: !connected,
             controlling: connected,
+            microphone: connected,
             agent_tasks: connected,
             agent_task: !connected,
             presence_lock: !connected,
@@ -221,11 +229,11 @@ mod tests {
             json!([
                 {"id": "id-Old", "name": "Old", "connected": false, "percentage": null,
                  "charging": false, "clipboard": false, "remote_input": true,
-                 "controlling": false, "agent_tasks": false, "agent_task": true,
+                 "controlling": false, "microphone": false, "agent_tasks": false, "agent_task": true,
                  "presence_lock": true},
                 {"id": "id-Pixel", "name": "Pixel", "connected": true, "percentage": 85,
                  "charging": true, "clipboard": true, "remote_input": false,
-                 "controlling": true, "agent_tasks": true, "agent_task": false,
+                 "controlling": true, "microphone": true, "agent_tasks": true, "agent_task": false,
                  "presence_lock": false},
             ])
         );
