@@ -25,11 +25,12 @@ val Paper = Color(0xFFE6EDE9) // text (16.0:1)
 val Dim = Color(0xFF8FA39A) // secondary text (7.1:1, 6.0:1 on Raised)
 val Amber = Color(0xFFF2C66D) // connecting (11.8:1)
 val Coral = Color(0xFFFF8A80) // errors, disconnected (8.3:1)
-// The logo's violet, used sparingly: plugin glyphs and the drawer's selected item (5.2:1 on Ink, 4.7:1 on
-// Panel, 4.4:1 on VioletTint, all above the 3:1 needed for icons; never body text on Raised, where it is 4.3:1).
-val Violet = Color(0xFF8B6CFF)
-val VioletTint = Color(0xFF221D33)
-val MintTint = Color(0xFF173A2F) // a switched-on quick action (Paper 10.5:1, Mint 8.0:1, Dim 4.7:1 on it)
+// The second accent, used sparingly: plugin glyphs and the drawer's selected item. From the mint by the golden
+// rule (hue +270°, brightness +61%, saturation −40%), so it sits with the mint instead of fighting it
+// (18.2:1 on Ink, 16.7:1 on Panel, 14.2:1 on CreamTint).
+val Cream = Color(0xFFFBFFBA)
+val CreamTint = Color(0xFF252921) // Ink with 10% Cream
+val MintTint = Color(0xFF173A2F) // a pressed touchpad button (Paper 10.5:1, Mint 8.0:1, Dim 4.7:1 on it)
 private val Edge = Color(0xFF617069) // control outlines (3.0:1 or more, the non-text minimum)
 
 /** Headings, labels, codes, addresses and status lines. */

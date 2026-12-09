@@ -49,7 +49,9 @@ import dev.omnilink.ui.Amber
 import dev.omnilink.ui.Card
 import dev.omnilink.ui.Chevron
 import dev.omnilink.ui.Coral
+import dev.omnilink.ui.Cream
 import dev.omnilink.ui.Dim
+import dev.omnilink.ui.HelpLabel
 import dev.omnilink.ui.Dot
 import dev.omnilink.ui.Field
 import dev.omnilink.ui.Line
@@ -63,7 +65,6 @@ import dev.omnilink.ui.Rows
 import dev.omnilink.ui.SectionLabel
 import dev.omnilink.ui.ToggleRow
 import dev.omnilink.ui.TopBar
-import dev.omnilink.ui.Violet
 import dev.omnilink.net.LinkState
 import dev.omnilink.protocol.v1.Agent
 import dev.omnilink.protocol.v1.MediaAction
@@ -656,7 +657,7 @@ fun TransferList(app: OmniLinkApp) {
         val measured = p.size > 0 || p.bytes > 0 || p.incoming
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (p.incoming) "↓" else "↑", Modifier.padding(end = 12.dp).clearAndSetSemantics {}, color = Violet, style = MaterialTheme.typography.titleMedium)
+                Text(if (p.incoming) "↓" else "↑", Modifier.padding(end = 12.dp).clearAndSetSemantics {}, color = Cream, style = MaterialTheme.typography.titleMedium)
                 Column(Modifier.weight(1f)) {
                     Text(p.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
@@ -676,7 +677,7 @@ fun TransferList(app: OmniLinkApp) {
 
 @Composable
 private fun Explain(label: String, text: String) {
-    SectionLabel(label)
+    if (label == "how it works") HelpLabel() else SectionLabel(label)
     Text(text, color = Dim, style = MaterialTheme.typography.bodyMedium)
 }
 
@@ -806,6 +807,13 @@ fun AboutScreen(app: OmniLinkApp, version: String, menu: @Composable () -> Unit)
                 Text("Open source under the MIT License.", color = Dim, style = MaterialTheme.typography.bodyMedium)
             }
         }
+        SectionLabel("authors")
+        Rows(AUTHORS) { (name, role) ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(name, style = MaterialTheme.typography.titleSmall)
+                Text(role, color = Dim, style = MaterialTheme.typography.bodySmall)
+            }
+        }
         SectionLabel("credits")
         Text(
             "JetBrains Mono, by JetBrains, used under the SIL Open Font License 1.1.",
@@ -817,6 +825,13 @@ fun AboutScreen(app: OmniLinkApp, version: String, menu: @Composable () -> Unit)
         }
     }
 }
+
+/** The people behind OmniLink and what each did, as the About screen lists them. */
+private val AUTHORS = listOf(
+    "slixx2000" to "Maintainer and developer",
+    "EMMD474" to "Developer",
+    "nullcandyy" to "UI/UX design",
+)
 
 /**
  * Joins the hard-wrapped lines of each paragraph so the text wraps to the screen. An all-caps first line is a
