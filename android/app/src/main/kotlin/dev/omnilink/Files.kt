@@ -108,14 +108,11 @@ class Files(private val app: OmniLinkApp) {
     }
 
     /**
-     * Sends a photo the camera just took to [deviceId] if it is connected (feature 5.4), quietly: its transfer
-     * notification shows it. Blocking. False if not connected.
+     * Sends a photo the camera just took to [deviceId] (feature 5.4), quietly: its transfer notification shows
+     * it. Blocking. The caller knows it is connected (Photos tracks that from the session's start).
      */
-    fun sendPhoto(uri: Uri, deviceId: String): Boolean {
-        val transfer = transfers[deviceId] ?: return false
-        if (deviceId !in connected()) return false
-        transfer.send(open(uri, photo = true))
-        return true
+    fun sendPhoto(uri: Uri, deviceId: String) {
+        transfers[deviceId]?.send(open(uri, photo = true))
     }
 
     fun cancel(deviceId: String, transferId: String) = transfers[deviceId]?.cancel(transferId)

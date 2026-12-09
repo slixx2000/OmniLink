@@ -11,6 +11,8 @@ import android.os.HandlerThread
 import android.provider.MediaStore
 import android.util.Log
 import dev.omnilink.net.Link
+import kotlinx.coroutines.awaitCancellation
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Feature 5.4: each photo the camera takes goes to the computers that have it on, as a file transfer marked
@@ -29,6 +31,8 @@ class Photos(private val app: OmniLinkApp) {
         override fun onChange(selfChange: Boolean) = sendNew()
     }
     private var watching = false
+    // Computers with a session now, from its start: app.linkStates may say Connected only a moment later.
+    private val online = ConcurrentHashMap.newKeySet<String>()
 
     val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
 
@@ -42,7 +46,15 @@ class Photos(private val app: OmniLinkApp) {
                 watching = true
             }
         }
-        link.whileConnected { worker.post(::sendNew) }
+        link.whileConnected {
+            online.add(deviceId)
+            try {
+                worker.post(::sendNew)
+                awaitCancellation()
+            } finally {
+                online.remove(deviceId)
+            }
+        }
     }
 
     /** Called when it is turned on for [deviceId]. */
@@ -53,7 +65,7 @@ class Photos(private val app: OmniLinkApp) {
     /** Sends each computer that has it on the camera's photos it has not had. On [worker]. */
     private fun sendNew() {
         if (!permitted()) return
-        for (device in app.paired.value.filter { it.sendPhotos }) {
+        for (device in app.paired.value.filter { it.sendPhotos && it.id in online }) {
             val mark = sent.getLong(device.id, -1)
             if (mark < 0) {
                 sent.edit().putLong(device.id, newest()).apply()
@@ -62,7 +74,7 @@ class Photos(private val app: OmniLinkApp) {
             for (id in photosToSend(since(mark), mark)) {
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                 try {
-                    if (!app.files.sendPhoto(uri, device.id)) break // not connected: on reconnect
+                    app.files.sendPhoto(uri, device.id)
                 } catch (e: Exception) {
                     Log.w("OmniLink", "cannot send photo $id", e)
                 }
