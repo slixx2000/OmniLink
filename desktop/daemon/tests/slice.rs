@@ -70,6 +70,8 @@ struct FakeDesktop {
     /// latest one receives.
     microphones: Mutex<Vec<String>>,
     microphone: Mutex<Option<tokio::net::unix::pipe::Receiver>>,
+    /// What the virtual camera is fed.
+    camera: Mutex<Option<tokio::io::DuplexStream>>,
 }
 
 impl Default for FakeDesktop {
@@ -94,6 +96,7 @@ impl Default for FakeDesktop {
             asked: Mutex::default(),
             microphones: Mutex::default(),
             microphone: Mutex::default(),
+            camera: Mutex::default(),
         }
     }
 }
@@ -200,13 +203,20 @@ impl Desktop for FakeDesktop {
         label: &'a str,
         rate: u32,
         channels: u32,
-    ) -> Pending<'a, anyhow::Result<omnilinkd::microphone::Source>> {
+    ) -> Pending<'a, anyhow::Result<omnilinkd::capture::Source>> {
         let made = format!("{name}|{label}|{rate}|{channels}");
         self.microphones.lock().unwrap().push(made);
         // A real pipe, as on the desktop: full means a write waits, all or nothing.
         let (writer, reader) = tokio::net::unix::pipe::pipe().unwrap();
         *self.microphone.lock().unwrap() = Some(reader);
-        let source = omnilinkd::microphone::Source::new(Box::new(writer), Box::new(|| {}));
+        let source = omnilinkd::capture::Source::new(Box::new(writer), Box::new(|| {}));
+        Box::pin(async move { Ok(source) })
+    }
+
+    fn camera(&self) -> Pending<'_, anyhow::Result<omnilinkd::capture::Source>> {
+        let (writer, reader) = tokio::io::duplex(1 << 16);
+        *self.camera.lock().unwrap() = Some(reader);
+        let source = omnilinkd::capture::Source::new(Box::new(writer), Box::new(|| {}));
         Box::pin(async move { Ok(source) })
     }
 
@@ -2666,6 +2676,52 @@ async fn ring_over_dbus() {
 }
 
 #[tokio::test]
+async fn the_phones_camera_streams_into_the_virtual_one() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fake = Arc::new(FakeDesktop::default());
+    let (desktop, addr) = start_with(
+        Some(approver(Arc::default(), true)),
+        fake.clone(),
+        presence::GRACE,
+    )
+    .await;
+    let phone = Phone::connect(addr).await;
+    let other = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    let camera = v1::StreamOpen {
+        kind: v1::StreamKind::Camera as i32,
+        ..Default::default()
+    };
+    let open = async |phone: &Phone| {
+        Connection::connect(&phone.identity, "phone", addr)
+            .await
+            .unwrap()
+    };
+    let mut stream = open(&phone).await.open_stream(&camera).await.unwrap();
+    // Video is passed on as it comes, odd lengths included.
+    stream.write_all(b"h264").await.unwrap();
+    stream.flush().await.unwrap();
+    let on = Event::CameraActive(phone.id.clone(), true);
+    while events.recv().await.unwrap() != on {}
+    let mut video = fake.camera.lock().unwrap().take().unwrap();
+    let mut seen = [0u8; 4];
+    video.read_exact(&mut seen).await.unwrap();
+    assert_eq!(&seen, b"h264");
+
+    // There is one virtual camera: another phone's stream is closed while it runs.
+    let mut second = open(&other).await.open_stream(&camera).await.unwrap();
+    assert_eq!(second.read(&mut [0u8; 1]).await.unwrap_or(0), 0);
+    assert!(!desktop.captures.active(&other.id, v1::StreamKind::Camera));
+
+    // The phone stops: the camera's feed ends, and the event says so.
+    drop(stream);
+    let off = Event::CameraActive(phone.id.clone(), false);
+    while events.recv().await.unwrap() != off {}
+    assert_eq!(video.read(&mut [0u8; 1]).await.unwrap(), 0);
+    assert!(fake.microphones.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn the_phones_microphone_streams_into_a_virtual_one() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let fake = Arc::new(FakeDesktop::default());
@@ -2690,7 +2746,11 @@ async fn the_phones_microphone_streams_into_a_virtual_one() {
     // On: an event, a source named after the phone, the bytes in it.
     let on = Event::MicrophoneActive(phone.id.clone(), true);
     while events.recv().await.unwrap() != on {}
-    assert!(desktop.microphones.active(&phone.id));
+    assert!(
+        desktop
+            .captures
+            .active(&phone.id, v1::StreamKind::Microphone)
+    );
     let made = fake.microphones.lock().unwrap().clone();
     assert_eq!(
         made,
@@ -2718,7 +2778,11 @@ async fn the_phones_microphone_streams_into_a_virtual_one() {
     drop(stream);
     let off = Event::MicrophoneActive(phone.id.clone(), false);
     while events.recv().await.unwrap() != off {}
-    assert!(!desktop.microphones.active(&phone.id));
+    assert!(
+        !desktop
+            .captures
+            .active(&phone.id, v1::StreamKind::Microphone)
+    );
     // What fitted in the pipe is whole frames of it, and then the end.
     let mut rest = Vec::new();
     source.read_to_end(&mut rest).await.unwrap();

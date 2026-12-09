@@ -22,6 +22,8 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Remote touchpad and presentation remote (allowed per phone on the desktop) | touchpad gestures, slides with buttons or volume keys | wlroots compositors (Hyprland, Sway); the bar shows when a phone is in control |
 | AI agent usage on the phone (opt-in) | limits, reset times, pace and balances of the computer's AI agents, plus a home-screen widget | from Omarchy's agents panel; numbers only, never account details |
 | AI agent tasks from the phone (allowed per phone on the desktop) | type a prompt, or share text, and it opens in your default agent on the computer | Omarchy (`omarchy agent prompt`); the bar shows while a task from the phone runs |
+| Phone as a microphone | started on the phone, Stop in its notification | a PipeWire source "<phone> (OmniLink)"; the bar shows it is on |
+| Phone as a webcam | started on the phone, front or back camera, held sideways | the v4l2loopback camera "OmniLink" (set up once, below); the bar shows it is on |
 | Presence lock (opt-in, desktop app) | | locks the computer a minute after the phone leaves; never unlocks |
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
@@ -30,7 +32,7 @@ The full backlog with statuses is section 20 of [docs/project-plan.md](docs/proj
 
 ### Ideas that would be cool (not picked yet)
 
-- Phone as webcam (V4L2) or microphone (PipeWire) (5.1, 5.2); SMS and calls from the desktop (5.3).
+- SMS and calls from the desktop (5.3).
 - Browsing the phone's photos from the desktop, and sending a photo the moment it is taken.
 - A phone keyboard for the desktop, and a presentation remote with a laser pointer.
 - Desktop to desktop (two Omarchy machines sharing clipboard and files).
@@ -55,6 +57,17 @@ tar -xzf omnilink-linux-x86_64.tar.gz -C ~/.local/share/omnilink --strip-compone
 **From source**, for development: clone, install the [prerequisites](#prerequisites), then `bin/install` (builds the daemon and the desktop app, links them into `~/.local/bin`, starts the systemd user service, adds the launcher entries, icons and the Omarchy bar widget). Build the phone app with `cd android && ./gradlew assembleDebug`.
 
 `bin/install --remove` undoes either of those for your user.
+
+**Webcam (optional).** The phone's camera appears through the v4l2loopback kernel module, which needs root once. On Omarchy:
+
+```bash
+sudo pacman -S linux-omarchy-v4l2loopback   # elsewhere: v4l2loopback-dkms
+echo 'options v4l2loopback exclusive_caps=1 card_label=OmniLink' | sudo tee /etc/modprobe.d/omnilink.conf
+echo v4l2loopback | sudo tee /etc/modules-load.d/omnilink.conf
+sudo modprobe v4l2loopback
+```
+
+With `exclusive_caps=1`, apps list the camera only while a phone streams to it. The daemon also needs `ffmpeg`.
 
 Either way, then open **Pair a phone (OmniLink)** from the launcher, or run `omnilinkd pair`, and pair from the phone app. With `ufw` on, allow the port: `sudo ufw allow 47821/tcp comment OmniLink`.
 

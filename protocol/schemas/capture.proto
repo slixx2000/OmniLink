@@ -5,13 +5,16 @@ package olp.v1;
 option java_package = "dev.omnilink.protocol.v1";
 option java_multiple_files = true;
 
-// The phone's microphone (feature 5.2) as a microphone on the desktop.
+// The phone's microphone (feature 5.2) and camera (5.1) as a microphone and
+// a camera on the desktop.
 // The phone starts it, from its app in the foreground (Android allows
 // recording nothing else); the desktop shows it in use until it ends.
 
 // First and only framed message on a data connection the phone opens for a
 // live capture, in place of Hello. Raw media follows until either side
-// closes the connection; the desktop sends nothing back.
+// closes the connection; the desktop sends nothing back. A microphone sends
+// PCM as below; a camera sends an H.264 Annex B byte stream (SPS and PPS
+// first, sizes from them), the fields below unset.
 message StreamOpen {
   StreamKind kind = 1;
   // Audio: signed 16-bit little-endian PCM, channels interleaved.
@@ -24,4 +27,5 @@ message StreamOpen {
 enum StreamKind {
   STREAM_KIND_UNSPECIFIED = 0;
   STREAM_KIND_MICROPHONE = 1;
+  STREAM_KIND_CAMERA = 2;
 }

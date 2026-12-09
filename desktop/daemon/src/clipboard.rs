@@ -143,8 +143,13 @@ pub trait Desktop: Send + Sync {
         _label: &'a str,
         _rate: u32,
         _channels: u32,
-    ) -> Pending<'a, Result<crate::microphone::Source>> {
+    ) -> Pending<'a, Result<crate::capture::Source>> {
         Box::pin(async { anyhow::bail!("there is no virtual microphone here") })
+    }
+
+    /// The virtual camera, fed with H.264 (feature 5.1).
+    fn camera(&self) -> Pending<'_, Result<crate::capture::Source>> {
+        Box::pin(async { anyhow::bail!("there is no virtual camera here") })
     }
 }
 
@@ -434,8 +439,12 @@ impl Desktop for Wayland {
         label: &'a str,
         rate: u32,
         channels: u32,
-    ) -> Pending<'a, Result<crate::microphone::Source>> {
-        Box::pin(crate::microphone::pipe_source(name, label, rate, channels))
+    ) -> Pending<'a, Result<crate::capture::Source>> {
+        Box::pin(crate::capture::pipe_source(name, label, rate, channels))
+    }
+
+    fn camera(&self) -> Pending<'_, Result<crate::capture::Source>> {
+        Box::pin(crate::capture::v4l2_camera())
     }
 
     fn icon_dir(&self) -> Option<PathBuf> {

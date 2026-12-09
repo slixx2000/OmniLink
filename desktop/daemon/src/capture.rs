@@ -1,18 +1,21 @@
-//! Feature 5.2: the phone's microphone as a microphone on this computer.
+//! Features 5.2 and 5.1: the phone's microphone and camera as a microphone
+//! and a camera on this computer.
 //!
 //! The phone opens a data connection whose first frame is `StreamOpen`
-//! (`server::handle` passes it here) and sends raw PCM until it stops. The
-//! daemon feeds it to a virtual source (`Desktop::microphone`: a PipeWire
-//! pipe source through `pactl`), which apps pick like any microphone, and
-//! says it is in use: `Event::MicrophoneActive` (D-Bus `MicrophoneActive`,
-//! `Microphone`, the bar widget) and a notification until it ends.
+//! (`server::handle` passes it here) and sends raw PCM or H.264 until it
+//! stops. The daemon feeds it to a virtual source (`Desktop::microphone`: a
+//! PipeWire pipe source through `pactl`; `Desktop::camera`: ffmpeg into the
+//! v4l2loopback device), which apps pick like any other, and says it is in
+//! use: `Event::MicrophoneActive`/`CameraActive` (D-Bus signals of the same
+//! names, `Microphone`/`Camera`, the bar widget) and a notification until it
+//! ends.
 
 use crate::{
     notify,
     server::{Daemon, Event},
 };
 use anyhow::{Context, Result, ensure};
-use olp::v1;
+use olp::v1::{self, StreamKind as Kind};
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -31,7 +34,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a write may wait for room in the pipe before the audio is dropped.
 const FULL_WAIT: Duration = Duration::from_millis(5);
 
-/// A virtual microphone, written to until dropped.
+/// A virtual microphone or camera, written to until dropped.
 pub struct Source {
     pub writer: Box<dyn AsyncWrite + Send + Unpin>,
     cleanup: Option<Box<dyn FnOnce() + Send>>,
@@ -57,16 +60,26 @@ impl Drop for Source {
     }
 }
 
-/// Devices whose microphone is in use here.
+/// Live captures running here, by device and kind.
 #[derive(Default)]
-pub struct Microphones {
-    active: Mutex<HashSet<String>>,
+pub struct Captures {
+    active: Mutex<HashSet<(String, Kind)>>,
 }
 
-impl Microphones {
-    /// D-Bus `Microphone`.
-    pub fn active(&self, device_id: &str) -> bool {
-        self.active.lock().unwrap().contains(device_id)
+impl Captures {
+    /// D-Bus `Microphone` and `Camera`.
+    pub fn active(&self, device_id: &str, kind: Kind) -> bool {
+        self.active
+            .lock()
+            .unwrap()
+            .contains(&(device_id.to_string(), kind))
+    }
+}
+
+fn shown(device: &str, kind: Kind, on: bool) -> Event {
+    match kind {
+        Kind::Camera => Event::CameraActive(device.into(), on),
+        _ => Event::MicrophoneActive(device.into(), on),
     }
 }
 
@@ -78,71 +91,93 @@ where
     if let Err(error) = check(&open) {
         return warn!(peer = %device, "stream refused: {error:#}");
     }
-    // ponytail: one at a time; a second waits for the first to time out
-    // (READ_TIMEOUT) after a dropped connection. Newest-wins if that bites.
-    if !daemon
-        .microphones
-        .active
-        .lock()
-        .unwrap()
-        .insert(device.into())
+    let kind = open.kind();
     {
-        return warn!(peer = %device, "a microphone stream is already running; closed");
+        let mut active = daemon.captures.active.lock().unwrap();
+        // ponytail: one of each kind per phone, and one camera in all (there is one virtual camera).
+        // A second waits for the first to time out (READ_TIMEOUT) after a dropped connection.
+        let camera_busy = kind == Kind::Camera && active.iter().any(|(_, k)| *k == Kind::Camera);
+        if camera_busy || !active.insert((device.into(), kind)) {
+            return warn!(peer = %device, ?kind, "already streaming; closed");
+        }
     }
     let name = daemon
         .connected()
         .remove(device)
         .unwrap_or_else(|| "Phone".into());
-    let source_name = format!("omnilink_{}", &device[..device.len().min(8)]);
-    let label = format!("{} (OmniLink)", printable(&name));
-    let started = daemon
-        .desktop
-        .microphone(&source_name, &label, open.sample_rate, open.channels)
-        .await;
+    let started = match kind {
+        Kind::Camera => daemon.desktop.camera().await,
+        _ => {
+            let source_name = format!("omnilink_{}", &device[..device.len().min(8)]);
+            let label = format!("{} (OmniLink)", printable(&name));
+            let desktop = &daemon.desktop;
+            desktop
+                .microphone(&source_name, &label, open.sample_rate, open.channels)
+                .await
+        }
+    };
+    let what = if kind == Kind::Camera {
+        "camera"
+    } else {
+        "microphone"
+    };
     match started {
         Ok(source) => {
-            daemon.emit(Event::MicrophoneActive(device.into(), true));
-            info!(peer = %device, rate = open.sample_rate, "microphone on");
+            daemon.emit(shown(device, kind, true));
+            info!(peer = %device, "{what} on");
             let bus = daemon.notifications.bus().cloned();
             let notice = match &bus {
                 Some(bus) => {
-                    let summary = format!("{name}'s microphone is on");
-                    let body =
-                        "Apps here can use it as a microphone until it is stopped on the phone.";
-                    notify::indicator(bus, &summary, body).await.ok()
+                    let summary = format!("{name}'s {what} is on");
+                    let body = format!(
+                        "Apps here can use it as a {what} until it is stopped on the phone."
+                    );
+                    notify::indicator(bus, &summary, &body).await.ok()
                 }
                 None => None,
             };
-            let frame = 2 * open.channels as usize;
+            // Audio may be dropped in whole frames; video only goes to ffmpeg, which never stalls.
+            let frame = (kind == Kind::Microphone).then(|| 2 * open.channels as usize);
             let ended = pump(daemon, device, stream, source, frame).await;
-            info!(peer = %device, "microphone off: {ended}");
+            info!(peer = %device, "{what} off: {ended}");
             if let (Some(bus), Some(id)) = (bus, notice) {
                 let _ = notify::close(&bus, id).await;
             }
         }
-        Err(error) => warn!(peer = %device, "no virtual microphone: {error:#}"),
+        Err(error) => warn!(peer = %device, "no virtual {what}: {error:#}"),
     }
-    daemon.microphones.active.lock().unwrap().remove(device);
-    daemon.emit(Event::MicrophoneActive(device.into(), false));
+    daemon
+        .captures
+        .active
+        .lock()
+        .unwrap()
+        .remove(&(device.to_string(), kind));
+    daemon.emit(shown(device, kind, false));
 }
 
 fn check(open: &v1::StreamOpen) -> Result<()> {
-    ensure!(open.kind() == v1::StreamKind::Microphone, "unknown kind");
-    ensure!(
-        (8_000..=48_000).contains(&open.sample_rate),
-        "bad sample rate"
-    );
-    ensure!((1..=2).contains(&open.channels), "bad channel count");
-    Ok(())
+    match open.kind() {
+        Kind::Camera => Ok(()),
+        Kind::Microphone => {
+            ensure!(
+                (8_000..=48_000).contains(&open.sample_rate),
+                "bad sample rate"
+            );
+            ensure!((1..=2).contains(&open.channels), "bad channel count");
+            Ok(())
+        }
+        Kind::Unspecified => anyhow::bail!("unknown kind"),
+    }
 }
 
-/// Copies PCM until the phone stops, goes quiet or is unpaired; says why.
+/// Copies media until the phone stops, goes quiet or is unpaired; says why.
+/// Audio (`frame` = its frame size) that does not fit is dropped.
 async fn pump<S: AsyncRead + Unpin>(
     daemon: &Daemon,
     device: &str,
     mut stream: S,
     mut source: Source,
-    frame: usize,
+    frame: Option<usize>,
 ) -> String {
     let mut buffer = vec![0u8; 16 * 1024];
     // Bytes of a frame not yet complete: audio is dropped only in whole frames.
@@ -154,6 +189,12 @@ async fn pump<S: AsyncRead + Unpin>(
             Ok(Err(error)) => return format!("{error}"),
             Ok(Ok(0)) => return "stopped on the phone".into(),
             Ok(Ok(read)) => read,
+        };
+        let Some(frame) = frame else {
+            if let Err(error) = source.writer.write_all(&buffer[..read]).await {
+                return format!("the virtual camera went away: {error}");
+            }
+            continue;
         };
         partial.extend_from_slice(&buffer[..read]);
         let whole = partial.len() - partial.len() % frame;
@@ -230,6 +271,40 @@ pub async fn pipe_source(name: &str, label: &str, rate: u32, channels: u32) -> R
     Ok(source)
 }
 
+/// The v4l2loopback device whose card label is this, made at boot by
+/// `/etc/modprobe.d` (loading a module needs root).
+const CAMERA_LABEL: &str = "OmniLink";
+
+/// `Desktop::camera`: ffmpeg decoding the phone's H.264 into the
+/// v4l2loopback device labelled [`CAMERA_LABEL`], stopped when the returned
+/// [`Source`] drops. Needs ffmpeg and the v4l2loopback module.
+pub async fn v4l2_camera() -> Result<Source> {
+    let device = std::fs::read_dir("/sys/class/video4linux")
+        .context("no video devices (is v4l2loopback loaded?)")?
+        .flatten()
+        .find(|entry| {
+            std::fs::read_to_string(entry.path().join("name"))
+                .is_ok_and(|name| name.trim() == CAMERA_LABEL)
+        })
+        .map(|entry| PathBuf::from("/dev").join(entry.file_name()))
+        .with_context(|| format!("no v4l2loopback camera labelled {CAMERA_LABEL}"))?;
+    let mut child = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        // Start on the first frame rather than look ahead (seconds of it by default). Not
+        // `-fflags nobuffer` or `-flags low_delay`: with either, a test stream decoded to nothing.
+        .args(["-probesize", "32", "-analyzeduration", "0"])
+        .args([
+            "-f", "h264", "-i", "pipe:0", "-pix_fmt", "yuv420p", "-f", "v4l2",
+        ])
+        .arg(&device)
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("ffmpeg is not installed")?;
+    let stdin = child.stdin.take().context("no ffmpeg stdin")?;
+    Ok(Source::new(Box::new(stdin), Box::new(move || drop(child))))
+}
+
 /// Unloads any module whose arguments name source `name`.
 async fn unload(name: &str) {
     let Ok(output) = Command::new("pactl")
@@ -267,6 +342,7 @@ mod tests {
         assert!(check(&open(v1::StreamKind::Unspecified, 48_000, 1)).is_err());
         assert!(check(&open(v1::StreamKind::Microphone, 96_000, 1)).is_err());
         assert!(check(&open(v1::StreamKind::Microphone, 48_000, 3)).is_err());
+        assert!(check(&open(v1::StreamKind::Camera, 0, 0)).is_ok());
         assert_eq!(printable("Ann's \"S21\"; rm"), "Anns S21 rm");
     }
 }
