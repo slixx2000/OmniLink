@@ -228,3 +228,7 @@ After an intended schema change, regenerate the golden file from the Rust side a
 ```bash
 cd desktop && OLP_UPDATE_GOLDEN=1 cargo test -p olp
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

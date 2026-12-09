@@ -803,7 +803,7 @@ fun AboutScreen(app: OmniLinkApp, version: String, menu: @Composable () -> Unit)
         Card {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Local-first: no account, no cloud. Phone and computer talk directly over your network.", style = MaterialTheme.typography.bodyMedium)
-                Text("Open source. License: to be decided.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+                Text("Open source under the MIT License.", color = Dim, style = MaterialTheme.typography.bodyMedium)
             }
         }
         SectionLabel("credits")

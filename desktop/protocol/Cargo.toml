@@ -3,6 +3,7 @@ name = "olp"
 description = "OmniLink Protocol messages, generated from protocol/schemas"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 prost.workspace = true

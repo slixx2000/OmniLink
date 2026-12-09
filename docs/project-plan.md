@@ -828,7 +828,7 @@ branding as its own identity without permission.
   Area               Proposed decision
   ------------------ ---------------------------------
   Source code        Open source
-  License            Apache-2.0 candidate
+  License            MIT (decided 2026-12-09)
   Development        Public GitHub repository
   Issues             GitHub Issues
   Planning           GitHub Projects

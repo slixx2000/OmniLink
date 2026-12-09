@@ -38,7 +38,7 @@ ColumnLayout {
       text: qsTr("Local-first: no account, no cloud. Phone and computer talk directly over your network, "
         + "over TLS, after you pair them by comparing a code.")
     }
-    Body { text: qsTr("Open source. License: to be decided.") }
+    Body { text: qsTr("Open source under the MIT License.") }
   }
 
   Section { label: qsTr("credits") }
