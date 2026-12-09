@@ -9,6 +9,7 @@ import dev.omnilink.net.Link
 import dev.omnilink.net.LinkState
 import dev.omnilink.net.OlpConnection
 import dev.omnilink.net.PROTOCOL_VERSION
+import dev.omnilink.net.PairingInvite
 import dev.omnilink.net.PairingPrompt
 import dev.omnilink.net.Types
 import dev.omnilink.protocol.v1.DeviceInfo
@@ -52,6 +53,9 @@ class OmniLinkApp : Application() {
     val pairingRequest = MutableStateFlow<PairingRequestUi?>(null)
     /** Progress or the latest problem, shown under the device lists. */
     val status = MutableStateFlow<String?>(null)
+
+    /** A pairing QR code opened from the camera app, waiting for the user to connect. */
+    val invite = MutableStateFlow<PairingInvite?>(null)
     private val appearance by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
     /** Meters drawn as the chameleon's tongue (4.8), or plain. */
     val tongueMeters by lazy { MutableStateFlow(appearance.getBoolean("tongueMeters", true)) }

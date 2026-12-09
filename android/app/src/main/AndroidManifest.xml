@@ -40,6 +40,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- A pairing QR code scanned with the phone's own camera app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="omnilink" android:host="pair" />
+            </intent-filter>
         </activity>
         <!-- Own task (empty affinity) so finishing does not bring MainActivity forward. -->
         <activity
