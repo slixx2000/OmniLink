@@ -3,22 +3,64 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+
+# A newer push to the same branch or PR replaces a run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  # Which parts changed, so the other jobs run only where they can break.
+  # Anything it cannot tell (a new branch, a force-push) runs everything.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+      android: ${{ steps.diff.outputs.android }}
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          files=$(git diff --name-only "$BASE" HEAD 2>/dev/null) || files=.github/
+          has() { echo "$files" | grep -qE "$1" && echo "$2=true" >> "$GITHUB_OUTPUT" || true; }
+          # The Android tests run the real daemon, so daemon and protocol changes run them too.
+          has '^(desktop/(Cargo|protocol/|daemon/)|protocol/|\.github/)' rust
+          has '^(android/|desktop/(Cargo|protocol/|daemon/)|protocol/|\.github/)' android
+          has '^(desktop/(app|integrations)/|\.github/)' app
+
   rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ github.job }}-
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -30,6 +72,14 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ github.job }}-
       # SliceTest runs the Kotlin client against the real daemon and skips itself without it.
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo build -p omnilinkd
@@ -37,6 +87,8 @@ jobs:
       - run: ./gradlew testDebugUnitTest assembleDebug
 
   app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:

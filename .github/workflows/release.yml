@@ -1,14 +1,17 @@
 name: Release
 
-# Every push to main refreshes the "nightly" pre-release; a tag v* makes a
-# release. Assets: the Android APK and a Linux x86_64 archive (daemon,
+# Once a day, if main moved since the last one, the "nightly" pre-release is
+# rebuilt from it (also on demand: Actions, Release, Run workflow); a tag v*
+# makes a release. Assets: the Android APK and a Linux x86_64 archive (daemon,
 # desktop app, service, launcher entries, icons, Omarchy plugin, bin/install)
 # built on Arch, the first-class target.
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -18,7 +21,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A scheduled run with nothing new since the last nightly stops here.
+  due:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          built=$(gh release view nightly --json targetCommitish -q .targetCommitish 2>/dev/null || true)
+          if [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$built" != "$GITHUB_SHA" ]; then
+            echo build=true >> "$GITHUB_OUTPUT"
+          fi
+
   android:
+    needs: due
+    if: needs.due.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +67,8 @@ jobs:
           path: omnilink.apk
 
   linux:
+    needs: due
+    if: needs.due.outputs.build == 'true'
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
