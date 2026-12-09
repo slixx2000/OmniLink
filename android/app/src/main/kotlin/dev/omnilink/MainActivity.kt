@@ -108,6 +108,7 @@ import dev.omnilink.ui.Card
 import dev.omnilink.ui.Chevron
 import dev.omnilink.ui.Coral
 import dev.omnilink.ui.Dim
+import dev.omnilink.ui.dots
 import dev.omnilink.ui.Dot
 import dev.omnilink.ui.Field
 import dev.omnilink.ui.Line
@@ -122,12 +123,13 @@ import dev.omnilink.ui.Paper
 import dev.omnilink.ui.PluginIcon
 import dev.omnilink.ui.Prompt
 import dev.omnilink.ui.Rows
+import dev.omnilink.ui.ToggleRow
 import dev.omnilink.ui.SectionLabel
 import dev.omnilink.ui.StateLine
 import dev.omnilink.ui.StatusLine
 import dev.omnilink.ui.TerminalCard
-import dev.omnilink.ui.Violet
-import dev.omnilink.ui.VioletTint
+import dev.omnilink.ui.Cream
+import dev.omnilink.ui.CreamTint
 import dev.omnilink.ui.cursor
 import kotlin.concurrent.thread
 import kotlinx.coroutines.launch
@@ -333,8 +335,8 @@ private fun Drawer(version: String, selected: String, onGo: (String) -> Unit) {
                     onClick = { onGo(d.route) },
                     shape = MaterialTheme.shapes.small,
                     colors = NavigationDrawerItemDefaults.colors(
-                        selectedContainerColor = VioletTint,
-                        selectedIconColor = Violet,
+                        selectedContainerColor = CreamTint,
+                        selectedIconColor = Cream,
                         selectedTextColor = Paper,
                         unselectedIconColor = Dim,
                         unselectedTextColor = Paper,
@@ -489,42 +491,35 @@ private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: M
                 look = if (reachable) TileLook.PLAIN else TileLook.DISABLED,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val (word, color) = Plugin.NOTIFICATIONS.forDevice(device, access)
-            ToggleTile(Plugin.NOTIFICATIONS.icon, "Notifications", word, color, device.notificationSync, Modifier.weight(1f)) {
+    }
+
+    // Settings are switches, apart from the buttons above, so an "on" never looks like one more button.
+    SectionLabel(if (paired.size > 1) "sync with ${device.name}" else "sync")
+    Rows(listOf(Plugin.NOTIFICATIONS, Plugin.CLIPBOARD)) { plugin ->
+        val (word, _) = plugin.forDevice(device, access)
+        when (plugin) {
+            Plugin.NOTIFICATIONS -> ToggleRow("Notifications", word.takeIf { it != "on" && it != "off" }, device.notificationSync) {
                 app.setNotificationSync(device.id, it)
             }
-            ToggleTile(Plugin.CLIPBOARD.icon, "Clipboard sync", if (device.clipboardSync) "on" else "off", if (device.clipboardSync) Mint else Dim, device.clipboardSync, Modifier.weight(1f)) {
-                app.setClipboardSync(device.id, it)
-            }
+            else -> ToggleRow("Clipboard sync", null, device.clipboardSync) { app.setClipboardSync(device.id, it) }
         }
     }
 }
 
-private enum class TileLook { PLAIN, ON, PRIMARY, DISABLED }
-
-@Composable
-private fun ToggleTile(@DrawableRes icon: Int, title: String, detail: String, detailColor: Color, on: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) =
-    ActionTile(
-        icon, title, detail, detailColor,
-        modifier.clip(MaterialTheme.shapes.medium).toggleable(on, role = Role.Switch, onValueChange = onChange),
-        look = if (on) TileLook.ON else TileLook.PLAIN,
-    )
+private enum class TileLook { PLAIN, PRIMARY, DISABLED }
 
 /** A quick action: icon, name, and its state or why it is unavailable. [modifier] carries the click. */
 @Composable
 private fun ActionTile(@DrawableRes icon: Int, title: String, detail: String, detailColor: Color, modifier: Modifier, look: TileLook = TileLook.PLAIN) {
     val (container, edge) = when (look) {
         TileLook.PRIMARY -> Mint to Mint
-        TileLook.ON -> MintTint to Mint.copy(alpha = 0.4f)
         TileLook.PLAIN -> Panel to Line
         // Unfilled, so it reads as unavailable rather than as one more button.
         TileLook.DISABLED -> Ink to Line
     }
     val (iconColor, titleColor) = when (look) {
         TileLook.PRIMARY -> Ink to Ink
-        TileLook.ON -> Mint to Paper
-        TileLook.PLAIN -> Violet to Paper
+        TileLook.PLAIN -> Cream to Paper
         TileLook.DISABLED -> Dim to Dim
     }
     Surface(modifier.border(1.dp, edge, MaterialTheme.shapes.medium), shape = MaterialTheme.shapes.medium, color = container) {
@@ -607,7 +602,7 @@ private fun PairSources(app: OmniLinkApp) {
         Column(Modifier.padding(vertical = 4.dp)) {
             if (unpaired.isEmpty()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("> searching this network" + cursor(), color = Mint, style = MaterialTheme.typography.labelLarge)
+                    Text("> searching this network" + dots(), color = Mint, style = MaterialTheme.typography.labelLarge)
                     Text("Not showing up? The network may block discovery; scan the QR code or use the address below.", color = Dim, style = MaterialTheme.typography.bodySmall)
                 }
             }

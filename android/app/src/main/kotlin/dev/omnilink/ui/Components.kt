@@ -111,13 +111,13 @@ fun SectionLabel(text: String) {
     Text("# $text", Modifier.padding(top = 8.dp).semantics { heading() }, color = Mint, style = MaterialTheme.typography.labelMedium)
 }
 
-/** A plugin's icon on a violet-tinted tile. Decorative: the name is always next to it. */
+/** A plugin's icon on a cream-tinted tile. Decorative: the name is always next to it. */
 @Composable
 fun PluginIcon(@DrawableRes icon: Int, small: Boolean = false) {
     Box(
-        Modifier.size(if (small) 32.dp else 40.dp).background(VioletTint, MaterialTheme.shapes.small),
+        Modifier.size(if (small) 32.dp else 40.dp).background(CreamTint, MaterialTheme.shapes.small),
         contentAlignment = Alignment.Center,
-    ) { Icon(painterResource(icon), contentDescription = null, Modifier.size(if (small) 18.dp else 22.dp), tint = Violet) }
+    ) { Icon(painterResource(icon), contentDescription = null, Modifier.size(if (small) 18.dp else 22.dp), tint = Cream) }
 }
 
 /** A row that opens something: title, one dim line, chevron. */
@@ -236,6 +236,23 @@ fun TerminalCard(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 fun Prompt() = Text("> " + cursor(), color = Mint, style = MaterialTheme.typography.titleSmall)
+
+/** "searching..." that visibly works: one to three dots, the width kept so nothing next to it moves. */
+@Composable
+fun dots(): String {
+    val step by rememberInfiniteTransition(label = "dots")
+        .animateFloat(0f, 4f, infiniteRepeatable(tween(1_600, easing = LinearEasing)), label = "step")
+    return ".".repeat(step.toInt().coerceIn(0, 3)).padEnd(3)
+}
+
+/** The heading over a plugin's explanation: a question mark, read out as "How it works". */
+@Composable
+fun HelpLabel() {
+    Icon(
+        painterResource(R.drawable.ic_help), contentDescription = "How it works",
+        Modifier.padding(top = 8.dp).size(20.dp).semantics { heading() }, tint = Mint,
+    )
+}
 
 /** A blinking terminal cursor. */
 @Composable

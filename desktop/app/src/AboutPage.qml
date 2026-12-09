@@ -41,6 +41,25 @@ ColumnLayout {
     Body { text: qsTr("Open source under the MIT License.") }
   }
 
+  Section { label: qsTr("authors") }
+  Card {
+    spacing: 14
+    Repeater {
+      // The same list as the phone app's About screen.
+      model: [
+        { name: "slixx2000", role: qsTr("Maintainer and developer") },
+        { name: "EMMD474", role: qsTr("Developer") },
+        { name: "nullcandyy", role: qsTr("UI/UX design") }
+      ]
+      delegate: ColumnLayout {
+        required property var modelData
+        spacing: 2
+        Mono { text: modelData.name; font.bold: true }
+        Mono { text: modelData.role; color: theme.dim; font.pixelSize: 13 }
+      }
+    }
+  }
+
   Section { label: qsTr("credits") }
   Body {
     font.pixelSize: 13
