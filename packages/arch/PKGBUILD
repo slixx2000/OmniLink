@@ -10,7 +10,7 @@ pkgrel=1
 pkgdesc='Local-first link between Linux and Android: files, clipboard, notifications, media, remote input'
 arch=(x86_64)
 url='https://github.com/slixx2000/OmniLink'
-license=(custom)
+license=(MIT)
 depends=(qt6-base qt6-declarative dbus libnotify wl-clipboard xdg-utils)
 makedepends=(cargo cmake git protobuf)
 optdepends=('omarchy: bar widget, menu and keybindings'
@@ -45,6 +45,7 @@ package() {
   install -Dm644 packages/systemd/omnilink.service "$pkgdir/usr/lib/systemd/user/omnilink.service"
   install -Dm644 -t "$pkgdir/usr/share/applications" packages/desktop-entry/*.desktop
   install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" packages/icons/hicolor/scalable/apps/*.svg
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 
   # What omnilink-setup links or merges into each user's Omarchy config,
   # in the checkout's layout so bin/install works unchanged from here.

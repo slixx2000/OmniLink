@@ -62,7 +62,7 @@ jobs:
           d=omnilink-linux-x86_64
           mkdir -p $d/desktop/integrations
           cp desktop/target/release/omnilinkd desktop/app/build/omnilink $d/
-          cp -r bin packages $d/
+          cp -r bin packages LICENSE $d/
           cp -r desktop/integrations/omarchy $d/desktop/integrations/
           tar -czf $d.tar.gz $d
       - name: Arch package

@@ -45,3 +45,7 @@ The look of the phone app, the desktop app and the bar widget is open to change.
 ## Releases
 
 Pushing a tag `vX.Y.Z` on `main` builds a release with the same assets as nightly. The phone app's `versionName` (`android/app/build.gradle.kts`) and the workspace version (`desktop/Cargo.toml`) should match the tag.
+
+## License
+
+OmniLink is MIT licensed ([LICENSE](LICENSE)). By contributing you agree that your contribution is licensed the same way.
