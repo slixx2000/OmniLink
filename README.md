@@ -8,7 +8,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 
 | Feature | Phone | Desktop |
 | --- | --- | --- |
-| Discovery, pairing, reconnect, unpairing | mDNS or IP address, 6-digit code | `omnilinkd pair`, notification, desktop app |
+| Discovery, pairing, reconnect, unpairing | mDNS, QR code or IP address, 6-digit code | `omnilinkd pair`, notification, desktop app |
 | Phone battery and connection | sent while connected | Omarchy bar widget, desktop app, `omnilinkd status` |
 | Low phone battery | | a notification at 15%, once until the phone charges |
 | Clipboard sync, both ways (opt-in) | send from notification, tile or share menu | follows the clipboard, skips passwords, pauses while locked |
@@ -31,7 +31,6 @@ The full backlog with statuses is section 20 of [docs/project-plan.md](docs/proj
 ### Ideas that would be cool (not picked yet)
 
 - Phone as webcam (V4L2) or microphone (PipeWire) (5.1, 5.2); SMS and calls from the desktop (5.3).
-- Pairing by QR code from the desktop app, for networks that block mDNS.
 - Browsing the phone's photos from the desktop, and sending a photo the moment it is taken.
 - A phone keyboard for the desktop, and a presentation remote with a laser pointer.
 - Desktop to desktop (two Omarchy machines sharing clipboard and files).
@@ -105,7 +104,7 @@ After rebuilding, `systemctl --user restart omnilink`. Logs: `journalctl --user 
 
 ### Pair a phone
 
-Open **Pair a phone (OmniLink)** from the app launcher, or run `omnilinkd pair`. Either turns pairing mode on in the running daemon until one phone pairs or 2 minutes pass, and shows the computer's addresses for connecting by hand. When the phone asks, a notification "Pair with <phone>?" shows a 6-digit code: choose **Accept** only if the phone shows the same code (closing the notification rejects). "Paired with <phone>" confirms it. To add the launcher entry and OmniLink's icon (used by the entry and the notifications):
+Open **Pair a phone (OmniLink)** from the app launcher, or run `omnilinkd pair`. Either turns pairing mode on in the running daemon until one phone pairs or 2 minutes pass, and shows a QR code for the phone to scan (with `qrencode` installed, as on Omarchy) and the computer's addresses for connecting by hand. When the phone asks, a notification "Pair with <phone>?" shows a 6-digit code: choose **Accept** only if the phone shows the same code (closing the notification rejects). "Paired with <phone>" confirms it. To add the launcher entry and OmniLink's icon (used by the entry and the notifications):
 
 ```bash
 ln -s "$(git rev-parse --show-toplevel)/packages/desktop-entry/omnilink-pair.desktop" ~/.local/share/applications/
@@ -116,7 +115,7 @@ gtk-update-icon-cache -q ~/.local/share/icons/hicolor 2>/dev/null || true   # on
 
 Other programs can drive pairing over D-Bus: `SetPairing`, the `PairingRequested` signal answered with `AnswerPairing`, and `PairingEnded`.
 
-On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it. Every connection is TLS and only paired phones get any service, so allowing it from any network is reasonable; restrict it to your LAN ranges if you prefer:
+On the phone, install `android/app/build/outputs/apk/debug/app-debug.apk`, open OmniLink, and tap **Pair** next to the computer under "Nearby". If it is not listed (some networks block discovery), tap **Scan QR code**, or type the computer's IP address under "Connect by address". The daemon listens on TCP port 47821. With `ufw` (the default on Omarchy) allow it. Every connection is TLS and only paired phones get any service, so allowing it from any network is reasonable; restrict it to your LAN ranges if you prefer:
 
 ```bash
 sudo ufw allow 47821/tcp comment OmniLink
@@ -124,7 +123,7 @@ sudo ufw allow 47821/tcp comment OmniLink
 
 ## Desktop app
 
-`desktop/app` is OmniLink's window (`omnilink`): your paired phones with their connection, battery and clipboard sync, updating live; a phone's id, sending it a link or a file (choose one, drop it on the phone's card or page, or send the last screenshot, with progress), and unpairing it; pairing a new phone (a 2-minute window with a countdown, the computer's addresses for connecting by hand, and the 6-digit code to compare, answerable here or in the notification); the built-in plugins; and this computer's name and id. It is only a view of the daemon over D-Bus: closing it changes nothing, and when the daemon is not running it says how to start it and picks it up once it does. On Omarchy it follows the current theme; elsewhere it uses OmniLink's own colours.
+`desktop/app` is OmniLink's window (`omnilink`): your paired phones with their connection, battery and clipboard sync, updating live; a phone's id, sending it a link or a file (choose one, drop it on the phone's card or page, or send the last screenshot, with progress), and unpairing it; pairing a new phone (a 2-minute window with a countdown, a QR code to scan, the computer's addresses for connecting by hand, and the 6-digit code to compare, answerable here or in the notification); the built-in plugins; and this computer's name and id. It is only a view of the daemon over D-Bus: closing it changes nothing, and when the daemon is not running it says how to start it and picks it up once it does. On Omarchy it follows the current theme; elsewhere it uses OmniLink's own colours.
 
 It is C++ and Qt Quick, built with `qmake6` (Arch: `qt6-base qt6-declarative`; Ubuntu: `qmake6 qt6-base-dev qt6-declarative-dev`):
 

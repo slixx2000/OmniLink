@@ -51,6 +51,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.activity.compose)
     implementation(libs.coroutines.android)
+    // QR scanning without Google Play Services.
+    implementation(libs.zxing.embedded)
 
     testImplementation(libs.junit)
 }

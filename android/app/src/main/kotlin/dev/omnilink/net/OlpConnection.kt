@@ -53,10 +53,11 @@ class OlpConnection private constructor(
             trust: TrustStore,
             host: String,
             port: Int,
+            connectTimeoutMs: Int = REPLY_TIMEOUT_MS,
         ): OlpConnection = withContext(Dispatchers.IO) {
             val socket = identity.sslContext.socketFactory.createSocket() as SSLSocket
             try {
-                socket.connect(InetSocketAddress(host, port), REPLY_TIMEOUT_MS)
+                socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
                 socket.soTimeout = REPLY_TIMEOUT_MS
                 socket.tcpNoDelay = true
                 socket.enabledProtocols = arrayOf("TLSv1.3")

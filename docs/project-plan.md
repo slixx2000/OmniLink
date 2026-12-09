@@ -1130,6 +1130,11 @@ line of it, so Reply is a button that opens that prompt.
         mark's tongue, on by                                    
         default, suggested by                                   
         the user 2026-12-08                                     
+
+  4.9   Pairing by QR code, for   None (`qrencode`, in Omarchy  done    
+        networks that block mDNS; base)                         
+        picked by the user                                      
+        2026-12-09                                              
   ---------------------------------------------------------------------------
 
 4.6 sends numbers only (usage, limits, balances, model names), never

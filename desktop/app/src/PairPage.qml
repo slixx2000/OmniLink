@@ -89,12 +89,36 @@ ColumnLayout {
     }
   }
 
+  // Read once per pairing window: addresses rarely change in two minutes.
+  readonly property string qr: daemon.pairing ? daemon.pairingQr() : ""
+
   Section { label: qsTr("on the phone") }
   Card {
     spacing: 10
+    RowLayout {
+      visible: page.qr !== ""
+      Layout.fillWidth: true
+      Layout.bottomMargin: 6
+      spacing: 20
+      Image {
+        source: page.qr
+        smooth: false
+        Layout.preferredWidth: 180
+        Layout.preferredHeight: 180
+        fillMode: Image.PreserveAspectFit
+      }
+      Body {
+        Layout.fillWidth: true
+        text: qsTr("Open OmniLink, tap Scan QR code under Pair a computer and point the camera here. "
+          + "It works where Nearby does not.")
+        color: theme.text
+      }
+    }
     Repeater {
       model: [
-        qsTr("Open OmniLink and tap Pair next to “%1” under Nearby.").arg(daemon.name || qsTr("this computer")),
+        page.qr !== ""
+          ? qsTr("Or tap Pair next to “%1” under Nearby.").arg(daemon.name || qsTr("this computer"))
+          : qsTr("Open OmniLink and tap Pair next to “%1” under Nearby.").arg(daemon.name || qsTr("this computer")),
         qsTr("Both screens show a 6-digit code. If they match, choose Codes match on each."),
       ]
       RowLayout {

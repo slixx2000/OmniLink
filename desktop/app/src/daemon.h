@@ -77,6 +77,10 @@ public:
     Q_INVOKABLE QString sendFile(const QString &id, const QUrl &file);
     Q_INVOKABLE QString sendScreenshot(const QString &id);
     // RingPhone{true|false}; the daemon reports no ringing state.
+    // The pairing QR code as a PNG data URL, empty without qrencode or an address.
+    Q_INVOKABLE QString pairingQr() const;
+    // What the QR code holds; the daemon's `pairing::invite_uri` builds the same.
+    static QString inviteUri(const QString &id, const QStringList &hosts, int port);
     Q_INVOKABLE QString ring(const QString &id);
     Q_INVOKABLE QString stopRinging(const QString &id);
     // Remote input (feature 3.8): the phone may move the pointer and press

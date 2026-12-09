@@ -68,6 +68,8 @@ The daemon accepts pairing requests only while pairing mode is on. Otherwise it 
 
 On the desktop the user confirms the code in a desktop notification (`org.freedesktop.Notifications`, critical urgency, no expiry) titled "Pair with <name>?" with the code in the body and Accept and Reject buttons; closing it without choosing rejects. Local D-Bus clients get `PairingRequested` and may answer with `AnswerPairing` instead; whichever answer comes first counts and the notification is closed. The daemon keeps reading the connection while it waits for its user, so when the phone's `PairingConfirm{false}` arrives first, or the phone disconnects, the desktop prompt is withdrawn at once (the daemon still sends its own `PairingConfirm{false}` after a rejection). Every request then ends with a notification "Paired with <name>" or "Pairing with <name> was cancelled", and the D-Bus signal `PairingEnded(id, name, paired)`. Without a notification server pairing still works through D-Bus.
 
+**Pairing by QR code.** For networks that block mDNS, `omnilinkd pair` (through `qrencode`, when installed) and the desktop app's pairing page show a QR code holding `omnilink://pair?id=<device id>&port=<port>&hosts=<IPv4>,<IPv4>`. Nothing in it is secret: it says only where the computer is and which certificate it holds. The phone tries the hosts in order (3 s each when there are several), and refuses to go on if the certificate it meets is not `id`. Pairing then runs exactly as above, codes included; the QR code replaces discovery, not the comparison. No message changes.
+
 ## Session
 
 After pairing, or on any later connection between paired devices:

@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QNetworkInterface>
+#include <QProcess>
 
 QDBusArgument &operator<<(QDBusArgument &argument, const Device &device) {
     argument.beginStructure();
@@ -265,6 +266,23 @@ QStringList Daemon::addresses() const {
         }
     }
     return addresses;
+}
+
+QString Daemon::inviteUri(const QString &id, const QStringList &hosts, int port) {
+    return QString("omnilink://pair?id=%1&port=%2&hosts=%3").arg(id).arg(port).arg(hosts.join(','));
+}
+
+QString Daemon::pairingQr() const {
+    QStringList hosts;
+    for (const auto &address : addresses())
+        hosts.append(address.section(' ', 0, 0));
+    if (hosts.isEmpty() || id().isEmpty())
+        return {};
+    QProcess qrencode;
+    qrencode.start("qrencode", {"-t", "PNG", "-s", "6", "-m", "2", "-o", "-", inviteUri(id(), hosts, port())});
+    if (!qrencode.waitForFinished(2000) || qrencode.exitCode() != 0)
+        return {};
+    return "data:image/png;base64," + QString::fromLatin1(qrencode.readAllStandardOutput().toBase64());
 }
 
 QString Daemon::sendFile(const QString &id, const QUrl &file) {
