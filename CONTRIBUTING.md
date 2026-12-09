@@ -17,7 +17,7 @@ OmniLink is built by a small team. These rules keep two people (and their agents
 
 ## Branches and pull requests
 
-- `main` is always releasable: every push to it builds the [nightly release](../../releases/tag/nightly). Never push to `main` directly; everything goes through a pull request.
+- `main` is always releasable: it is built into the [nightly release](../../releases/tag/nightly) once a day when it has changed, or on demand from Actions, Release, Run workflow. Never push to `main` directly; everything goes through a pull request.
 - Branch from an up-to-date `main`, named by kind: `feat/3.4-find-my-phone`, `fix/clipboard-echo`, `docs/readme`, `chore/ci`.
 - Keep a PR to one feature or fix. Rebase on `main` (`git pull --rebase origin main`) rather than merging `main` into your branch.
 - Fill in the PR template. CI must be green before review.

@@ -46,7 +46,7 @@ Add yours to the plan's backlog as `candidate` in a PR, or open an issue.
 
 **Arch package.** The nightly release also has `omnilink-git-*.pkg.tar.zst`, or build it from a checkout with `cd packages/arch && makepkg -si` (it builds the committed `HEAD`). Then, as your user, `omnilink-setup`: it starts the daemon (the systemd user service) and, on Omarchy, adds the bar widget, the Phone menu and the keybindings. To uninstall, run `omnilink-setup --remove` first, then `sudo pacman -R omnilink-git`; paired phones stay in `~/.local/share/omnilink` until you delete it.
 
-**From a release.** The [nightly release](../../releases/tag/nightly) is rebuilt from every merge to `main`: `omnilink.apk` for the phone and `omnilink-linux-x86_64.tar.gz` (built on Arch) for the computer:
+**From a release.** The [nightly release](../../releases/tag/nightly) is rebuilt from `main` once a day when it has changed: `omnilink.apk` for the phone and `omnilink-linux-x86_64.tar.gz` (built on Arch) for the computer:
 
 ```bash
 mkdir -p ~/.local/share/omnilink
