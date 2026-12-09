@@ -222,6 +222,11 @@ class OmniLinkApp : Application() {
         paired.value = trust.list()
     }
 
+    fun setBrowsePhotos(deviceId: String, enabled: Boolean) {
+        trust.setBrowsePhotos(deviceId, enabled)
+        paired.value = trust.list()
+    }
+
     fun setAgentUsage(deviceId: String, enabled: Boolean) {
         trust.setAgentUsage(deviceId, enabled)
         paired.value = trust.list()

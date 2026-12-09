@@ -238,6 +238,15 @@ Feature 4.7 (`agents.proto`, second part): start a task for the desktop's defaul
 
 Feature 5.4, opt-in per computer on the phone (Plugins, Photos, asking for read access to all photos). No message of its own: each new photo is an ordinary file transfer phone → desktop with `FileOffer.photo` set, so it lands in `~/Pictures/OmniLink`. The phone watches MediaStore and sends finished images under `DCIM/Camera/` (where camera apps save; not screenshots, downloads or other apps' pictures) newer than the last one it sent that computer, starting from the newest image when the setting is turned on; photos taken while the computer is away go when it next connects. A photo counts as sent when its transfer starts.
 
+## Browsing photos
+
+Feature 5.5 (`photos.proto`): the desktop browses the phone's images and fetches the ones the user picks. The phone allows it per computer (Plugins, Photos, "can browse your photos", off by default, asking for read access to all photos).
+
+- **A page.** The desktop sends `PhotoListRequest{before_id, limit}`; the phone answers `PhotoList{photos}` (request_id = the request's id) with its images newest first (MediaStore id descending), older than `before_id` (0: from the newest). Each `PhotoEntry` has `id`, `name`, `taken_ms` (date taken, else date added), `size` and `thumbnail`, a JPEG of about 256 pixels on its shorter side, as Android makes it (empty if none could be made). The phone sends at most 60, and stops early so the thumbnails stay under 900 KiB, within one 1 MiB frame; an empty list is the end. Thumbnails ride in the message as a notification's icon does; the photos themselves never do.
+- **A photo.** `PhotoRequest{id}` makes the phone offer that image as an ordinary file transfer phone → desktop with `FileOffer.photo` set, so it lands in `~/Pictures/OmniLink` like a new photo (5.4).
+- **Refusals.** Either request is answered with `Error{INVALID}` and a reason when browsing is off for that computer, the app has no photo access, or (for `PhotoRequest`) there is no such image. Not `UNAUTHORIZED`: on both sides that means the pairing is gone.
+- **On the desktop.** D-Bus `Photos(s id, x before, u limit) -> a(xsxts)` (id, name, taken ms, size, thumbnail path) waits up to 20 seconds for the page and writes each thumbnail to `$XDG_RUNTIME_DIR/omnilink/photos/<first 8 of the device id>/<photo id>.jpg` (named by id only, never by the phone's name), so they stay in memory and go at logout; `InvalidArgs` when not connected, `Failed` with the phone's reason when refused or unanswered. `FetchPhoto(s id, x photo)` sends the request; the transfer then shows as any other (`TransferProgress`, `TransferEnded`). The desktop app's phone page has "Browse photos", a page of thumbnails, 30 at a time, where clicking one fetches it.
+
 ## Microphone and camera
 
 Features 5.2 and 5.1 (`capture.proto`): the phone's microphone and camera as a microphone and a camera on the desktop. Only the phone starts it, from its app in the foreground (Android records for nothing else), so there is no per-device setting: starting it is the user's choice each time.

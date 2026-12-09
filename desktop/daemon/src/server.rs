@@ -3,7 +3,7 @@ use crate::{
     identity::{Identity, fingerprint},
     input, link, media, notifications,
     pairing::{self, Prompt},
-    presence,
+    photos, presence,
     registry::Registry,
     tasks, tls, wire,
 };
@@ -126,6 +126,7 @@ pub struct Daemon {
     pub agents: agents::Agents,
     pub tasks: tasks::Tasks,
     pub captures: capture::Captures,
+    pub photos: photos::Photos,
     pub presence: presence::Presence,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
@@ -151,6 +152,7 @@ impl Daemon {
             agents: agents::Agents::default(),
             tasks: tasks::Tasks::default(),
             captures: capture::Captures::default(),
+            photos: photos::Photos::default(),
             presence: presence::Presence::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
@@ -648,6 +650,16 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
         notifications::dismissed(daemon, peer_id, wire::unpack(envelope)?).await?;
         return Ok(true);
     }
+    if kind == v1::PhotoList::full_name() {
+        // One that comes too late is ignored.
+        photos::answered(
+            daemon,
+            peer_id,
+            &envelope.request_id,
+            Ok(wire::unpack(envelope)?),
+        );
+        return Ok(true);
+    }
     if kind == v1::NotificationReplied::full_name() {
         // One that comes too late is ignored.
         notifications::replied(daemon, peer_id, &envelope.request_id, Ok(()));
@@ -698,8 +710,11 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     // Never answered, or two peers could trade Errors forever.
     if kind == v1::Error::full_name() {
         let reason = wire::unpack::<v1::Error>(envelope).map(|error| error.message);
-        let reason = Err(reason.unwrap_or_default());
-        if !notifications::replied(daemon, peer_id, &envelope.request_id, reason) {
+        let reason = reason.unwrap_or_default();
+        if photos::answered(daemon, peer_id, &envelope.request_id, Err(reason.clone())) {
+            return Ok(true);
+        }
+        if !notifications::replied(daemon, peer_id, &envelope.request_id, Err(reason)) {
             files::error(daemon, peer_id, envelope);
         }
         return Ok(true);

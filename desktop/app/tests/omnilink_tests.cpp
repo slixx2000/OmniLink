@@ -1,4 +1,5 @@
 // Run through bin/test, which gives them a private session bus.
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -39,6 +40,7 @@ public:
     QMap<QString, bool> tasks{{"aaaa", false}, {"bbbb", true}};
     bool agentTask = false;
     QMap<QString, bool> presence{{"aaaa", false}, {"bbbb", true}};
+    QList<qint64> fetched;
 
 public slots:
     QList<Device> Devices() { return {{"aaaa", "Pixel", true}, {"bbbb", "Tablet", false}}; }
@@ -94,6 +96,22 @@ public slots:
     void CancelTransfer(const QString &transfer) { cancelled = transfer; }
     void Ring(const QString &id) { ring(id, "ring"); }
     void StopRinging(const QString &id) { ring(id, "stop"); }
+    QList<Photo> Photos(const QString &id, qint64 before, uint limit) {
+        if (id != "aaaa") {
+            sendErrorReply(QDBusError::Failed, "the phone refused: Browsing photos is off for this computer on the phone");
+            return {};
+        }
+        if (before != 0 || limit != 30)
+            return {};
+        return {{42, "IMG_1.jpg", 1765000000000, 3000000, "/run/user/1000/omnilink/photos/aaaa/42.jpg"},
+                {41, "IMG_0.jpg", 1764000000000, 10, ""}};
+    }
+    void FetchPhoto(const QString &id, qint64 photo) {
+        if (id != "aaaa")
+            sendErrorReply(QDBusError::InvalidArgs, "device is not connected");
+        else
+            fetched << photo;
+    }
     void SendLink(const QString &, const QString &url) {
         if (!url.startsWith("https://"))
             sendErrorReply(QDBusError::InvalidArgs, "invalid link: only http and https links are supported");
@@ -137,6 +155,35 @@ class OmniLinkTests : public QObject {
     Q_OBJECT
 
 private slots:
+    // Feature 5.5: a page of photos without blocking, the refusal, a fetch.
+    void photos() {
+        Daemon daemon;
+        auto service = std::make_unique<Service>();
+        QTRY_VERIFY(daemon.running());
+        QSignalSpy loaded(&daemon, &Daemon::photosLoaded);
+        daemon.loadPhotos("aaaa", 0);
+        QTRY_COMPARE(loaded.size(), 1);
+        QCOMPARE(loaded[0][0].toString(), QString("aaaa"));
+        QCOMPARE(loaded[0][3].toString(), QString());
+        const auto photos = loaded[0][2].toList();
+        QCOMPARE(photos.size(), 2);
+        const auto first = photos[0].toMap();
+        QCOMPARE(first["id"].toLongLong(), 42);
+        QCOMPARE(first["name"].toString(), QString("IMG_1.jpg"));
+        QCOMPARE(first["taken"].toLongLong(), 1765000000000);
+        QCOMPARE(first["thumbnail"].toString(), QString("file:///run/user/1000/omnilink/photos/aaaa/42.jpg"));
+        QCOMPARE(photos[1].toMap()["thumbnail"].toString(), QString());
+
+        daemon.loadPhotos("bbbb", 0);
+        QTRY_COMPARE(loaded.size(), 2);
+        QVERIFY(loaded[1][2].toList().isEmpty());
+        QVERIFY(loaded[1][3].toString().contains("off for this computer"));
+
+        QCOMPARE(daemon.fetchPhoto("aaaa", 42), QString());
+        QCOMPARE(service->fake.fetched, QList<qint64>{42});
+        QCOMPARE(daemon.fetchPhoto("bbbb", 7), QString("device is not connected"));
+    }
+
     // The same string as the daemon's and the phone's tests.
     void inviteUri() {
         QCOMPARE(Daemon::inviteUri("ab12", {"192.168.1.5", "10.0.0.2"}, 47821),

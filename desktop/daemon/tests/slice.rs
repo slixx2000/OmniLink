@@ -1856,6 +1856,87 @@ async fn photo_from_phone_goes_to_the_photo_folder() {
 }
 
 #[tokio::test]
+async fn desktop_browses_the_phones_photos() {
+    let icons = temp_dir().join("icons");
+    let fake = Arc::new(FakeDesktop {
+        icons: Some(icons.clone()),
+        ..Default::default()
+    });
+    let (desktop, addr) =
+        start_with(Some(approver(Arc::default(), true)), fake, presence::GRACE).await;
+    let mut phone = Phone::connect(addr).await;
+    let id = phone.id.clone();
+
+    // A page: the limit is capped, thumbnails land as files named by id.
+    let asking = tokio::spawn({
+        let (desktop, id) = (desktop.clone(), id.clone());
+        async move { omnilinkd::photos::list(&desktop, &id, 0, 500).await }
+    });
+    let request = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let asked: v1::PhotoListRequest = olp::Message::decode(&request.payload[..]).unwrap();
+    assert_eq!(
+        (asked.before_id, asked.limit),
+        (0, omnilinkd::photos::MAX_PAGE)
+    );
+    let page = v1::PhotoList {
+        photos: vec![
+            v1::PhotoEntry {
+                id: 42,
+                name: "../IMG_1.jpg".into(),
+                taken_ms: 1_765_000_000_000,
+                size: 3_000_000,
+                thumbnail: b"jpeg".to_vec(),
+            },
+            v1::PhotoEntry {
+                id: 41,
+                name: "IMG_0.jpg".into(),
+                ..Default::default()
+            },
+        ],
+    };
+    phone.conn.reply(&request.message_id, &page).await.unwrap();
+    let listed = asking.await.unwrap().unwrap();
+    let thumb = icons.with_file_name("photos").join(&id[..8]).join("42.jpg");
+    assert_eq!(
+        listed,
+        [
+            (
+                42,
+                "../IMG_1.jpg".into(),
+                1_765_000_000_000,
+                3_000_000,
+                thumb.to_string_lossy().into_owned()
+            ),
+            (41, "IMG_0.jpg".into(), 0, 0, String::new()),
+        ]
+    );
+    assert_eq!(std::fs::read(&thumb).unwrap(), b"jpeg");
+
+    // Browsing off on the phone: its Error is the answer.
+    let asking = tokio::spawn({
+        let (desktop, id) = (desktop.clone(), id.clone());
+        async move { omnilinkd::photos::list(&desktop, &id, 41, 10).await }
+    });
+    let request = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let refusal = v1::Error {
+        code: v1::ErrorCode::Invalid as i32,
+        message: "browsing is off".into(),
+    };
+    phone
+        .conn
+        .reply(&request.message_id, &refusal)
+        .await
+        .unwrap();
+    let refused = asking.await.unwrap().unwrap_err();
+    assert_eq!(format!("{refused:#}"), "the phone refused: browsing is off");
+
+    // Fetching asks for that photo; it then comes as a file transfer.
+    omnilinkd::photos::fetch(&desktop, &id, 42).await.unwrap();
+    let wanted: v1::PhotoRequest = phone.receive().await;
+    assert_eq!(wanted.id, 42);
+}
+
+#[tokio::test]
 async fn checksum_mismatch_leaves_no_file() {
     let (_desktop, fake, addr) = clipboard_desktop().await;
     let mut phone = Phone::connect(addr).await;

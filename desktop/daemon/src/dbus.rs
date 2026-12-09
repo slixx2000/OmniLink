@@ -260,6 +260,35 @@ impl Api {
         find::ring(&self.daemon, id, true).await.map_err(invalid)
     }
 
+    /// A page of a connected device's photos, newest first, older than photo
+    /// `before` (0 for the newest), at most `limit` (up to 60): (id, name,
+    /// taken in ms since the epoch, size, thumbnail path or ""). Thumbnails
+    /// are JPEG files under `$XDG_RUNTIME_DIR`. InvalidArgs when not
+    /// connected, Failed when the phone refuses (browsing off for this
+    /// computer) or does not answer (feature 5.5).
+    async fn photos(
+        &self,
+        id: &str,
+        before: i64,
+        limit: u32,
+    ) -> fdo::Result<Vec<crate::photos::Listed>> {
+        if !self.daemon.connected().contains_key(id) {
+            return Err(fdo::Error::InvalidArgs(format!("{id} is not connected")));
+        }
+        crate::photos::list(&self.daemon, id, before, limit)
+            .await
+            .map_err(failed)
+    }
+
+    /// Asks a connected device to send photo `photo` (an id from `Photos`).
+    /// It arrives as a file transfer into the photo folder
+    /// (`TransferProgress`/`TransferEnded`). InvalidArgs when not connected.
+    async fn fetch_photo(&self, id: &str, photo: i64) -> fdo::Result<()> {
+        crate::photos::fetch(&self.daemon, id, photo)
+            .await
+            .map_err(invalid)
+    }
+
     /// Stops a connected device's ringing (InvalidArgs when not connected).
     async fn stop_ringing(&self, id: &str) -> fdo::Result<()> {
         find::ring(&self.daemon, id, false).await.map_err(invalid)

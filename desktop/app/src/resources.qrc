@@ -15,6 +15,7 @@
         <file>PairingPrompt.qml</file>
         <file>PhonePage.qml</file>
         <file>PhonesPage.qml</file>
+        <file>PhotosPage.qml</file>
         <file>PluginsPage.qml</file>
         <file>Section.qml</file>
         <file>SettingsPage.qml</file>

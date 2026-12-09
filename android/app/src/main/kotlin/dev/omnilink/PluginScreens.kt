@@ -86,7 +86,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     MEDIA("media", R.drawable.ic_media_control, "Media control", "Play, pause and skip the computer's music from this phone.", true),
     CALLS("calls", R.drawable.ic_pause_for_calls, "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
     AGENTS("agents", R.drawable.ic_agent_usage, "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),
-    PHOTOS("photos", R.drawable.ic_photos, "Photos", "Photos you take go to the computer as you take them.", true),
+    PHOTOS("photos", R.drawable.ic_photos, "Photos", "Photos you take go to the computer, which can also browse them.", true),
     FILES("files", R.drawable.ic_files, "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", R.drawable.ic_links, "Link sharing", "Open links on the other device.", false),
     FIND("find", R.drawable.ic_find_phone, "Find my phone", "The computer makes this phone ring.", false),
@@ -193,11 +193,14 @@ fun PluginScreen(
     val excluded by app.notifications.excluded.collectAsState()
     // Photos need read access to the gallery: asked for when first turned on, for that computer.
     var photosFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var browseFor by rememberSaveable { mutableStateOf<String?>(null) }
     var photosAllowed by remember { mutableStateOf(app.photos.permitted()) }
     val askPhotos = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         photosAllowed = granted
         photosFor?.let { if (granted) app.setSendPhotos(it, true) }
+        browseFor?.let { if (granted) app.setBrowsePhotos(it, true) }
         photosFor = null
+        browseFor = null
     }
     Page(plugin.title, back) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -256,17 +259,30 @@ fun PluginScreen(
             )
             Plugin.AGENTS -> AgentsSection(app)
             Plugin.PHOTOS -> {
-                if (paired.any { it.sendPhotos } && !photosAllowed) {
+                SectionLabel("can browse your photos")
+                Rows(paired) { device ->
+                    ToggleRow(device.name, null, device.browsePhotos) { on ->
+                        if (on && !app.photos.permitted()) {
+                            browseFor = device.id
+                            askPhotos.launch(app.photos.permission)
+                        } else {
+                            app.setBrowsePhotos(device.id, on)
+                        }
+                    }
+                }
+                if (paired.any { it.sendPhotos || it.browsePhotos } && !photosAllowed) {
                     Text("OmniLink cannot see your photos, so none are sent.", color = Amber, style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = { askPhotos.launch(app.photos.permission) }, shape = MaterialTheme.shapes.small) { Text("Allow access to photos") }
                 }
                 Explain(
                     "how it works",
-                    "Each photo your camera saves (in DCIM/Camera) goes to the computers turned on here, into the " +
+                    "Each photo your camera saves (in DCIM/Camera) goes to the computers turned on at the top, into the " +
                         "OmniLink folder in their Pictures. Photos taken while a computer is away go when it next " +
                         "connects. Only photos taken after you turn it on are sent; screenshots, downloads and other " +
                         "apps' pictures stay here. It needs access to all photos: with only some selected, new ones " +
-                        "stay hidden from it.",
+                        "stay hidden from it. A computer allowed to browse sees all your " +
+                        "pictures, newest first as small previews, in its OmniLink app, and fetches the ones you pick " +
+                        "into the same folder.",
                 )
             }
             Plugin.FILES -> FilesSection(app)

@@ -166,6 +166,20 @@ Item {
       }
     }
 
+    Section { label: qsTr("photos") }
+    Card {
+      spacing: 12
+      Body {
+        text: qsTr("See the phone's photos and save the ones you want here, if the phone allows this computer.")
+      }
+      CommandButton {
+        enabled: page.connected
+        lineIcon: "photos"
+        text: qsTr("Browse photos")
+        onClicked: win.page = "photos"
+      }
+    }
+
     Section { label: qsTr("send a file") }
     Card {
       id: fileCard

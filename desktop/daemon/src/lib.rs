@@ -22,6 +22,7 @@ pub mod media;
 pub mod notifications;
 pub mod notify;
 pub mod pairing;
+pub mod photos;
 pub mod presence;
 pub mod registry;
 pub mod server;
