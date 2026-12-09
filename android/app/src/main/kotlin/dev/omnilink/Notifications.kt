@@ -318,9 +318,10 @@ fun StatusBarNotification.toPosted(): Posted {
  * excluded, with something to show.
  */
 fun forwardable(n: Posted, ownPackage: String, excluded: Set<String>): Boolean =
-    // A call is ongoing and often a foreground service, but it is what the desktop most needs to show.
-    (n.category == "call" || n.clearable && !n.ongoing && !n.foregroundService) &&
-        !n.groupSummary && !n.media && !n.secret && !n.answered &&
+    // A call is ongoing and often a foreground service, but it is what the desktop most needs to show; WhatsApp
+    // also marks its call a group summary, which otherwise only repeats the notifications grouped under it.
+    (n.category == "call" || n.clearable && !n.ongoing && !n.foregroundService && !n.groupSummary) &&
+        !n.media && !n.secret && !n.answered &&
         n.packageName != ownPackage && n.packageName !in excluded && !batteryWarning(n) &&
         (n.title.isNotBlank() || n.text.isNotBlank())
 
