@@ -65,6 +65,7 @@ object Types {
     const val START_AGENT_TASK = "olp.v1.StartAgentTask"
     const val AGENT_TASK_STARTED = "olp.v1.AgentTaskStarted"
     const val AGENT_TASK_ENDED = "olp.v1.AgentTaskEnded"
+    const val STREAM_OPEN = "olp.v1.StreamOpen"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

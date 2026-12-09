@@ -1,0 +1,255 @@
+//! Feature 5.2: the phone's microphone as a microphone on this computer.
+//!
+//! The phone opens a data connection whose first frame is `StreamOpen`
+//! (`server::handle` passes it here) and sends raw PCM until it stops. The
+//! daemon feeds it to a virtual source (`Desktop::microphone`: a PipeWire
+//! pipe source through `pactl`), which apps pick like any microphone, and
+//! says it is in use: `Event::MicrophoneActive` (D-Bus `MicrophoneActive`,
+//! `Microphone`, the bar widget) and a notification until it ends.
+
+use crate::{
+    notify,
+    server::{Daemon, Event},
+};
+use anyhow::{Context, Result, ensure};
+use olp::v1;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    process::Command,
+    time::timeout,
+};
+use tracing::{info, warn};
+
+/// A phone that stops sending without closing has gone.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A virtual microphone, written to until dropped.
+pub struct Source {
+    pub writer: Box<dyn AsyncWrite + Send + Unpin>,
+    cleanup: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Source {
+    pub fn new(
+        writer: Box<dyn AsyncWrite + Send + Unpin>,
+        cleanup: Box<dyn FnOnce() + Send>,
+    ) -> Self {
+        Self {
+            writer,
+            cleanup: Some(cleanup),
+        }
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup();
+        }
+    }
+}
+
+/// Devices whose microphone is in use here.
+#[derive(Default)]
+pub struct Microphones {
+    active: Mutex<HashSet<String>>,
+}
+
+impl Microphones {
+    /// D-Bus `Microphone`.
+    pub fn active(&self, device_id: &str) -> bool {
+        self.active.lock().unwrap().contains(device_id)
+    }
+}
+
+/// Serves one `StreamOpen` data connection from paired device `device`.
+pub async fn serve<S>(daemon: &Arc<Daemon>, device: &str, open: v1::StreamOpen, stream: S)
+where
+    S: AsyncRead + Unpin,
+{
+    if let Err(error) = check(&open) {
+        return warn!(peer = %device, "stream refused: {error:#}");
+    }
+    // ponytail: one at a time; a second waits for the first to time out
+    // (READ_TIMEOUT) after a dropped connection. Newest-wins if that bites.
+    if !daemon
+        .microphones
+        .active
+        .lock()
+        .unwrap()
+        .insert(device.into())
+    {
+        return warn!(peer = %device, "a microphone stream is already running; closed");
+    }
+    let name = daemon
+        .connected()
+        .remove(device)
+        .unwrap_or_else(|| "Phone".into());
+    let source_name = format!("omnilink_{}", &device[..device.len().min(8)]);
+    let label = format!("{} (OmniLink)", printable(&name));
+    let started = daemon
+        .desktop
+        .microphone(&source_name, &label, open.sample_rate, open.channels)
+        .await;
+    match started {
+        Ok(source) => {
+            daemon.emit(Event::MicrophoneActive(device.into(), true));
+            info!(peer = %device, rate = open.sample_rate, "microphone on");
+            let bus = daemon.notifications.bus().cloned();
+            let notice = match &bus {
+                Some(bus) => {
+                    let summary = format!("{name}'s microphone is on");
+                    let body =
+                        "Apps here can use it as a microphone until it is stopped on the phone.";
+                    notify::indicator(bus, &summary, body).await.ok()
+                }
+                None => None,
+            };
+            let ended = pump(daemon, device, stream, source).await;
+            info!(peer = %device, "microphone off: {ended}");
+            if let (Some(bus), Some(id)) = (bus, notice) {
+                let _ = notify::close(&bus, id).await;
+            }
+        }
+        Err(error) => warn!(peer = %device, "no virtual microphone: {error:#}"),
+    }
+    daemon.microphones.active.lock().unwrap().remove(device);
+    daemon.emit(Event::MicrophoneActive(device.into(), false));
+}
+
+fn check(open: &v1::StreamOpen) -> Result<()> {
+    ensure!(open.kind() == v1::StreamKind::Microphone, "unknown kind");
+    ensure!(
+        (8_000..=48_000).contains(&open.sample_rate),
+        "bad sample rate"
+    );
+    ensure!((1..=2).contains(&open.channels), "bad channel count");
+    Ok(())
+}
+
+/// Copies PCM until the phone stops, goes quiet or is unpaired; says why.
+async fn pump<S: AsyncRead + Unpin>(
+    daemon: &Daemon,
+    device: &str,
+    mut stream: S,
+    mut source: Source,
+) -> String {
+    let mut buffer = vec![0u8; 16 * 1024];
+    let mut checked = Instant::now();
+    loop {
+        let read = match timeout(READ_TIMEOUT, stream.read(&mut buffer)).await {
+            Err(_) => return "the phone went quiet".into(),
+            Ok(Err(error)) => return format!("{error}"),
+            Ok(Ok(0)) => return "stopped on the phone".into(),
+            Ok(Ok(read)) => read,
+        };
+        if let Err(error) = source.writer.write_all(&buffer[..read]).await {
+            return format!("the virtual microphone went away: {error}");
+        }
+        // The registry is a file: look at it once a second, not per chunk.
+        if checked.elapsed() >= Duration::from_secs(1) {
+            checked = Instant::now();
+            if !daemon.registry.is_trusted(device) {
+                return "unpaired".into();
+            }
+        }
+    }
+}
+
+/// A phone's name, safe inside `pactl`'s module arguments.
+fn printable(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric() || " -_.".contains(*c))
+        .take(40)
+        .collect()
+}
+
+/// `Desktop::microphone` on PipeWire (or PulseAudio): a pipe source named
+/// `name`, removed when the returned [`Source`] drops. Needs `pactl`.
+pub async fn pipe_source(name: &str, label: &str, rate: u32, channels: u32) -> Result<Source> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("no XDG_RUNTIME_DIR")?;
+    let dir = PathBuf::from(runtime).join("omnilink");
+    std::fs::create_dir_all(&dir)?;
+    let fifo = dir.join(format!("{name}.fifo"));
+    // Left by a daemon that died while a phone was streaming.
+    unload(name).await;
+    let _ = std::fs::remove_file(&fifo);
+    let output = Command::new("pactl")
+        .arg("load-module")
+        .arg("module-pipe-source")
+        .arg(format!("source_name={name}"))
+        .arg(format!("file={}", fifo.display()))
+        .args([
+            "format=s16le",
+            &format!("rate={rate}"),
+            &format!("channels={channels}"),
+        ])
+        .arg(format!("source_properties=device.description=\"{label}\""))
+        .output()
+        .await
+        .context("pactl is not installed")?;
+    ensure!(
+        output.status.success(),
+        "pactl load-module failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let module = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let writer = tokio::net::unix::pipe::OpenOptions::new().open_sender(&fifo);
+    let cleanup = Box::new(move || {
+        let _ = std::process::Command::new("pactl")
+            .args(["unload-module", &module])
+            .status();
+        let _ = std::fs::remove_file(&fifo);
+    });
+    // Built first so a failed open still unloads the module.
+    let mut source = Source::new(Box::new(tokio::io::empty()), cleanup);
+    source.writer = Box::new(writer.context("could not open the source's pipe")?);
+    Ok(source)
+}
+
+/// Unloads any module whose arguments name source `name`.
+async fn unload(name: &str) {
+    let Ok(output) = Command::new("pactl")
+        .args(["list", "short", "modules"])
+        .output()
+        .await
+    else {
+        return;
+    };
+    let needle = format!("source_name={name} ");
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if line.contains(&needle)
+            && let Some(module) = line.split_whitespace().next()
+        {
+            let _ = Command::new("pactl")
+                .args(["unload-module", module])
+                .status()
+                .await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_the_stream() {
+        let open = |kind, sample_rate, channels| v1::StreamOpen {
+            kind: kind as i32,
+            sample_rate,
+            channels,
+        };
+        assert!(check(&open(v1::StreamKind::Microphone, 48_000, 1)).is_ok());
+        assert!(check(&open(v1::StreamKind::Unspecified, 48_000, 1)).is_err());
+        assert!(check(&open(v1::StreamKind::Microphone, 96_000, 1)).is_err());
+        assert!(check(&open(v1::StreamKind::Microphone, 48_000, 3)).is_err());
+        assert_eq!(printable("Ann's \"S21\"; rm"), "Anns S21 rm");
+    }
+}

@@ -145,15 +145,19 @@ class OlpConnection private constructor(
      * Makes this a data connection: sends `TransferOpen` instead of `Hello`, then hands the raw streams to
      * [body], which runs blocking. Only for a paired peer; the daemon checks the transfer itself.
      */
-    suspend fun <T> openTransfer(transferId: String, offset: Long, body: (InputStream, OutputStream) -> T): T {
+    suspend fun <T> openTransfer(transferId: String, offset: Long, body: (InputStream, OutputStream) -> T): T =
+        openData(Types.TRANSFER_OPEN, transferOpen {
+            this.transferId = transferId
+            this.offset = offset
+        }, body)
+
+    /** The same with any first frame: `TransferOpen`, or `StreamOpen` for a live capture. */
+    suspend fun <T> openData(type: String, first: MessageLite, body: (InputStream, OutputStream) -> T): T {
         if (!trust.isTrusted(peerId)) throw IOException("The other device is not paired")
         return io {
             // A peer that stops sending without closing fails the read after this, as the daemon does.
             socket.soTimeout = DATA_TIMEOUT_MS
-            send(Types.TRANSFER_OPEN, transferOpen {
-                this.transferId = transferId
-                this.offset = offset
-            })
+            send(type, first)
             body(input, output)
         }
     }

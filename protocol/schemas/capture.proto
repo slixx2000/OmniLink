@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// The phone's microphone (feature 5.2) as a microphone on the desktop.
+// The phone starts it, from its app in the foreground (Android allows
+// recording nothing else); the desktop shows it in use until it ends.
+
+// First and only framed message on a data connection the phone opens for a
+// live capture, in place of Hello. Raw media follows until either side
+// closes the connection; the desktop sends nothing back.
+message StreamOpen {
+  StreamKind kind = 1;
+  // Audio: signed 16-bit little-endian PCM, channels interleaved.
+  // 8,000 to 48,000 Hz.
+  uint32 sample_rate = 2;
+  // 1 or 2.
+  uint32 channels = 3;
+}
+
+enum StreamKind {
+  STREAM_KIND_UNSPECIFIED = 0;
+  STREAM_KIND_MICROPHONE = 1;
+}

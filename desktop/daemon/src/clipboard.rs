@@ -134,6 +134,18 @@ pub trait Desktop: Send + Sync {
     fn start_agent(&self, _prompt: &str) -> Result<Child> {
         anyhow::bail!("there is no agent launcher here")
     }
+
+    /// A virtual microphone named `name`, shown as `label`, fed with
+    /// 16-bit PCM (feature 5.2).
+    fn microphone<'a>(
+        &'a self,
+        _name: &'a str,
+        _label: &'a str,
+        _rate: u32,
+        _channels: u32,
+    ) -> Pending<'a, Result<crate::microphone::Source>> {
+        Box::pin(async { anyhow::bail!("there is no virtual microphone here") })
+    }
 }
 
 #[derive(Default)]
@@ -414,6 +426,16 @@ impl Desktop for Wayland {
                 self.output("omarchy-shell", &args).await;
             }
         })
+    }
+
+    fn microphone<'a>(
+        &'a self,
+        name: &'a str,
+        label: &'a str,
+        rate: u32,
+        channels: u32,
+    ) -> Pending<'a, Result<crate::microphone::Source>> {
+        Box::pin(crate::microphone::pipe_source(name, label, rate, channels))
     }
 
     fn icon_dir(&self) -> Option<PathBuf> {

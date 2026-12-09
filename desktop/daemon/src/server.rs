@@ -1,7 +1,7 @@
 use crate::{
     agents, battery, clipboard, device_info, files,
     identity::{Identity, fingerprint},
-    input, link, media, notifications,
+    input, link, media, microphone, notifications,
     pairing::{self, Prompt},
     presence,
     registry::Registry,
@@ -60,6 +60,9 @@ pub enum Event {
     /// The device's first agent task on its session started (true), or its
     /// last one ended or was forgotten (feature 4.7).
     AgentTaskActive(String, bool),
+    /// The device's microphone started (true) or stopped being a microphone
+    /// here (feature 5.2).
+    MicrophoneActive(String, bool),
     /// This device left and the screen was locked (`presence`).
     PresenceLocked(String),
     /// Bytes of a file transfer moved so far, either direction, about four
@@ -120,6 +123,7 @@ pub struct Daemon {
     pub input: input::RemoteInput,
     pub agents: agents::Agents,
     pub tasks: tasks::Tasks,
+    pub microphones: microphone::Microphones,
     pub presence: presence::Presence,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
@@ -144,6 +148,7 @@ impl Daemon {
             input: input::RemoteInput::default(),
             agents: agents::Agents::default(),
             tasks: tasks::Tasks::default(),
+            microphones: microphone::Microphones::default(),
             presence: presence::Presence::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
@@ -482,6 +487,17 @@ async fn handle(
         }
         let open: v1::TransferOpen = wire::unpack(&first)?;
         files::serve(daemon, &peer_id, open, stream).await;
+        return Ok(());
+    }
+
+    // A live capture from the phone (`microphone`): raw media follows.
+    if first.message_type == v1::StreamOpen::full_name() {
+        if !daemon.registry.is_trusted(&peer_id) {
+            warn!(peer = %peer_id, "stream from an unpaired device; closed");
+            return Ok(());
+        }
+        let open: v1::StreamOpen = wire::unpack(&first)?;
+        microphone::serve(daemon, &peer_id, open, stream).await;
         return Ok(());
     }
 

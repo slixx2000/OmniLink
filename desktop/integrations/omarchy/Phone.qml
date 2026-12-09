@@ -58,7 +58,10 @@ Panel {
     return null
   }
   readonly property string taskText: tasker ? tasker.name + " started an agent task" : ""
-  readonly property string activeText: [controllingText, taskText].filter(function(t) { return t !== "" }).join("\n")
+  // Phones whose microphone is a microphone here now (feature 5.2).
+  readonly property string microphoneText: phones.filter(function(p) { return p.microphone })
+    .map(function(p) { return p.name + "'s microphone is on" }).join("\n")
+  readonly property string activeText: [controllingText, taskText, microphoneText].filter(function(t) { return t !== "" }).join("\n")
 
   // File transfers running now, and all of them as one (null for none).
   property var transfers: ({})

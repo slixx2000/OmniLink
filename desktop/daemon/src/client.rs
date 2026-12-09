@@ -105,7 +105,7 @@ impl Connection {
     /// file transfer, as the phone does: `TransferOpen` as the first frame,
     /// then raw bytes either way on the returned stream.
     pub async fn open_transfer(
-        mut self,
+        self,
         transfer_id: &str,
         offset: u64,
     ) -> Result<TlsStream<TcpStream>> {
@@ -113,7 +113,16 @@ impl Connection {
             transfer_id: transfer_id.into(),
             offset,
         };
-        wire::send(&mut self.stream, &self.own.device_id, "", &open).await?;
+        self.open_stream(&open).await
+    }
+
+    /// Turns this fresh connection into a data connection whose first frame
+    /// is `first` (`TransferOpen`, `StreamOpen`), as the phone does.
+    pub async fn open_stream<M: Message + Name>(
+        mut self,
+        first: &M,
+    ) -> Result<TlsStream<TcpStream>> {
+        wire::send(&mut self.stream, &self.own.device_id, "", first).await?;
         Ok(self.stream)
     }
 

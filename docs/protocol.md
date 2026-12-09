@@ -234,6 +234,14 @@ Feature 4.7 (`agents.proto`, second part): start a task for the desktop's defaul
 
 **On the phone** (`AgentTasks.kt`). The AI agents plugin has a "start a task" card per computer: the computer's state, and when allowed a prompt field and "start on <computer>", then this phone's last tasks (starting, running, finished, failed, refused with the reason, connection lost). No answer in 15 s marks a start failed. A finished task posts a notification. The share target "Ask agent on computer" starts shared text on the first connected computer that allows it.
 
+## Microphone
+
+Feature 5.2 (`capture.proto`): the phone's microphone as a microphone on the desktop. Only the phone starts it, from its app in the foreground (Android records for nothing else), so there is no per-device setting: starting it is the user's choice each time.
+
+- **Stream.** The phone opens a data connection, like a file transfer's, whose first frame is `StreamOpen{kind: MICROPHONE, sample_rate, channels}` in place of `Hello`, then sends raw signed 16-bit little-endian PCM (48 kHz mono from the app; the daemon accepts 8,000 to 48,000 Hz and 1 or 2 channels) until either side closes it. The desktop sends nothing back. Anything else (an unpaired device, another kind, other audio, a second stream from the same device while one runs) is closed without a word.
+- **On the desktop.** The daemon makes a PipeWire (or PulseAudio) pipe source named `omnilink_<first 8 of the device id>`, shown as "<phone> (OmniLink)", through `pactl load-module module-pipe-source`, and removes it when the stream ends: the phone closes it, sends nothing for 5 seconds, or is unpaired (checked once a second). It never becomes the default source by itself. While it runs, D-Bus `Microphone(id) -> b` is true, the signal `MicrophoneActive(id, active)` marks start and end, `omnilinkd status` lists `microphone`, the bar widget draws its mark in the active colour, and a low-urgency notification "<phone>'s microphone is on" stays until it ends.
+- **On the phone** (`Microphone.kt`). Plugins, Microphone: Use next to a connected computer, one at a time; the first use asks for RECORD_AUDIO. `MicrophoneService`, a foreground service of type microphone with a Stop button, records with `AudioRecord` from the voice communication source (the phone's echo and noise cancelling) in 20 ms chunks until stopped or the connection fails.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.
