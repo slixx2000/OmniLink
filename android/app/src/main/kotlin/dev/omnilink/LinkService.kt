@@ -121,6 +121,7 @@ class LinkService : Service() {
             app.microphone.attach(id, link)
             app.camera.attach(id, link)
             app.photos.attach(id, link)
+            app.sms.attach(id, link, scope)
             // A refused agent task start is shown on that task. Anything else, e.g. the desktop refusing clipboard
             // text or a link while its screen is locked, there is nothing to do but note.
             link.on(Types.ERROR) { envelope ->

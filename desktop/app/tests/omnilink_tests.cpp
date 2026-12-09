@@ -112,6 +112,10 @@ public slots:
         else
             fetched << photo;
     }
+    void SendSms(const QString &, const QString &, const QString &text) {
+        if (text == "refuse")
+            sendErrorReply(QDBusError::Failed, "The phone refused it: not allowed");
+    }
     void SendLink(const QString &, const QString &url) {
         if (!url.startsWith("https://"))
             sendErrorReply(QDBusError::InvalidArgs, "invalid link: only http and https links are supported");
@@ -294,6 +298,15 @@ private slots:
         QCOMPARE(daemon.sendLink("aaaa", "example.org"),
                  QString("invalid link: only http and https links are supported"));
         QCOMPARE(daemon.sendLink("aaaa", "https://example.org/"), QString());
+
+        // SendSms answers with a signal; the phone's refusal is the message to show.
+        QSignalSpy sms(&daemon, &Daemon::smsEnded);
+        daemon.sendSms("aaaa", "555", "hi");
+        QTRY_COMPARE(sms.size(), 1);
+        QCOMPARE(sms[0], (QVariantList{"aaaa", QString()}));
+        daemon.sendSms("aaaa", "555", "refuse");
+        QTRY_COMPARE(sms.size(), 2);
+        QCOMPARE(sms[1], (QVariantList{"aaaa", "The phone refused it: not allowed"}));
 
         // Ring and StopRinging; a phone that is not connected is refused.
         QCOMPARE(daemon.ring("aaaa"), QString());

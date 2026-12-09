@@ -325,23 +325,37 @@ async fn send_reply(daemon: &Daemon, card: &Card, index: u32, text: &str) -> Res
         text: text.into(),
     };
     let envelope = wire::pack(&daemon.identity.device_id, "", &message);
+    confirmed(daemon, &card.device, envelope, REPLY_TIMEOUT).await
+}
+
+/// Sends `envelope` to `device` and waits up to `wait` for its answer: an
+/// empty confirmation (passed to [`replied`] by the dispatcher) or an Error.
+/// Used by replies and by SMS (feature 5.3).
+pub(crate) async fn confirmed(
+    daemon: &Daemon,
+    device: &str,
+    envelope: v1::Envelope,
+    wait: Duration,
+) -> Result<()> {
     let id = envelope.message_id.clone();
     let (sender, outcome) = oneshot::channel();
     let replies = &daemon.notifications.replies;
-    let waiting = (card.device.clone(), sender);
-    replies.lock().unwrap().insert(id.clone(), waiting);
+    replies
+        .lock()
+        .unwrap()
+        .insert(id.clone(), (device.to_string(), sender));
     let outcome = async {
-        let queued = daemon.queue(&card.device, envelope).await;
+        let queued = daemon.queue(device, envelope).await;
         queued.context("The phone is not connected.")?;
         let outcome = outcome.await.context("The phone disconnected.")?;
         outcome.map_err(|reason| anyhow::anyhow!("The phone refused it: {reason}"))
     };
-    let outcome = timeout(REPLY_TIMEOUT, outcome).await;
+    let outcome = timeout(wait, outcome).await;
     replies.lock().unwrap().remove(&id);
     outcome.context("The phone did not confirm it.")?
 }
 
-/// The device's answer to the `NotificationReply` with id `request_id`.
+/// The device's answer to a message sent with [`confirmed`] with id `request_id`.
 /// False if it answers no reply of ours.
 pub fn replied(daemon: &Daemon, device_id: &str, request_id: &str, outcome: Outcome) -> bool {
     let mut replies = daemon.notifications.replies.lock().unwrap();

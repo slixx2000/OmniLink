@@ -68,6 +68,7 @@ class OmniLinkApp : Application() {
     val microphone = Microphone(this)
     val camera = Camera(this)
     val photos = Photos(this)
+    val sms = Sms(this)
     val find = Find(this)
     val remoteInput = RemoteInput(this)
     val agents = Agents(this)
@@ -224,6 +225,11 @@ class OmniLinkApp : Application() {
 
     fun setBrowsePhotos(deviceId: String, enabled: Boolean) {
         trust.setBrowsePhotos(deviceId, enabled)
+        paired.value = trust.list()
+    }
+
+    fun setSendSms(deviceId: String, enabled: Boolean) {
+        trust.setSendSms(deviceId, enabled)
         paired.value = trust.list()
     }
 

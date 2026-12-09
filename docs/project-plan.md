@@ -1152,7 +1152,7 @@ per-device authorization and visible indicator as 3.8.
 
   5.2   Phone as microphone       PipeWire source               building
 
-  5.3   SMS and call handling     Notifications, menu           candidate
+  5.3   SMS and call handling     Notifications, menu           done
         from desktop (new; not in                               
         the original scope)                                     
 

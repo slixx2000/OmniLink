@@ -94,6 +94,9 @@ public:
     Q_INVOKABLE QString pairingQr() const;
     // What the QR code holds; the daemon's `pairing::invite_uri` builds the same.
     static QString inviteUri(const QString &id, const QStringList &hosts, int port);
+    // Has the phone send an SMS (feature 5.3); smsEnded follows, once the
+    // phone answers or 45 s pass.
+    Q_INVOKABLE void sendSms(const QString &id, const QString &number, const QString &text);
     Q_INVOKABLE QString ring(const QString &id);
     Q_INVOKABLE QString stopRinging(const QString &id);
     // Remote input (feature 3.8): the phone may move the pointer and press
@@ -125,6 +128,8 @@ signals:
     void resultChanged();
     void transfersChanged();
     void photosLoaded(const QString &id, qint64 before, const QVariantList &photos, const QString &error);
+    // error is empty when the SMS went out.
+    void smsEnded(const QString &id, const QString &error);
 
 private slots:
     void onBattery(const QString &id, bool known, uint percent, bool charging);

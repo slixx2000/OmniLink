@@ -85,6 +85,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     NOTIFICATIONS("notifications", R.drawable.ic_notifications, "Phone notifications", "This phone's notifications on the computer, with replies.", true),
     MEDIA("media", R.drawable.ic_media_control, "Media control", "Play, pause and skip the computer's music from this phone.", true),
     CALLS("calls", R.drawable.ic_pause_for_calls, "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
+    SMS("sms", R.drawable.ic_sms, "SMS", "Text from the computer through this phone.", true),
     AGENTS("agents", R.drawable.ic_agent_usage, "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),
     PHOTOS("photos", R.drawable.ic_photos, "Photos", "Photos you take go to the computer, which can also browse them.", true),
     FILES("files", R.drawable.ic_files, "File transfer", "Send files either way, screenshots included.", false),
@@ -102,6 +103,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         CALLS -> device.pauseForCalls
         AGENTS -> device.agentUsage
         PHOTOS -> device.sendPhotos
+        SMS -> device.sendSms
         FILES, LINKS, FIND, BATTERY, MICROPHONE, CAMERA -> true
         // The computer allows it, not the phone: see forDevice.
         INPUT -> false
@@ -114,6 +116,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         CALLS -> app.setPauseForCalls(device.id, on)
         AGENTS -> app.setAgentUsage(device.id, on)
         PHOTOS -> app.setSendPhotos(device.id, on)
+        SMS -> app.setSendSms(device.id, on)
         FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA -> Unit
     }
 
@@ -218,11 +221,20 @@ fun PluginScreen(
             } else {
                 // Calls are detected through a listener Android 12 added (see Calls.start).
                 val usable = plugin != Plugin.CALLS || Calls.supported
+                // SMS: Android's permission first, asked for when the first computer is allowed.
+                var asking by rememberSaveable { mutableStateOf<String?>(null) }
+                val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                    asking?.let { id -> if (granted) app.setSendSms(id, true) }
+                    asking = null
+                }
                 Rows(paired) { device ->
                     ToggleRow(device.name, null, plugin.enabled(device), usable) { on ->
                         if (plugin == Plugin.PHOTOS && on && !app.photos.permitted()) {
                             photosFor = device.id
                             askPhotos.launch(app.photos.permission)
+                        } else if (plugin == Plugin.SMS && on && !app.sms.permitted()) {
+                            asking = device.id
+                            ask.launch(android.Manifest.permission.SEND_SMS)
                         } else {
                             plugin.set(app, device, on)
                         }
@@ -256,6 +268,13 @@ fun PluginScreen(
                     "whatever is playing, and plays it again when the call ends if it is still paused (not if the " +
                     "connection dropped meanwhile). Calls are noticed from the phone's audio mode, so no phone " +
                     "permission is needed and nothing about the call is sent. Needs Android 12 or newer.",
+            )
+            Plugin.SMS -> Explain(
+                "how it works",
+                "A computer allowed here can send SMS from this phone: from its OmniLink app or with omnilinkd " +
+                    "send-sms. They appear under Sent in your messages app, cost what your plan charges, and at " +
+                    "most 5 go out in a minute. Incoming texts and calls reach the computer with Phone " +
+                    "notifications, where you can reply to a text or answer or decline a call.",
             )
             Plugin.AGENTS -> AgentsSection(app)
             Plugin.PHOTOS -> {

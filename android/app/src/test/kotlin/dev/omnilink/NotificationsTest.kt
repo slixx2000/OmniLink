@@ -26,6 +26,12 @@ class NotificationsTest {
         assertFalse(forwardable(chat.copy(ongoing = true), own, emptySet()))
         assertFalse(forwardable(chat.copy(clearable = false), own, emptySet()))
         assertFalse(forwardable(chat.copy(foregroundService = true), own, emptySet()))
+        // A call (feature 5.3) is ongoing, unclearable and a foreground service, and still goes.
+        val call = chat.copy(category = "call", ongoing = true, clearable = false, foregroundService = true)
+        assertTrue(forwardable(call, own, emptySet()))
+        // WhatsApp marks its call a group summary too.
+        assertTrue(forwardable(call.copy(groupSummary = true), own, emptySet()))
+        assertFalse(forwardable(call, own, setOf(call.packageName)))
         assertFalse(forwardable(chat.copy(groupSummary = true), own, emptySet()))
         assertFalse(forwardable(chat.copy(media = true), own, emptySet()))
         assertFalse(forwardable(chat.copy(secret = true), own, emptySet()))

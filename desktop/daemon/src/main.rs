@@ -8,7 +8,7 @@ use omnilinkd::{
     pairing::{self, Prompt},
     registry::Registry,
     server::{self, Approver, Daemon, PAIRING_WINDOW},
-    status,
+    sms, status,
 };
 use std::{
     env, fs,
@@ -52,6 +52,10 @@ Usage:
                              even on silent, until it is stopped there or 2
                              minutes pass; --stop stops it. ID as for
                              send-link.
+  omnilinkd send-sms NUMBER TEXT [ID]
+                             Have a connected phone send an SMS, once its
+                             user allowed this computer in the phone app
+                             (SMS plugin). Waits until it went out.
   omnilinkd send-file PATH [ID]
                              Have the running daemon send a file to a
                              connected phone; shows progress and waits for
@@ -257,6 +261,17 @@ async fn main() -> Result<ExitCode> {
                     .context("no D-Bus session bus; is the daemon running?")?;
                 let name = link::request(&bus, &url, prefix.as_deref()).await?;
                 println!("Sent to {name}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            "send-sms" => {
+                let number = args.next().context("send-sms needs a number")?;
+                let text = args.next().context("send-sms needs the text")?;
+                let prefix = args.next();
+                let bus = zbus::Connection::session()
+                    .await
+                    .context("no D-Bus session bus; is the daemon running?")?;
+                let name = sms::request(&bus, &number, &text, prefix.as_deref()).await?;
+                println!("Sent from {name}");
                 return Ok(ExitCode::SUCCESS);
             }
             "ring" => {

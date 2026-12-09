@@ -18,6 +18,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Browse the phone's photos (allowed per computer on the phone) | newest first, as small previews | desktop app: a page of thumbnails; click one to save it in Pictures/OmniLink |
 | Send the last screenshot | lands in Download/OmniLink | bar popup, desktop app, `send-screenshot` |
 | Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss, press buttons and type replies; hidden while locked |
+| Calls and SMS | incoming calls with Answer and Decline (through phone notifications); sending SMS allowed per computer, off by default | desktop app, `omnilinkd send-sms NUMBER TEXT` |
 | Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
 | Media paused during calls (opt-in) | phone or VoIP calls, Android 12+, no permission | pauses what plays, resumes it after |
 | Find my phone | rings at full alarm volume, even on silent, Stop on the lock screen | bar popup, desktop app, `omnilinkd ring` |
@@ -34,7 +35,6 @@ The full backlog with statuses is section 20 of [docs/project-plan.md](docs/proj
 
 ### Ideas that would be cool (not picked yet)
 
-- SMS and calls from the desktop (5.3).
 - A phone keyboard for the desktop, and a presentation remote with a laser pointer.
 - Desktop to desktop (two Omarchy machines sharing clipboard and files).
 - "Find my phone" from the lock screen.
