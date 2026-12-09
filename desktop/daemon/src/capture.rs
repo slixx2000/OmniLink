@@ -186,6 +186,10 @@ async fn pump<S: AsyncRead + Unpin>(
     loop {
         let read = match timeout(READ_TIMEOUT, stream.read(&mut buffer)).await {
             Err(_) => return "the phone went quiet".into(),
+            // The phone's Stop closes the connection under TLS (see Capture.kt): no close_notify.
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return "stopped on the phone".into();
+            }
             Ok(Err(error)) => return format!("{error}"),
             Ok(Ok(0)) => return "stopped on the phone".into(),
             Ok(Ok(read)) => read,
