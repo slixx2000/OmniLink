@@ -51,6 +51,9 @@ class OmniLinkApp : Application() {
     val pairingRequest = MutableStateFlow<PairingRequestUi?>(null)
     /** Progress or the latest problem, shown under the device lists. */
     val status = MutableStateFlow<String?>(null)
+    private val appearance by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
+    /** Meters drawn as the chameleon's tongue (4.8), or plain. */
+    val tongueMeters by lazy { MutableStateFlow(appearance.getBoolean("tongueMeters", true)) }
     val clipboard = Clipboard(this)
     val links = Links(this)
     val notifications = Notifications(this)
@@ -154,6 +157,12 @@ class OmniLinkApp : Application() {
         } else {
             forget(deviceId)
         }
+    }
+
+    fun setTongueMeters(on: Boolean) {
+        appearance.edit().putBoolean("tongueMeters", on).apply()
+        tongueMeters.value = on
+        agents.updateWidget()
     }
 
     fun setClipboardSync(deviceId: String, enabled: Boolean) {

@@ -214,17 +214,13 @@ Item {
             onClicked: daemon.cancelTransfer(page.phone.id)
           }
         }
-        Rectangle {
+        TongueMeter {
           visible: page.sending
           Layout.fillWidth: true
-          implicitHeight: 3
-          color: theme.line
-          Rectangle {
-            width: page.transfer && page.transfer.total > 0
-              ? parent.width * page.transfer.done / page.transfer.total : 0
-            height: parent.height
-            color: theme.accent
-          }
+          implicitHeight: tongue ? 28 : 4
+          tongue: win.tongueMeters
+          fraction: page.transfer && page.transfer.total > 0 ? page.transfer.done / page.transfer.total : 0
+          color: theme.accent
         }
       }
       Mono {

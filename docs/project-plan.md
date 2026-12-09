@@ -1122,7 +1122,7 @@ line of it, so Reply is a button that opens that prompt.
         (needs explicit                                         
         authorization, like 3.8)                                
 
-  4.8   "Chameleon tongue" style  OmniLink's own look (not an   picked
+  4.8   "Chameleon tongue" style  OmniLink's own look (not an   done
         for usage and progress    Omarchy theme); a setting to  
         bars (agent limits,       turn it off                   
         transfers, battery): the                                

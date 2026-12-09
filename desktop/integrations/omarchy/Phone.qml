@@ -20,7 +20,8 @@ import "Transfers.js" as Transfers
 // a link, send the last screenshot, ring the phone). Everything comes from `omnilinkd status`, which must be on the
 // shell's PATH; `omarchy-shell omnilink.phone toggle` opens it too. While
 // files move either way (4.1), a thin line under the bar's mark fills up, and
-// the popup has the same with numbers.
+// the popup has the same with numbers. That line, the popup's and the battery's
+// are the chameleon's tongue (4.8) unless the widget's "tongueMeters" is off.
 //
 // Quickshell has no general D-Bus client, so `gdbus monitor` watches the
 // daemon's signals and its bus name coming and going; every line it prints
@@ -62,6 +63,8 @@ Panel {
   // File transfers running now, and all of them as one (null for none).
   property var transfers: ({})
   readonly property var transfer: Transfers.sum(transfers)
+
+  readonly property bool tongueMeters: setting("tongueMeters", true) !== false
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
@@ -300,7 +303,8 @@ Panel {
 
     // Under the content, so the bar's layout does not move. Omarchy marks an
     // open popup's widget with a line in the same place.
-    Meter {
+    TongueMeter {
+      tongue: root.tongueMeters
       visible: root.transfer !== null && !root.opened
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: parent.bottom
@@ -373,6 +377,16 @@ Panel {
           }
         }
 
+        TongueMeter {
+          visible: root.connected && root.phone.percentage !== null
+          tongue: root.tongueMeters
+          width: parent.width
+          height: Style.space(4)
+          fraction: visible ? root.phone.percentage / 100 : 0
+          low: visible && root.phone.percentage <= 15 && !root.phone.charging
+          color: low ? root.urgent : root.foreground
+        }
+
         Text {
           textFormat: Text.PlainText
           visible: text !== ""
@@ -414,9 +428,10 @@ Panel {
             label: root.transfer && root.transfer.count > 1 ? root.transfer.count + " file transfers" : "File transfer"
             value: root.transfer ? Transfers.describe(root.transfer) : ""
           }
-          Meter {
+          TongueMeter {
+            tongue: root.tongueMeters
             width: parent.width
-            height: Style.space(4)
+            height: Style.space(tongue ? 24 : 4)
             fraction: root.transfer ? root.transfer.fraction : 0
             color: root.foreground
           }
@@ -580,26 +595,6 @@ Panel {
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
       }
-    }
-  }
-
-  component Meter: Item {
-    id: meter
-    property real fraction: 0
-    property color color: Commons.Color.foreground
-
-    Rectangle {
-      anchors.fill: parent
-      radius: height / 2
-      color: meter.color
-      opacity: 0.25
-    }
-    Rectangle {
-      width: Math.max(height, parent.width * meter.fraction)
-      height: parent.height
-      radius: height / 2
-      color: meter.color
-      Behavior on width { NumberAnimation { duration: 200 } }
     }
   }
 

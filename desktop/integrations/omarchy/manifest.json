@@ -16,6 +16,17 @@
     "description": "Phone connection and battery, with a popup to pair a phone or send a link; hidden when nothing is paired",
     "category": "Status",
     "defaultSection": "right",
-    "allowMultiple": false
+    "allowMultiple": false,
+    "defaults": {
+      "tongueMeters": true
+    },
+    "schema": [
+      {
+        "key": "tongueMeters",
+        "type": "boolean",
+        "label": "Draw meters as the chameleon's tongue",
+        "defaultValue": true
+      }
+    ]
   }
 }

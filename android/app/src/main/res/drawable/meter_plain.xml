@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget's meter as a plain bar, as long as the image level (0 to 10000). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <solid android:color="#2A3430" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+    <item>
+        <scale android:scaleGravity="left" android:scaleWidth="100%">
+            <shape>
+                <solid android:color="#7CE3B6" />
+                <corners android:radius="2dp" />
+            </shape>
+        </scale>
+    </item>
+</layer-list>

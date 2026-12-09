@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 ColumnLayout {
@@ -52,6 +53,21 @@ ColumnLayout {
 
   Section { label: qsTr("appearance") }
   Card {
+    spacing: 12
+    RowLayout {
+      Layout.fillWidth: true
+      spacing: 12
+      Mono {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: qsTr("Draw meters as the chameleon's tongue")
+      }
+      Switch {
+        checked: win.tongueMeters
+        Accessible.name: qsTr("Draw meters as the chameleon's tongue")
+        onToggled: win.tongueMeters = checked
+      }
+    }
     Body {
       text: theme.omarchy ? qsTr("Colours and corners follow the current Omarchy theme.")
         : qsTr("OmniLink's own colours. On Omarchy they follow the current theme.")

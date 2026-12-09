@@ -67,17 +67,13 @@
                 android:textColor="#E6EDE9"
                 android:textSize="13sp" />
         </LinearLayout>
-        <ProgressBar
+        <ImageView
             android:id="@+id/bar0"
-            style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="4dp"
             android:layout_marginTop="4dp"
-            android:max="100"
-            android:maxHeight="4dp"
-            android:minHeight="4dp"
-            android:progressBackgroundTint="#2A3430"
-            android:progressTint="#7CE3B6" />
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY" />
     </LinearLayout>
 
     <LinearLayout
@@ -111,17 +107,13 @@
                 android:textColor="#E6EDE9"
                 android:textSize="13sp" />
         </LinearLayout>
-        <ProgressBar
+        <ImageView
             android:id="@+id/bar1"
-            style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="4dp"
             android:layout_marginTop="4dp"
-            android:max="100"
-            android:maxHeight="4dp"
-            android:minHeight="4dp"
-            android:progressBackgroundTint="#2A3430"
-            android:progressTint="#7CE3B6" />
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY" />
     </LinearLayout>
 
     <LinearLayout
@@ -155,17 +147,13 @@
                 android:textColor="#E6EDE9"
                 android:textSize="13sp" />
         </LinearLayout>
-        <ProgressBar
+        <ImageView
             android:id="@+id/bar2"
-            style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="4dp"
             android:layout_marginTop="4dp"
-            android:max="100"
-            android:maxHeight="4dp"
-            android:minHeight="4dp"
-            android:progressBackgroundTint="#2A3430"
-            android:progressTint="#7CE3B6" />
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY" />
     </LinearLayout>
 
     <LinearLayout
@@ -199,16 +187,12 @@
                 android:textColor="#E6EDE9"
                 android:textSize="13sp" />
         </LinearLayout>
-        <ProgressBar
+        <ImageView
             android:id="@+id/bar3"
-            style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
             android:layout_height="4dp"
             android:layout_marginTop="4dp"
-            android:max="100"
-            android:maxHeight="4dp"
-            android:minHeight="4dp"
-            android:progressBackgroundTint="#2A3430"
-            android:progressTint="#7CE3B6" />
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY" />
     </LinearLayout>
 </LinearLayout>
