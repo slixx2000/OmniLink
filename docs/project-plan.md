@@ -1148,7 +1148,7 @@ per-device authorization and visible indicator as 3.8.
   ---------------------------------------------------------------------------
   \#    Feature                   Omarchy hook                  Status
   ----- ------------------------- ----------------------------- -------------
-  5.1   Phone as webcam           V4L2 virtual camera           candidate
+  5.1   Phone as webcam           V4L2 virtual camera           done
 
   5.2   Phone as microphone       PipeWire source               building
 

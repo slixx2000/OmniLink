@@ -89,6 +89,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     FILES("files", R.drawable.ic_files, "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", R.drawable.ic_links, "Link sharing", "Open links on the other device.", false),
     FIND("find", R.drawable.ic_find_phone, "Find my phone", "The computer makes this phone ring.", false),
+    CAMERA("camera", R.drawable.ic_webcam, "Webcam", "This phone as the computer's camera.", false),
     MICROPHONE("microphone", R.drawable.ic_microphone, "Microphone", "This phone as the computer's microphone.", false),
     INPUT("input", R.drawable.ic_touchpad, "Remote input", "This phone as the computer's touchpad or presentation remote.", false),
     BATTERY("battery", R.drawable.ic_battery, "Battery", "This phone's battery level on the computer.", false);
@@ -99,7 +100,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         MEDIA -> device.mediaControl
         CALLS -> device.pauseForCalls
         AGENTS -> device.agentUsage
-        FILES, LINKS, FIND, BATTERY, MICROPHONE -> true
+        FILES, LINKS, FIND, BATTERY, MICROPHONE, CAMERA -> true
         // The computer allows it, not the phone: see forDevice.
         INPUT -> false
     }
@@ -110,13 +111,13 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         MEDIA -> app.setMediaControl(device.id, on)
         CALLS -> app.setPauseForCalls(device.id, on)
         AGENTS -> app.setAgentUsage(device.id, on)
-        FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE -> Unit
+        FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA -> Unit
     }
 
     /** One computer's status word and its colour, as the detail screen shows it. */
     fun forDevice(device: PairedDevice, access: Boolean, remoteAllowed: Boolean = false) = when {
         this == INPUT -> if (remoteAllowed) "allowed" to Mint else "not allowed" to Dim
-        this == MICROPHONE -> "starts from this phone" to Dim
+        this == MICROPHONE || this == CAMERA -> "starts from this phone" to Dim
         // Dim: not a choice, so it should not draw the eye like a switch the user turned on.
         !switchable -> "always on" to Dim
         this == CALLS && !Calls.supported -> "needs Android 12" to Dim
@@ -165,7 +166,7 @@ private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boo
     when {
         plugin == Plugin.INPUT && paired.isEmpty() -> Dot("no computer paired", Dim)
         plugin == Plugin.INPUT -> if (allowed == 0) Dot("allow it on the computer", Dim) else Dot("allowed by $allowed of ${paired.size}", Mint)
-        plugin == Plugin.MICROPHONE -> Dot("starts from this phone", Dim)
+        plugin == Plugin.MICROPHONE || plugin == Plugin.CAMERA -> Dot("starts from this phone", Dim)
         !plugin.switchable -> Dot("always on", Dim)
         plugin == Plugin.CALLS && !Calls.supported -> Dot("needs Android 12", Dim)
         paired.isEmpty() -> Dot("no computer paired", Dim)
@@ -242,7 +243,24 @@ fun PluginScreen(
                     "to Open on computer.",
             )
             Plugin.FIND -> FindSection(app)
-            Plugin.MICROPHONE -> MicrophoneSection(app)
+            Plugin.MICROPHONE -> CaptureSection(
+                app, app.microphone, "microphone",
+                "While it is on, apps on that computer can pick this phone as a microphone (\"<phone> (OmniLink)\"), and " +
+                    "the computer shows that it is on. It records only while you keep it on here; stop it here or on its " +
+                    "notification. The phone's own echo and noise cancelling applies, as in a call.",
+            )
+            Plugin.CAMERA -> {
+                val front by app.camera.front.collectAsState()
+                val streaming by app.camera.streaming.collectAsState()
+                Rows(listOf(Unit)) { ToggleRow("Front camera", "The one on the screen's side; off is the back camera.", front, streaming == null) { app.camera.front.value = it } }
+                CaptureSection(
+                    app, app.camera, "camera",
+                    "While it is on, apps on that computer can pick \"OmniLink\" as a camera, and the computer shows " +
+                        "that it is on. The picture stands the way you hold the phone when you start it: upright " +
+                        "gives portrait, sideways gives landscape (1280×720, 30 frames a second). The computer " +
+                        "needs the v4l2loopback module set up once (see the README).",
+                )
+            }
             Plugin.INPUT -> InputSection(app, onRemote)
             Plugin.BATTERY -> Explain(
                 "always on",
@@ -469,16 +487,16 @@ private fun FindSection(app: OmniLinkApp) {
     )
 }
 
-/** Start or stop the microphone for one connected computer at a time. */
+/** Start or stop a capture ([what]) for one connected computer at a time. */
 @Composable
-private fun MicrophoneSection(app: OmniLinkApp) {
+private fun CaptureSection(app: OmniLinkApp, capture: Capture, what: String, explanation: String) {
     val paired by app.paired.collectAsState()
     val states by app.linkStates.collectAsState()
-    val streaming by app.microphone.streaming.collectAsState()
-    val error by app.microphone.error.collectAsState()
+    val streaming by capture.streaming.collectAsState()
+    val error by capture.error.collectAsState()
     var asking by rememberSaveable { mutableStateOf<String?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        asking?.let { if (granted) app.microphone.start(it) }
+        asking?.let { if (granted) capture.start(it) }
         asking = null
     }
     SectionLabel("computers")
@@ -489,18 +507,18 @@ private fun MicrophoneSection(app: OmniLinkApp) {
             Column(Modifier.weight(1f)) {
                 Text(device.name, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    when { streaming == device.id -> "● microphone on"; connected -> "connected"; else -> "not connected" },
+                    when { streaming == device.id -> "● $what on"; connected -> "connected"; else -> "not connected" },
                     color = if (streaming == device.id) Mint else Dim,
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
             if (streaming == device.id) {
-                Button(onClick = app.microphone::stop, shape = MaterialTheme.shapes.small) { Text("Stop") }
+                Button(onClick = capture::stop, shape = MaterialTheme.shapes.small) { Text("Stop") }
             } else {
                 OutlinedButton(
                     onClick = {
-                        if (app.microphone.permitted()) app.microphone.start(device.id)
-                        else { asking = device.id; ask.launch(android.Manifest.permission.RECORD_AUDIO) }
+                        if (capture.permitted()) capture.start(device.id)
+                        else { asking = device.id; ask.launch(capture.permission) }
                     },
                     enabled = connected && streaming == null,
                     shape = MaterialTheme.shapes.small,
@@ -509,12 +527,7 @@ private fun MicrophoneSection(app: OmniLinkApp) {
         }
     }
     error?.let { Text(it, color = Coral, style = MaterialTheme.typography.bodySmall) }
-    Explain(
-        "how it works",
-        "While it is on, apps on that computer can pick this phone as a microphone (\"<phone> (OmniLink)\"), and the " +
-            "computer shows that it is on. It records only while you keep it on here; stop it here or on its " +
-            "notification. The phone's own echo and noise cancelling applies, as in a call.",
-    )
+    Explain("how it works", explanation)
 }
 
 /** Send, where received files go, and what is moving now. */
