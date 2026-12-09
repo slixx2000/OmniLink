@@ -19,5 +19,6 @@
         <file>Section.qml</file>
         <file>SettingsPage.qml</file>
         <file>StoppedPage.qml</file>
+        <file alias="TongueMeter.qml">../../integrations/omarchy/TongueMeter.qml</file>
     </qresource>
 </RCC>

@@ -131,17 +131,15 @@ ColumnLayout {
           font.bold: true
         }
         // A small gauge under the number.
-        Rectangle {
+        TongueMeter {
           Layout.alignment: Qt.AlignRight
           Layout.topMargin: 2
           implicitWidth: 56
-          implicitHeight: 3
-          color: theme.line
-          Rectangle {
-            width: parent.width * card.modelData.percent / 100
-            height: parent.height
-            color: card.modelData.percent <= 15 && !card.modelData.charging ? theme.error : theme.text
-          }
+          implicitHeight: 4
+          tongue: win.tongueMeters
+          fraction: card.modelData.percent / 100
+          low: card.modelData.percent <= 15 && !card.modelData.charging
+          color: low ? theme.error : theme.text
         }
         Mono {
           Layout.alignment: Qt.AlignRight

@@ -21,7 +21,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +54,7 @@ import dev.omnilink.ui.Dot
 import dev.omnilink.ui.Field
 import dev.omnilink.ui.Line
 import dev.omnilink.ui.Mark
+import dev.omnilink.ui.Meter
 import dev.omnilink.ui.Mint
 import dev.omnilink.ui.NavRow
 import dev.omnilink.ui.Page
@@ -299,6 +299,7 @@ private fun MediaSection(app: OmniLinkApp) {
 private fun AgentsSection(app: OmniLinkApp) {
     val paired by app.paired.collectAsState()
     val usage by app.agents.usage.collectAsState()
+    val tongue by app.tongueMeters.collectAsState()
     // Relative times ("updated 5 min ago", "resets in 2h") move on while the screen is open.
     val now by produceState(System.currentTimeMillis() / 1000) {
         while (true) {
@@ -313,7 +314,7 @@ private fun AgentsSection(app: OmniLinkApp) {
             received == null -> Text("Waiting for ${device.name} to send its agents' usage.", color = Dim, style = MaterialTheme.typography.bodyMedium)
             received.usage.agentsCount == 0 -> Text("${device.name} has no agent usage to show.", color = Dim, style = MaterialTheme.typography.bodyMedium)
         }
-        received?.usage?.agentsList?.forEach { agent -> AgentCard(agent, received.at / 1000, now) }
+        received?.usage?.agentsList?.forEach { agent -> AgentCard(agent, received.at / 1000, now, tongue) }
     }
     AgentTaskSection(app)
     Explain(
@@ -384,7 +385,7 @@ private fun AgentTaskSection(app: OmniLinkApp) {
 }
 
 @Composable
-private fun AgentCard(agent: Agent, receivedAt: Long, now: Long) {
+private fun AgentCard(agent: Agent, receivedAt: Long, now: Long, tongue: Boolean) {
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -397,13 +398,7 @@ private fun AgentCard(agent: Agent, receivedAt: Long, now: Long) {
                         Text(limit.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${percent(limit.used)}%", style = MaterialTheme.typography.labelMedium)
                     }
-                    LinearProgressIndicator(
-                        progress = { limit.used.coerceIn(0f, 1f) },
-                        Modifier.fillMaxWidth(),
-                        color = if (limit.used >= 0.9f) Amber else Mint,
-                        trackColor = Line,
-                        drawStopIndicator = {},
-                    )
+                    Meter(limit.used, tongue, low = limit.used >= 0.9f)
                     listOfNotNull(resetsIn(limit.resetsAt, now), pace(limit, now)?.label).takeIf { it.isNotEmpty() }?.let {
                         Text(it.joinToString(" · "), color = Dim, style = MaterialTheme.typography.labelSmall)
                     }
@@ -519,6 +514,7 @@ private fun FilesSection(app: OmniLinkApp) {
 @Composable
 fun TransferList(app: OmniLinkApp) {
     val active by app.files.active.collectAsState()
+    val tongue by app.tongueMeters.collectAsState()
     if (active.isEmpty()) return
     SectionLabel("transfers")
     Rows(active.values.toList()) { shown ->
@@ -539,11 +535,7 @@ fun TransferList(app: OmniLinkApp) {
                 }
                 TextButton(onClick = { app.files.cancel(shown.deviceId, p.transferId) }) { Text("cancel") }
             }
-            if (measured) {
-                LinearProgressIndicator(progress = { permille(p) / 1000f }, Modifier.fillMaxWidth(), color = Violet, trackColor = Line)
-            } else {
-                LinearProgressIndicator(Modifier.fillMaxWidth(), color = Violet, trackColor = Line)
-            }
+            Meter(if (measured) permille(p) / 1000f else null, tongue)
         }
     }
 }
@@ -640,9 +632,14 @@ fun ExcludedScreen(notifications: Notifications, back: @Composable () -> Unit) {
 fun SettingsScreen(app: OmniLinkApp, menu: @Composable () -> Unit) {
     // The key store is slow on first use, so the id is read off the main thread.
     val id by produceState<String?>(null) { value = withContext(Dispatchers.IO) { runCatching { app.deviceId }.getOrNull() } }
+    val tongue by app.tongueMeters.collectAsState()
     Page("Settings", menu) {
         SectionLabel("notification access")
         AccessCard(app)
+        SectionLabel("appearance")
+        Card {
+            ToggleRow("Chameleon meters", "Draws progress and usage as the chameleon's tongue, here and in the widget.", tongue, onChange = app::setTongueMeters)
+        }
         SectionLabel("this phone")
         Card {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

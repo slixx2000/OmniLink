@@ -104,7 +104,8 @@ class Agents(private val app: OmniLinkApp) {
             views.setTextViewText(value, shown.value)
             views.setTextColor(value, if (shown.stale) DIM else PAPER)
             views.setViewVisibility(bar, if (shown.percent == null) View.GONE else View.VISIBLE)
-            views.setProgressBar(bar, 100, shown.percent ?: 0, false)
+            views.setImageViewResource(bar, if (app.tongueMeters.value) R.drawable.meter_tongue else R.drawable.meter_plain)
+            views.setInt(bar, "setImageLevel", (shown.percent ?: 0) * 100)
         }
         views.setViewVisibility(R.id.empty, if (rows.isEmpty()) View.VISIBLE else View.GONE)
         val latest = usage.value.filterKeys { id -> app.paired.value.any { it.id == id } }.values.maxOfOrNull { it.at }

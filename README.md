@@ -26,7 +26,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next, in order: chameleon-tongue meters (4.8) and the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+Picked next: the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 
@@ -147,7 +147,7 @@ Keys: `1`–`5` switch pages, `Esc` goes back (and rejects a pairing prompt), `?
 
 ## Phone status in the Omarchy bar
 
-`desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows OmniLink's chameleon and the connected phone's battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. A click opens a popup in Omarchy's style with the phone's state, battery and clipboard sync, and three actions: **Pair a phone**, **Send a link** (type or paste a link, Enter sends it to the phone) and **Send screenshot** (the newest one). `omarchy-shell omnilink.phone toggle` opens it from a script or key binding. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
+`desktop/integrations/omarchy` is an Omarchy shell plugin (`omnilink.phone`) that shows OmniLink's chameleon and the connected phone's battery in the bar, dims it while the phone is out of reach, and hides it when the daemon is not running or nothing is paired. A click opens a popup in Omarchy's style with the phone's state, battery and clipboard sync, and three actions: **Pair a phone**, **Send a link** (type or paste a link, Enter sends it to the phone) and **Send screenshot** (the newest one). Battery and transfer meters are drawn as the chameleon's tongue; the widget's `tongueMeters` setting (`"tongueMeters": false` in its `shell.json` entry) makes them plain bars, as the switches under Settings do in the desktop and phone apps. `omarchy-shell omnilink.phone toggle` opens it from a script or key binding. It runs `omnilinkd status`, so the binary must be on the shell's `PATH` (`~/.local/bin` is):
 
 ```bash
 cd desktop && cargo build

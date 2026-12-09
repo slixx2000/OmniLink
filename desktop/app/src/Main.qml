@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -24,6 +25,14 @@ ApplicationWindow {
   property string page: "phones"
   property string phoneId: ""
   property bool helpVisible: false
+  property alias tongueMeters: settings.tongueMeters
+
+  // This window's own settings; everything else is the daemon's.
+  Settings {
+    id: settings
+    location: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/omnilink/app.conf"
+    property bool tongueMeters: true
+  }
 
   readonly property var pages: [
     { key: "phones", icon: "phones", label: qsTr("Phones") },
