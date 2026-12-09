@@ -68,7 +68,8 @@ Panel {
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
-  readonly property color dim: Qt.darker(foreground, 1.4)
+  // Not Qt.darker, which makes a light theme's dark text stronger.
+  readonly property color dim: Qt.alpha(foreground, 0.7)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   // Popup state: the keyboard cursor over the four actions, the link field,

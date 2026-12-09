@@ -1096,7 +1096,7 @@ line of it, so Reply is a button that opens that prompt.
   4.3   Launcher actions: pair,   Depends on unchecked item in  done     
         send, ring                20.1                          
 
-  4.4   Follow the live theme in  Theme tokens                  picked
+  4.4   Follow the live theme in  Theme tokens                  done
         the Qt Quick app and bar  (`docs/theming.md`)           
         widget                                                  
 

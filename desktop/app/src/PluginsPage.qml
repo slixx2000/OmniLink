@@ -75,7 +75,7 @@ ColumnLayout {
             Mono {
               Layout.topMargin: 2
               text: (modelData.on ? "● " : "○ ") + modelData.state
-              color: modelData.on ? theme.accent : theme.dim
+              color: modelData.on ? theme.accentText : theme.dim
               font.pixelSize: 12
             }
           }

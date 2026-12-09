@@ -18,6 +18,7 @@ class Theme : public QObject {
     Q_PROPERTY(QString text READ text NOTIFY changed)
     Q_PROPERTY(QString dim READ dim NOTIFY changed)
     Q_PROPERTY(QString accent READ accent NOTIFY changed)
+    Q_PROPERTY(QString accentText READ accentText NOTIFY changed)
     Q_PROPERTY(QString accentForeground READ accentForeground NOTIFY changed)
     Q_PROPERTY(QString highlight READ highlight NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
@@ -36,11 +37,13 @@ public:
     QString text() const { return m_text; }
     QString dim() const;
     QString accent() const { return m_accent; }
+    // The accent for text; `accent` itself is for fills.
+    QString accentText() const { return readable(m_accent); }
     QString accentForeground() const;
     // OmniLink's violet, used sparingly (the selected page); Omarchy themes
     // have no such role, so there it is the text colour.
     QString highlight() const { return m_omarchy ? m_text : QStringLiteral("#8b6cff"); }
-    QString error() const { return m_error; }
+    QString error() const { return readable(m_error); }
     QString mono() const;
     int radius() const { return m_radius; }
 
@@ -48,6 +51,7 @@ signals:
     void changed();
 
 private:
+    QString readable(const QString &color) const;
     void reload();
     void refreshRounding();
 
