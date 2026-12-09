@@ -99,6 +99,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.omnilink.net.LinkState
+import dev.omnilink.net.PairingInvite
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import dev.omnilink.ui.AsciiMark
 import dev.omnilink.ui.BackButton
 import dev.omnilink.ui.Card
@@ -390,7 +393,7 @@ private fun Steps() {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionLabel("pair your first computer")
         Step("1", startPairing("On the computer, open ", " from the launcher, or run "))
-        Step("2", AnnotatedString("Pick it under Nearby, or connect by its address."))
+        Step("2", AnnotatedString("Scan its QR code, pick it under Nearby, or connect by its address."))
         Step("3", AnnotatedString("Accept only if both screens show the same code."))
     }
 }
@@ -554,8 +557,28 @@ private fun PairSources(app: OmniLinkApp) {
         val (host, port) = parseAddress(address)
         app.connect(host, port)
     }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val text = result.contents ?: return@rememberLauncherForActivityResult // cancelled
+        val invite = PairingInvite.parse(text)
+        if (invite == null) app.status.value = "That is not an OmniLink QR code"
+        else app.connect(invite.hosts, invite.port, invite.id)
+    }
     // Once the keyboard is up, scroll so the Connect button sits above it, not just the field.
     LaunchedEffect(focused, imeVisible) { if (focused && imeVisible) keepVisible.bringIntoView() }
+
+    OutlinedButton(
+        onClick = {
+            scan.launch(
+                ScanOptions()
+                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                    .setPrompt("Scan the QR code on the computer's Pair a phone screen")
+                    .setBeepEnabled(false)
+                    .setOrientationLocked(false),
+            )
+        },
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+    ) { Text("Scan QR code") }
 
     SectionLabel("nearby")
     Card {
@@ -564,7 +587,7 @@ private fun PairSources(app: OmniLinkApp) {
             if (unpaired.isEmpty()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("> searching this network" + cursor(), color = Mint, style = MaterialTheme.typography.labelLarge)
-                    Text("Not showing up? The network may block discovery; use the address below.", color = Dim, style = MaterialTheme.typography.bodySmall)
+                    Text("Not showing up? The network may block discovery; scan the QR code or use the address below.", color = Dim, style = MaterialTheme.typography.bodySmall)
                 }
             }
             unpaired.forEachIndexed { i, found ->

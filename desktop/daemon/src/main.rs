@@ -5,7 +5,7 @@ use omnilinkd::{
     find,
     identity::Identity,
     link, media, notifications,
-    pairing::Prompt,
+    pairing::{self, Prompt},
     registry::Registry,
     server::{self, Approver, Daemon, PAIRING_WINDOW},
     status,
@@ -116,9 +116,9 @@ fn terminal_approver() -> Approver {
     })
 }
 
-/// The global IPv4 addresses of this computer, with their interfaces, from
+/// The global IPv4 addresses of this computer and their interfaces, from
 /// `ip` (iproute2). Empty if it is not installed.
-fn ipv4_addresses() -> Vec<String> {
+fn ipv4_addresses() -> Vec<(String, String)> {
     let output = std::process::Command::new("ip")
         .args(["-o", "-4", "addr", "show", "scope", "global"])
         .output();
@@ -133,7 +133,7 @@ fn ipv4_addresses() -> Vec<String> {
             let interface = words.next()?;
             let address = words.skip_while(|w| *w != "inet").nth(1)?;
             let address = address.split('/').next()?;
-            Some(format!("{address} ({interface})"))
+            Some((address.to_string(), interface.to_string()))
         })
         .collect()
 }
@@ -144,15 +144,31 @@ async fn pair_cli(port: u16) -> Result<ExitCode> {
     let bus = zbus::Connection::session()
         .await
         .context("no D-Bus session bus; is the daemon running?")?;
+    let id: String = dbus::property(&bus, "Id")
+        .await
+        .context("is the daemon running?")?;
     let started = || {
         let minutes = PAIRING_WINDOW.as_secs() / 60;
         println!("Pairing mode is on for {minutes} minutes, or until a phone pairs.");
-        println!("On the phone, open OmniLink and tap Pair next to this computer.");
         let addresses = ipv4_addresses();
+        let hosts: Vec<String> = addresses.iter().map(|(a, _)| a.clone()).collect();
+        // Black on white whatever the terminal's colours; nothing if qrencode is missing.
+        let qr = std::process::Command::new("qrencode")
+            .args(["-t", "ANSIUTF8", "-m", "2"])
+            .arg(pairing::invite_uri(&id, &hosts, port))
+            .output();
+        match qr {
+            Ok(qr) if qr.status.success() && !hosts.is_empty() => {
+                println!("On the phone, open OmniLink, tap Scan QR code and scan this:");
+                print!("{}", String::from_utf8_lossy(&qr.stdout));
+                println!("Or tap Pair next to this computer under Nearby.");
+            }
+            _ => println!("On the phone, open OmniLink and tap Pair next to this computer."),
+        }
         if !addresses.is_empty() {
             println!("If it is not listed, connect by address (port {port}):");
-            for address in addresses {
-                println!("  {address}");
+            for (address, interface) in addresses {
+                println!("  {address} ({interface})");
             }
         }
         println!("Then confirm the code in the notification on this computer.");

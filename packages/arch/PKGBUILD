@@ -13,7 +13,8 @@ url='https://github.com/slixx2000/OmniLink'
 license=(custom)
 depends=(qt6-base qt6-declarative dbus libnotify wl-clipboard xdg-utils)
 makedepends=(cargo cmake git protobuf)
-optdepends=('omarchy: bar widget, menu and keybindings')
+optdepends=('omarchy: bar widget, menu and keybindings'
+            'qrencode: pairing QR code')
 provides=(omnilink)
 conflicts=(omnilink)
 options=(!lto !debug)

@@ -1,4 +1,5 @@
 // Run through bin/test, which gives them a private session bus.
+#include <QStandardPaths>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusContext>
@@ -136,6 +137,12 @@ class OmniLinkTests : public QObject {
     Q_OBJECT
 
 private slots:
+    // The same string as the daemon's and the phone's tests.
+    void inviteUri() {
+        QCOMPARE(Daemon::inviteUri("ab12", {"192.168.1.5", "10.0.0.2"}, 47821),
+                 QString("omnilink://pair?id=ab12&port=47821&hosts=192.168.1.5,10.0.0.2"));
+    }
+
     void daemonClient() {
         Daemon daemon;
         QVERIFY(!daemon.running());
@@ -146,6 +153,9 @@ private slots:
         QTRY_VERIFY(daemon.running());
         QCOMPARE(daemon.name(), QString("desk"));
         QCOMPARE(daemon.id(), QString("0123456789abcdef"));
+        // The pairing QR code, where qrencode and an address exist (not in CI).
+        if (!QStandardPaths::findExecutable("qrencode").isEmpty() && !daemon.addresses().isEmpty())
+            QVERIFY(daemon.pairingQr().startsWith("data:image/png;base64,"));
         QCOMPARE(daemon.phones().size(), 2);
         auto pixel = daemon.phones()[0].toMap();
         QCOMPARE(pixel["name"].toString(), QString("Pixel"));

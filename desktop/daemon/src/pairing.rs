@@ -176,9 +176,29 @@ async fn read_confirm<R: AsyncRead + Unpin>(reader: &mut R) -> Result<bool> {
     Ok(theirs.confirmed)
 }
 
+/// What the pairing QR code holds: this computer's device id (the phone
+/// checks the certificate it meets against it), its port and addresses.
+/// The phone's `PairingInvite.parse` reads it.
+pub fn invite_uri(id: &str, hosts: &[String], port: u16) -> String {
+    format!(
+        "omnilink://pair?id={id}&port={port}&hosts={}",
+        hosts.join(",")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same string is parsed in PairingTest.kt and built in the app's tests.
+    #[test]
+    fn invite_uri_matches_the_phone() {
+        let hosts = ["192.168.1.5".to_string(), "10.0.0.2".to_string()];
+        assert_eq!(
+            invite_uri("ab12", &hosts, 47821),
+            "omnilink://pair?id=ab12&port=47821&hosts=192.168.1.5,10.0.0.2"
+        );
+    }
 
     /// The same vector is asserted in the Android tests (PairingTest.kt).
     #[test]

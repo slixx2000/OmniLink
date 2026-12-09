@@ -15,6 +15,7 @@ import dev.omnilink.protocol.v1.DeviceInfo
 import dev.omnilink.protocol.v1.DeviceType
 import dev.omnilink.protocol.v1.Revoke
 import dev.omnilink.protocol.v1.deviceInfo
+import java.io.IOException
 import java.net.InetSocketAddress
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -108,10 +109,30 @@ class OmniLinkApp : Application() {
      * Connects to a device by address. A device that is not yet paired is
      * paired first, which asks the user to compare codes.
      */
-    fun connect(host: String, port: Int) = scope.launch {
+    fun connect(host: String, port: Int) = connect(listOf(host), port, null)
+
+    /**
+     * Tries [hosts] in order (a QR code lists every address of the computer).
+     * With [expectedId], from a QR code, any other computer is refused.
+     */
+    fun connect(hosts: List<String>, port: Int, expectedId: String?) = scope.launch {
+        var host = hosts.first()
         try {
-            status.value = "Connecting to $host…"
-            val peerId = OlpConnection.connect(identity, own, trust, host, port).use { connection ->
+            val opened = hosts.withIndex().firstNotNullOf { (i, candidate) ->
+                host = candidate
+                status.value = "Connecting to $candidate…"
+                try {
+                    OlpConnection.connect(identity, own, trust, candidate, port, if (hosts.size > 1) 3_000 else 10_000)
+                } catch (e: IOException) {
+                    if (i == hosts.lastIndex) throw e
+                    null
+                }
+            }
+            val peerId = opened.use { connection ->
+                if (expectedId != null && connection.peerId != expectedId) {
+                    status.value = "That is not the computer in the QR code"
+                    return@launch
+                }
                 if (!trust.isTrusted(connection.peerId)) {
                     val paired = connection.pair { prompt ->
                         val answer = CompletableDeferred<Boolean>()

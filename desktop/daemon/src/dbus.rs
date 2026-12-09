@@ -589,13 +589,18 @@ async fn pairing_changed(bus: &zbus::Connection) -> zbus::Result<()> {
     api.get().await.pairing_changed(api.signal_emitter()).await
 }
 
-async fn pairing_property(bus: &zbus::Connection) -> Result<bool> {
+/// A property of the running daemon on `bus`.
+pub async fn property<T>(bus: &zbus::Connection, name: &str) -> Result<T>
+where
+    T: TryFrom<zbus::OwnedVariant>,
+    anyhow::Error: From<T::Error>,
+{
     let props = Some("org.freedesktop.DBus.Properties");
     let reply = bus
-        .call_method(Some(NAME), PATH, props, "Get", &(INTERFACE, "Pairing"))
+        .call_method(Some(NAME), PATH, props, "Get", &(INTERFACE, name))
         .await?;
     let value: zbus::OwnedVariant = reply.body().deserialize()?;
-    Ok(bool::try_from(value)?)
+    Ok(T::try_from(value)?)
 }
 
 /// `omnilinkd pair`: turns pairing mode on in the running daemon on `bus`,
@@ -613,7 +618,7 @@ pub async fn pair(bus: &zbus::Connection, started: impl FnOnce()) -> Result<Opti
     loop {
         let Ok(next) = tokio::time::timeout(Duration::from_secs(5), signals.next()).await else {
             // Quiet for a while: is the daemon still there, still pairing?
-            if !pairing_property(bus)
+            if !property::<bool>(bus, "Pairing")
                 .await
                 .context("the daemon went away")?
             {
