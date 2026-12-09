@@ -150,7 +150,7 @@ class MainActivity : ComponentActivity() {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         // Not after a restore: the intent would take the user back there on every rotation.
-        if (savedInstanceState == null) requested.value = intent.getStringExtra(EXTRA_ROUTE)
+        if (savedInstanceState == null) opened(intent)
         setContent {
             OmniLinkTheme {
                 Surface(Modifier.fillMaxSize()) { App(app, requested) }
@@ -163,7 +163,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        requested.value = intent.getStringExtra(EXTRA_ROUTE)
+        opened(intent)
+    }
+
+    /** A route from the widget or a notification, or a pairing QR code from the camera app. */
+    private fun opened(intent: Intent) {
+        val invite = intent.dataString?.let(PairingInvite::parse)
+        if (invite != null) (application as OmniLinkApp).invite.value = invite
+        requested.value = if (invite != null) PAIR else intent.getStringExtra(EXTRA_ROUTE)
     }
 
     /** Set while the presentation remote is in front and allowed: the volume keys go to it instead. */
@@ -579,6 +586,20 @@ private fun PairSources(app: OmniLinkApp) {
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.small,
     ) { Text("Scan QR code") }
+
+    // From the camera app, so any page could have sent it: connect only on a tap.
+    app.invite.collectAsState().value?.let { invite ->
+        Card {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("> scanned QR code", color = Mint, style = MaterialTheme.typography.labelLarge)
+                Text("Pair with the computer at ${invite.hosts.joinToString(", ")}?", style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { app.invite.value = null; app.connect(invite.hosts, invite.port, invite.id) }, shape = MaterialTheme.shapes.small) { Text("Connect") }
+                    TextButton(onClick = { app.invite.value = null }) { Text("Dismiss") }
+                }
+            }
+        }
+    }
 
     SectionLabel("nearby")
     Card {
