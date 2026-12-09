@@ -92,6 +92,8 @@ pub trait Desktop: Send + Sync {
     fn download_dir(&self) -> PathBuf;
     /// Where screenshots are saved (`files::screenshot_dir` for real).
     fn screenshot_dir(&self) -> PathBuf;
+    /// Where photos from the phone are saved (`files::photo_dir` for real).
+    fn photo_dir(&self) -> PathBuf;
     /// Takes a notification we closed off the screen where closing is not
     /// enough (`Wayland` on Omarchy). Nothing by default.
     fn dismiss_notification<'a>(&'a self, _summary: &'a str) -> Pending<'a, ()> {
@@ -421,6 +423,10 @@ impl Desktop for Wayland {
 
     fn screenshot_dir(&self) -> PathBuf {
         crate::files::screenshot_dir()
+    }
+
+    fn photo_dir(&self) -> PathBuf {
+        crate::files::photo_dir()
     }
 
     /// Omarchy's notification server leaves a card on screen when its sender

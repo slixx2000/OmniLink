@@ -201,7 +201,10 @@ pub async fn offered(
         return resume(daemon, &key, request_id).await;
     }
 
-    let dir = daemon.desktop.download_dir();
+    let dir = match offer.photo {
+        true => daemon.desktop.photo_dir(),
+        false => daemon.desktop.download_dir(),
+    };
     let name = offer.name.clone();
     let size = offer.size;
     let prepared = tokio::task::spawn_blocking(move || prepare(&dir, &name, size)).await?;
@@ -992,6 +995,14 @@ pub fn download_dir() -> PathBuf {
     user_dir("XDG_DOWNLOAD_DIR").unwrap_or_else(|| home().join("Downloads"))
 }
 
+/// Where photos the phone takes go (feature 5.4): `OmniLink` in the XDG
+/// pictures folder.
+pub fn photo_dir() -> PathBuf {
+    user_dir("XDG_PICTURES_DIR")
+        .unwrap_or_else(|| home().join("Pictures"))
+        .join("OmniLink")
+}
+
 /// Where screenshots are saved: `$OMASNAP_SCREENSHOT_DIR`, else
 /// `$OMARCHY_SCREENSHOT_DIR` (both as Omarchy's screenshot command reads
 /// them), else `Screenshots` in the XDG pictures folder (omasnap's default).
@@ -1137,6 +1148,7 @@ async fn offer(daemon: Arc<Daemon>, key: Key, token: u64, file: File) {
             // ponytail: none; the phone guesses from the name. Add a guess if
             // a phone ever needs it.
             mime_type: String::new(),
+            photo: false,
         };
         let envelope = wire::pack(&daemon.identity.device_id, "", &offer);
         // Offered before it is queued, so even an instant answer finds it.

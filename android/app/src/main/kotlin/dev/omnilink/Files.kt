@@ -107,9 +107,20 @@ class Files(private val app: OmniLinkApp) {
         }
     }
 
+    /**
+     * Sends a photo the camera just took to [deviceId] if it is connected (feature 5.4), quietly: its transfer
+     * notification shows it. Blocking. False if not connected.
+     */
+    fun sendPhoto(uri: Uri, deviceId: String): Boolean {
+        val transfer = transfers[deviceId] ?: return false
+        if (deviceId !in connected()) return false
+        transfer.send(open(uri, photo = true))
+        return true
+    }
+
     fun cancel(deviceId: String, transferId: String) = transfers[deviceId]?.cancel(transferId)
 
-    private fun open(uri: Uri): FileSource {
+    private fun open(uri: Uri, photo: Boolean = false): FileSource {
         val resolver = app.contentResolver
         val name = runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -120,7 +131,7 @@ class Files(private val app: OmniLinkApp) {
             pfd.close()
             throw IOException("it is a stream, not a file")
         }
-        return ContentSource(safeName(name), resolver.getType(uri).orEmpty(), pfd)
+        return ContentSource(safeName(name), resolver.getType(uri).orEmpty(), pfd, photo)
     }
 
     private fun name(deviceId: String) = app.paired.value.find { it.id == deviceId }?.name ?: "computer"
@@ -225,7 +236,12 @@ fun progressText(context: Context, p: Progress) =
     "${Formatter.formatShortFileSize(context, p.bytes)} of ${Formatter.formatShortFileSize(context, p.size)}"
 
 /** A file another app handed over, held open by [pfd]; each read gets its own descriptor. */
-private class ContentSource(override val name: String, override val mimeType: String, private val pfd: ParcelFileDescriptor) : FileSource {
+private class ContentSource(
+    override val name: String,
+    override val mimeType: String,
+    private val pfd: ParcelFileDescriptor,
+    override val photo: Boolean = false,
+) : FileSource {
     override fun open(offset: Long): InputStream =
         ParcelFileDescriptor.AutoCloseInputStream(pfd.dup()).also { it.channel.position(offset) }
 

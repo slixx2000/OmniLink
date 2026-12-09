@@ -45,6 +45,9 @@ message FileOffer {
   bytes sha256 = 4;
   // Best guess, may be empty.
   string mime_type = 5;
+  // A photo the phone just took (feature 5.4). The desktop saves these in
+  // its own photo folder rather than with other downloads.
+  bool photo = 6;
 }
 
 message FileResponse {

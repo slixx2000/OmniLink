@@ -174,6 +174,10 @@ impl Desktop for FakeDesktop {
         self.screenshots.clone()
     }
 
+    fn photo_dir(&self) -> PathBuf {
+        self.downloads.with_file_name("Photos")
+    }
+
     fn can_ask(&self) -> bool {
         !self.no_ask.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1656,6 +1660,7 @@ fn offer(id: &str, name: &str, data: &[u8]) -> v1::FileOffer {
         size: data.len() as u64,
         sha256: sha256(data),
         mime_type: String::new(),
+        photo: false,
     }
 }
 
@@ -1829,6 +1834,25 @@ async fn file_from_phone_is_saved() {
     assert!(!response.accepted);
     assert_eq!(response.reason, "not enough space");
     assert_eq!(listing(&fake.downloads), ["photo.jpg"]);
+}
+
+#[tokio::test]
+async fn photo_from_phone_goes_to_the_photo_folder() {
+    let (_desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let data = bytes(50_000);
+    let photo = v1::FileOffer {
+        photo: true,
+        ..offer("p1", "IMG_0001.jpg", &data)
+    };
+    phone.conn.send(&photo).await.unwrap();
+    assert!(phone.receive::<v1::FileResponse>().await.accepted);
+    upload(&phone, addr, "p1", &data, 0).await;
+    assert!(phone.receive::<v1::FileDone>().await.ok);
+    let photos = fake.downloads.with_file_name("Photos");
+    assert_eq!(listing(&photos), ["IMG_0001.jpg"]);
+    assert_eq!(std::fs::read(photos.join("IMG_0001.jpg")).unwrap(), data);
+    assert!(listing(&fake.downloads).is_empty());
 }
 
 #[tokio::test]

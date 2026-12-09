@@ -1155,6 +1155,13 @@ per-device authorization and visible indicator as 3.8.
   5.3   SMS and call handling     Notifications, menu           candidate
         from desktop (new; not in                               
         the original scope)                                     
+
+  5.4   Send new photos to the    Pictures/OmniLink             building
+        desktop as they are taken
+        (new)                    
+
+  5.5   Browse the phone's photos Desktop app                   candidate
+        from the desktop (new)   
   ---------------------------------------------------------------------------
 
 **Phase 6 (after the core is stable) --- third-party plugins**
