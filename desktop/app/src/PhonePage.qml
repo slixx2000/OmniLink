@@ -40,6 +40,22 @@ Item {
     readonly property bool connected: !!phone && phone.connected
     property string linkError: ""
     property string linkSent: ""
+    property bool smsSending: false
+    property string smsError: ""
+    property string smsSent: ""
+
+    Connections {
+      target: daemon
+      function onSmsEnded(id, error) {
+        if (!page.phone || id !== page.phone.id) return
+        page.smsSending = false
+        page.smsError = error
+        if (error === "") {
+          page.smsSent = qsTr("Sent from %1.").arg(page.phone.name)
+          smsText.text = ""
+        }
+      }
+    }
     property string fileError: ""
     property string ringError: ""
     property string remoteError: ""
@@ -177,6 +193,60 @@ Item {
         lineIcon: "photos"
         text: qsTr("Browse photos")
         onClicked: win.page = "photos"
+      }
+    }
+
+    Section { label: qsTr("send an SMS") }
+    Card {
+      spacing: 12
+      Body {
+        text: page.connected
+          ? qsTr("The phone sends it, once you allowed this computer under Plugins, SMS in the phone app. Replies arrive as phone notifications.")
+          : qsTr("The phone needs to be connected to send an SMS.")
+      }
+      TextField {
+        id: smsNumber
+        Layout.fillWidth: true
+        enabled: page.connected && !page.smsSending
+        placeholderText: qsTr("Number (+1 555 0100)")
+        font.family: theme.mono
+        inputMethodHints: Qt.ImhDialableCharactersOnly
+        onTextChanged: page.smsError = ""
+      }
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        TextField {
+          id: smsText
+          Layout.fillWidth: true
+          enabled: page.connected && !page.smsSending
+          placeholderText: qsTr("Message")
+          maximumLength: 1600
+          onAccepted: sendSms.clicked()
+          onTextChanged: page.smsError = ""
+        }
+        CommandButton {
+          id: sendSms
+          Layout.preferredHeight: smsText.height
+          Layout.preferredWidth: 96
+          enabled: page.connected && !page.smsSending && smsNumber.text.trim() !== "" && smsText.text.trim() !== ""
+          text: page.smsSending ? qsTr("Sending…") : qsTr("Send")
+          onClicked: {
+            if (!enabled) return
+            page.smsSending = true
+            page.smsError = ""
+            page.smsSent = ""
+            daemon.sendSms(page.phone.id, smsNumber.text, smsText.text)
+          }
+        }
+      }
+      Mono {
+        visible: text !== ""
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: page.smsError !== "" ? page.smsError : page.smsSent
+        color: page.smsError !== "" ? theme.error : theme.dim
+        font.pixelSize: 13
       }
     }
 

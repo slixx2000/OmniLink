@@ -267,6 +267,8 @@ data class Posted(
     /** The latest thing in it is the user's own message: they have just replied, here or from a desktop. */
     val answered: Boolean = false,
     val channel: String = "",
+    /** Notification.category; "call" for a dialer's incoming or ongoing call (feature 5.3). */
+    val category: String = "",
 )
 
 /**
@@ -305,17 +307,20 @@ fun StatusBarNotification.toPosted(): Posted {
         answered = if (last != null) last.senderPerson == null
         else !extras.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY).isNullOrEmpty(),
         channel = n.channelId.orEmpty(),
+        category = n.category.orEmpty(),
     )
 }
 
 /**
- * Whether [n] may go to a desktop: a clearable, non-ongoing notification that
- * is not a foreground-service, group-summary, media or secret one, not one
+ * Whether [n] may go to a desktop: a call, or a clearable, non-ongoing notification
+ * that is not a foreground-service one; not a group-summary, media or secret one, not one
  * the user has just answered, from an app other than OmniLink that is not
  * excluded, with something to show.
  */
 fun forwardable(n: Posted, ownPackage: String, excluded: Set<String>): Boolean =
-    n.clearable && !n.ongoing && !n.foregroundService && !n.groupSummary && !n.media && !n.secret && !n.answered &&
+    // A call is ongoing and often a foreground service, but it is what the desktop most needs to show.
+    (n.category == "call" || n.clearable && !n.ongoing && !n.foregroundService) &&
+        !n.groupSummary && !n.media && !n.secret && !n.answered &&
         n.packageName != ownPackage && n.packageName !in excluded && !batteryWarning(n) &&
         (n.title.isNotBlank() || n.text.isNotBlank())
 

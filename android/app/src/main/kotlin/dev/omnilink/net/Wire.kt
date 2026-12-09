@@ -69,6 +69,8 @@ object Types {
     const val PHOTO_LIST_REQUEST = "olp.v1.PhotoListRequest"
     const val PHOTO_LIST = "olp.v1.PhotoList"
     const val PHOTO_REQUEST = "olp.v1.PhotoRequest"
+    const val SEND_SMS = "olp.v1.SendSms"
+    const val SMS_SENT = "olp.v1.SmsSent"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

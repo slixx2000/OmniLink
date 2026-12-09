@@ -660,7 +660,7 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
         );
         return Ok(true);
     }
-    if kind == v1::NotificationReplied::full_name() {
+    if kind == v1::NotificationReplied::full_name() || kind == v1::SmsSent::full_name() {
         // One that comes too late is ignored.
         notifications::replied(daemon, peer_id, &envelope.request_id, Ok(()));
         return Ok(true);

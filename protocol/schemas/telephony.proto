@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Feature 5.3. Incoming calls need no message: they reach the desktop as the
+// dialer's notification (notifications.proto).
+
+// Desktop → phone: send an SMS from the phone. The phone sends it only if its
+// user allowed this computer to; otherwise, and for an invalid number or text
+// or too many messages in a minute, it answers Error{INVALID} with a reason.
+message SendSms {
+  // Digits, optionally starting with "+", with spaces, dashes, dots and
+  // brackets allowed between them; at most 32 characters.
+  string number = 1;
+  // Not blank, at most 1,600 UTF-16 code units (about ten SMS parts).
+  string text = 2;
+}
+
+// Phone → desktop: the SMS went out (request_id: the SendSms).
+message SmsSent {}

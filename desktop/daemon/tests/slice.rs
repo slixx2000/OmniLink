@@ -2910,6 +2910,58 @@ async fn the_phones_microphone_streams_into_a_virtual_one() {
     assert_eq!(fake.microphones.lock().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn sms_over_dbus() {
+    let Some(desktop) = NotifyingDesktop::start(Duration::from_secs(30)).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let client = desktop.client.clone();
+    let id = phone.id.clone();
+
+    // Sent: the call returns once the phone confirms.
+    let (bus, to) = (client.clone(), id.clone());
+    let sending =
+        tokio::spawn(async move { call(&bus, "SendSms", &(&to, "+1 555 0100", "hi")).await });
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let sms: v1::SendSms = wire::unpack(&envelope).unwrap();
+    assert_eq!(
+        (sms.number.as_str(), sms.text.as_str()),
+        ("+1 555 0100", "hi")
+    );
+    let request = &envelope.message_id;
+    phone.conn.reply(request, &v1::SmsSent {}).await.unwrap();
+    sending.await.unwrap().unwrap();
+
+    // Refused by the phone: Failed, with its reason. `omnilinkd send-sms` says it.
+    let bus = client.clone();
+    let sending =
+        tokio::spawn(async move { omnilinkd::sms::request(&bus, "555", "hi", None).await });
+    let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+    let refusal = v1::Error {
+        code: v1::ErrorCode::Invalid as i32,
+        message: "not allowed".into(),
+    };
+    phone
+        .conn
+        .reply(&envelope.message_id, &refusal)
+        .await
+        .unwrap();
+    let error = sending.await.unwrap().unwrap_err().to_string();
+    assert_eq!(error, "The phone refused it: not allowed");
+
+    // A bad number, or a phone that is not connected: nothing is sent.
+    let error = call(&client, "SendSms", &(&id, "call me", "hi"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("InvalidArgs"), "{error}");
+    let error = call(&client, "SendSms", &("nobody", "555", "hi"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not connected"), "{error}");
+    phone.got_nothing(&desktop.daemon).await;
+}
+
 fn remote(event: v1::remote_input::Event) -> v1::RemoteInput {
     v1::RemoteInput { event: Some(event) }
 }

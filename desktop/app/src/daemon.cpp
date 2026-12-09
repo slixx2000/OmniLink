@@ -1,6 +1,8 @@
 #include "daemon.h"
 
 #include <QDBusConnectionInterface>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusMetaType>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -236,6 +238,18 @@ void Daemon::onPairingEnded(const QString &, const QString &name, bool paired) {
 QString Daemon::sendLink(const QString &id, const QString &url) {
     const auto reply = call("SendLink", {id, url.trimmed()});
     return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
+}
+
+void Daemon::sendSms(const QString &id, const QString &number, const QString &text) {
+    auto message = QDBusMessage::createMethodCall(Service, Path, Interface, "SendSms");
+    message.setArguments({id, number.trimmed(), text});
+    // Not blocking: the phone's radio takes seconds.
+    auto watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(message, 45000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, id](QDBusPendingCallWatcher *call) {
+        QDBusPendingReply<> reply = *call;
+        emit smsEnded(id, reply.isError() ? reply.error().message() : QString());
+        call->deleteLater();
+    });
 }
 
 QString Daemon::ring(const QString &id) {

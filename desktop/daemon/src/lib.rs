@@ -26,6 +26,7 @@ pub mod photos;
 pub mod presence;
 pub mod registry;
 pub mod server;
+pub mod sms;
 pub mod status;
 pub mod tasks;
 pub mod tls;

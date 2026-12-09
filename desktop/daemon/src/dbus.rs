@@ -20,7 +20,7 @@ use crate::{
     pairing::Prompt,
     presence,
     server::{Approver, Daemon, Event},
-    tasks, wire,
+    sms, tasks, wire,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
@@ -251,6 +251,18 @@ impl Api {
     /// whitespace, and the device is connected.
     async fn send_link(&self, id: &str, url: &str) -> fdo::Result<()> {
         link::send(&self.daemon, id, url).await.map_err(invalid)
+    }
+
+    /// Has a connected device send an SMS (feature 5.3) and returns once it
+    /// went out. InvalidArgs for a number or text the phone would refuse;
+    /// Failed, with the reason, when the phone refuses it (its user has not
+    /// allowed this computer, too many in a minute), fails to send it, is not
+    /// connected or does not answer within 40 s.
+    async fn send_sms(&self, id: &str, number: &str, text: &str) -> fdo::Result<()> {
+        sms::validate(number, text).map_err(invalid)?;
+        sms::send(&self.daemon, id, number, text)
+            .await
+            .map_err(failed)
     }
 
     /// Rings a connected device at full volume until its user stops it
