@@ -332,6 +332,18 @@ private slots:
         write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\nbackground = \"#000000\"\nforeground = \"#ffffff\"\n");
         QTRY_COMPARE(theme.accent(), QString("#112233"));
         QVERIFY(!theme.light());
+        // Too dark for text on black, so it is lightened there; fills keep it.
+        QVERIFY(QColor(theme.accentText()).lightness() > 100);
+
+        // omarchy-theme-set puts a new directory in place of the old one, every time.
+        for (const QByteArray accent : {"#445566", "#778899"}) {
+            QDir(dir.path()).mkpath("next-theme");
+            write(dir.path() + "/next-theme/colors.toml",
+                  "accent = \"" + accent + "\"\nbackground = \"#000000\"\nforeground = \"#ffffff\"\n");
+            QVERIFY(QDir(dir.path() + "/theme").removeRecursively());
+            QVERIFY(QDir(dir.path()).rename("next-theme", "theme"));
+            QTRY_COMPARE(theme.accent(), QString(accent));
+        }
     }
 
 private:

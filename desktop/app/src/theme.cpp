@@ -26,6 +26,17 @@ QString mix(const QString &from, const QString &to, double amount) {
         .name();
 }
 
+// WCAG relative luminance.
+double luminance(const QColor &c) {
+    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+}
+
+double contrast(const QString &one, const QString &other) {
+    const double a = luminance(QColor(one)), b = luminance(QColor(other));
+    return (qMax(a, b) + .05) / (qMin(a, b) + .05);
+}
+
 } // namespace
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
@@ -82,15 +93,19 @@ void Theme::refreshRounding() {
 // they work on light Omarchy themes as well as dark ones.
 QString Theme::card() const { return m_omarchy ? mix(m_background, m_text, 0.06) : Panel; }
 QString Theme::line() const { return m_omarchy ? mix(m_background, m_text, 0.16) : Line; }
-QString Theme::dim() const { return m_omarchy ? mix(m_text, m_background, 0.35) : Dim; }
+QString Theme::dim() const { return m_omarchy ? readable(mix(m_text, m_background, 0.35)) : Dim; }
 
-// Black or white, whichever reads on the accent (WCAG relative luminance).
-QString Theme::accentForeground() const {
-    const QColor c(m_accent);
-    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
-    const double luminance = .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
-    return luminance > .179 ? "black" : "white";
+// Many Omarchy themes have a red or an accent too close to the background to
+// read as text: move it toward the text colour until it reads on a card (4.5:1).
+QString Theme::readable(const QString &color) const {
+    QString result = color;
+    for (int step = 1; m_omarchy && step <= 20 && contrast(result, card()) < 4.5; ++step)
+        result = mix(color, m_text, step / 20.0);
+    return result;
 }
+
+// Black or white, whichever reads on the accent.
+QString Theme::accentForeground() const { return luminance(QColor(m_accent)) > .179 ? "black" : "white"; }
 
 // The system monospace font, which Omarchy sets to the theme's font
 // (omarchy-font-set writes the fontconfig monospace alias).

@@ -115,7 +115,7 @@ ColumnLayout {
           Mono {
             visible: card.modelData.connected
             text: card.modelData.clipboard ? qsTr("clipboard sync on") : qsTr("clipboard sync off")
-            color: card.modelData.clipboard ? theme.accent : theme.dim
+            color: card.modelData.clipboard ? theme.accentText : theme.dim
             font.pixelSize: 13
           }
         }

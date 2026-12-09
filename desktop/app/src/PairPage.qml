@@ -40,7 +40,7 @@ ColumnLayout {
         spacing: 6
         Mono {
           text: daemon.pairing ? "● " + qsTr("Waiting for a phone") : qsTr("Pairing mode is off")
-          color: daemon.pairing ? theme.accent : theme.text
+          color: daemon.pairing ? theme.accentText : theme.text
           font.pixelSize: 17
           font.bold: true
         }
@@ -83,7 +83,7 @@ ColumnLayout {
       Mono {
         visible: daemon.result !== ""
         text: daemon.result
-        color: daemon.resultPaired ? theme.accent : theme.dim
+        color: daemon.resultPaired ? theme.accentText : theme.dim
         font.pixelSize: 13
       }
     }

@@ -338,7 +338,7 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: qsTr("Controlling this computer now")
-        color: theme.accent
+        color: theme.accentText
         font.pixelSize: 13
       }
       Mono {
@@ -380,7 +380,7 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: qsTr("An agent task from this phone is running")
-        color: theme.accent
+        color: theme.accentText
         font.pixelSize: 13
       }
       Mono {

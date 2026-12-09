@@ -17,7 +17,7 @@ RowLayout {
   }
   Mono {
     text: parent.value
-    color: parent.on ? theme.accent : theme.text
+    color: parent.on ? theme.accentText : theme.text
     elide: Text.ElideRight
     Layout.fillWidth: true
   }

@@ -26,11 +26,10 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-Picked next: the live theme (4.4). The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
 
 ### Ideas that would be cool (not picked yet)
 
-- The bar widget and app following the live Omarchy theme everywhere (4.4).
 - Phone as webcam (V4L2) or microphone (PipeWire) (5.1, 5.2); SMS and calls from the desktop (5.3).
 - Pairing by QR code from the desktop app, for networks that block mDNS.
 - Browsing the phone's photos from the desktop, and sending a photo the moment it is taken.
