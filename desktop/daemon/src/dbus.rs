@@ -236,7 +236,14 @@ impl Api {
     /// Whether the device's microphone is a microphone here now (feature
     /// 5.2; false when not streaming).
     fn microphone(&self, id: &str) -> bool {
-        self.daemon.microphones.active(id)
+        self.daemon
+            .captures
+            .active(id, olp::v1::StreamKind::Microphone)
+    }
+
+    /// The same for its camera (feature 5.1).
+    fn camera(&self, id: &str) -> bool {
+        self.daemon.captures.active(id, olp::v1::StreamKind::Camera)
     }
 
     /// Sends `url` to a connected device, which offers to open it. Refused
@@ -373,6 +380,11 @@ impl Api {
         id: &str,
         active: bool,
     ) -> zbus::Result<()>;
+
+    /// The same for its camera (see `Camera`).
+    #[zbus(signal)]
+    async fn camera_active(emitter: &SignalEmitter<'_>, id: &str, active: bool)
+    -> zbus::Result<()>;
 
     /// A link from the device was opened in the browser. The URL itself
     /// never goes over D-Bus.
@@ -550,6 +562,7 @@ async fn forward(
             Ok(Event::MicrophoneActive(id, active)) => {
                 Api::microphone_active(&emitter, &id, active).await
             }
+            Ok(Event::CameraActive(id, active)) => Api::camera_active(&emitter, &id, active).await,
             Ok(Event::PresenceLocked(id)) => Api::presence_locked(&emitter, &id).await,
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
             Ok(Event::TransferProgress {

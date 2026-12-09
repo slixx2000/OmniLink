@@ -8,6 +8,7 @@
 
 pub mod agents;
 pub mod battery;
+pub mod capture;
 pub mod client;
 pub mod clipboard;
 pub mod dbus;
@@ -18,7 +19,6 @@ pub mod identity;
 pub mod input;
 pub mod link;
 pub mod media;
-pub mod microphone;
 pub mod notifications;
 pub mod notify;
 pub mod pairing;
