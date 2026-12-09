@@ -59,6 +59,10 @@ use tracing::{debug, info, warn};
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the partial file of an interrupted transfer waits for a resume.
 pub const RESUME_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// How long a send whose data connection broke waits for the phone to say
+/// why: a phone that cancels or fails closes the connection first. The phone
+/// waits as long for the daemon's (`CANCEL_GRACE_MS`).
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
 /// Free space a received file must leave on the disk.
 pub const RESERVE: u64 = 100 * 1024 * 1024;
 const CHUNK: usize = 256 * 1024;
@@ -732,7 +736,11 @@ impl Run<'_> {
                 return;
             }
             Outcome::Stopped(_) => return,
-            Outcome::Broken(why) => format!("the connection was lost ({why})"),
+            Outcome::Broken(why) => {
+                // The phone's FileCancel or FileDone ends it meanwhile.
+                sleep(CANCEL_GRACE).await;
+                format!("the connection was lost ({why})")
+            }
             Outcome::Failed(error) => error,
         };
         // ponytail: no resume from this side; the phone would need a second
