@@ -86,6 +86,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     MEDIA("media", R.drawable.ic_media_control, "Media control", "Play, pause and skip the computer's music from this phone.", true),
     CALLS("calls", R.drawable.ic_pause_for_calls, "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
     AGENTS("agents", R.drawable.ic_agent_usage, "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),
+    PHOTOS("photos", R.drawable.ic_photos, "Photos", "Photos you take go to the computer as you take them.", true),
     FILES("files", R.drawable.ic_files, "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", R.drawable.ic_links, "Link sharing", "Open links on the other device.", false),
     FIND("find", R.drawable.ic_find_phone, "Find my phone", "The computer makes this phone ring.", false),
@@ -100,6 +101,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         MEDIA -> device.mediaControl
         CALLS -> device.pauseForCalls
         AGENTS -> device.agentUsage
+        PHOTOS -> device.sendPhotos
         FILES, LINKS, FIND, BATTERY, MICROPHONE, CAMERA -> true
         // The computer allows it, not the phone: see forDevice.
         INPUT -> false
@@ -111,6 +113,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         MEDIA -> app.setMediaControl(device.id, on)
         CALLS -> app.setPauseForCalls(device.id, on)
         AGENTS -> app.setAgentUsage(device.id, on)
+        PHOTOS -> app.setSendPhotos(device.id, on)
         FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA -> Unit
     }
 
@@ -188,6 +191,14 @@ fun PluginScreen(
     val access by app.notifications.access.collectAsState()
     val remote by app.remoteInput.states.collectAsState()
     val excluded by app.notifications.excluded.collectAsState()
+    // Photos need read access to the gallery: asked for when first turned on, for that computer.
+    var photosFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var photosAllowed by remember { mutableStateOf(app.photos.permitted()) }
+    val askPhotos = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        photosAllowed = granted
+        photosFor?.let { if (granted) app.setSendPhotos(it, true) }
+        photosFor = null
+    }
     Page(plugin.title, back) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             PluginIcon(plugin.icon)
@@ -204,7 +215,16 @@ fun PluginScreen(
             } else {
                 // Calls are detected through a listener Android 12 added (see Calls.start).
                 val usable = plugin != Plugin.CALLS || Calls.supported
-                Rows(paired) { device -> ToggleRow(device.name, null, plugin.enabled(device), usable) { plugin.set(app, device, it) } }
+                Rows(paired) { device ->
+                    ToggleRow(device.name, null, plugin.enabled(device), usable) { on ->
+                        if (plugin == Plugin.PHOTOS && on && !app.photos.permitted()) {
+                            photosFor = device.id
+                            askPhotos.launch(app.photos.permission)
+                        } else {
+                            plugin.set(app, device, on)
+                        }
+                    }
+                }
             }
         }
 
@@ -235,6 +255,20 @@ fun PluginScreen(
                     "permission is needed and nothing about the call is sent. Needs Android 12 or newer.",
             )
             Plugin.AGENTS -> AgentsSection(app)
+            Plugin.PHOTOS -> {
+                if (paired.any { it.sendPhotos } && !photosAllowed) {
+                    Text("OmniLink cannot see your photos, so none are sent.", color = Amber, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { askPhotos.launch(app.photos.permission) }, shape = MaterialTheme.shapes.small) { Text("Allow access to photos") }
+                }
+                Explain(
+                    "how it works",
+                    "Each photo your camera saves (in DCIM/Camera) goes to the computers turned on here, into the " +
+                        "OmniLink folder in their Pictures. Photos taken while a computer is away go when it next " +
+                        "connects. Only photos taken after you turn it on are sent; screenshots, downloads and other " +
+                        "apps' pictures stay here. It needs access to all photos: with only some selected, new ones " +
+                        "stay hidden from it.",
+                )
+            }
             Plugin.FILES -> FilesSection(app)
             Plugin.LINKS -> Explain(
                 "always on",

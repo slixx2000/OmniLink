@@ -45,6 +45,8 @@ private const val CANCELLED_THERE = "Cancelled on the computer"
 interface FileSource : Closeable {
     val name: String
     val mimeType: String
+    /** A photo just taken (feature 5.4), which the desktop keeps apart. */
+    val photo: Boolean get() = false
     fun open(offset: Long): InputStream
 }
 
@@ -188,6 +190,7 @@ class Transfers(
                 this.size = size
                 sha256 = ByteString.copyFrom(sha)
                 mimeType = source.mimeType
+                photo = source.photo
             }
             var attempt = 1
             while (true) {

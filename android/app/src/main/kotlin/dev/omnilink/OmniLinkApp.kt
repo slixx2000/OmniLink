@@ -67,6 +67,7 @@ class OmniLinkApp : Application() {
     val calls = Calls(this)
     val microphone = Microphone(this)
     val camera = Camera(this)
+    val photos = Photos(this)
     val find = Find(this)
     val remoteInput = RemoteInput(this)
     val agents = Agents(this)
@@ -211,6 +212,13 @@ class OmniLinkApp : Application() {
 
     fun setPauseForCalls(deviceId: String, enabled: Boolean) {
         trust.setPauseForCalls(deviceId, enabled)
+        paired.value = trust.list()
+    }
+
+    fun setSendPhotos(deviceId: String, enabled: Boolean) {
+        // Only photos taken from now on: not the whole gallery the first time.
+        if (enabled) photos.startFromNow(deviceId)
+        trust.setSendPhotos(deviceId, enabled)
         paired.value = trust.list()
     }
 

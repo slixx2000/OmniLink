@@ -14,6 +14,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Clipboard sync, both ways (opt-in) | send from notification, tile or share menu | follows the clipboard, skips passwords, pauses while locked |
 | Links, both ways | "Open on computer" in the share menu | `omnilinkd send-link`, bar popup |
 | Files, both ways, resumable | share menu, Files page, progress with Cancel | drag and drop, `send-file`, lands in Downloads, progress in the Omarchy bar |
+| New photos as you take them (opt-in) | camera photos only, catches up after being away | saved in Pictures/OmniLink |
 | Send the last screenshot | lands in Download/OmniLink | bar popup, desktop app, `send-screenshot` |
 | Phone notifications on the desktop (opt-in) | per-app exclusions | dismiss, press buttons and type replies; hidden while locked |
 | Media control (opt-in) | media notification and lock-screen controls | any MPRIS player |
@@ -33,11 +34,10 @@ The full backlog with statuses is section 20 of [docs/project-plan.md](docs/proj
 ### Ideas that would be cool (not picked yet)
 
 - SMS and calls from the desktop (5.3).
-- Browsing the phone's photos from the desktop, and sending a photo the moment it is taken.
+- Browsing the phone's photos from the desktop (5.5).
 - A phone keyboard for the desktop, and a presentation remote with a laser pointer.
 - Desktop to desktop (two Omarchy machines sharing clipboard and files).
-- Low phone battery as a desktop notification; "find my phone" from the lock screen.
-- Usage and progress bars drawn as the chameleon's tongue, as OmniLink's default style with a switch to turn it off (4.8).
+- "Find my phone" from the lock screen.
 - Sandboxed third-party plugins (6.1).
 
 Add yours to the plan's backlog as `candidate` in a PR, or open an issue.
