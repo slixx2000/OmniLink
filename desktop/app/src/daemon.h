@@ -20,6 +20,19 @@ Q_DECLARE_METATYPE(Device)
 QDBusArgument &operator<<(QDBusArgument &argument, const Device &device);
 const QDBusArgument &operator>>(const QDBusArgument &argument, Device &device);
 
+// One entry of the daemon's Photos() reply, a(xsxts) (feature 5.5).
+struct Photo {
+    qint64 id = 0;
+    QString name;
+    qint64 takenMs = 0;
+    qulonglong size = 0;
+    QString thumbnail; // a file path, or empty
+};
+Q_DECLARE_METATYPE(Photo)
+
+QDBusArgument &operator<<(QDBusArgument &argument, const Photo &photo);
+const QDBusArgument &operator>>(const QDBusArgument &argument, Photo &photo);
+
 // The app's view of omnilinkd, through its D-Bus API (dev.omnilink.Daemon1 on
 // the session bus). The app owns no connection to any phone: everything here
 // is a call to the running daemon or one of its signals, and closing the
@@ -96,6 +109,13 @@ public:
     Q_INVOKABLE QString setPresenceLock(const QString &id, bool on);
     // Cancels the phone's running transfer, if any.
     Q_INVOKABLE void cancelTransfer(const QString &id);
+    // Browsing the phone's photos (feature 5.5). loadPhotos asks for the page
+    // older than photo `before` (0: the newest) without blocking: the phone
+    // makes thumbnails first. photosLoaded follows, with maps of id, name,
+    // taken (ms), size and thumbnail (a file URL or ""), or the error.
+    Q_INVOKABLE void loadPhotos(const QString &id, qint64 before);
+    // Asks the phone to send one; it arrives like any file (transfers).
+    Q_INVOKABLE QString fetchPhoto(const QString &id, qint64 photo);
 
 signals:
     void runningChanged();
@@ -104,6 +124,7 @@ signals:
     void requestChanged();
     void resultChanged();
     void transfersChanged();
+    void photosLoaded(const QString &id, qint64 before, const QVariantList &photos, const QString &error);
 
 private slots:
     void onBattery(const QString &id, bool known, uint percent, bool charging);

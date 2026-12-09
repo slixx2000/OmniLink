@@ -18,4 +18,13 @@ class PhotosTest {
         assertEquals(listOf(10L, 12L), photosToSend(rows, mark = 9))
         assertEquals(emptyList<Long>(), photosToSend(rows, mark = 12))
     }
+
+    @Test
+    fun pagesStayWithinOneFrame() {
+        assertEquals(1, pageSize(0))
+        assertEquals(30, pageSize(30))
+        assertEquals(60, pageSize(500))
+        assertEquals(true, fits(0, 20_000))
+        assertEquals(false, fits(900 * 1024 - 10, 20_000))
+    }
 }

@@ -2,6 +2,8 @@
 
 #include <QDBusConnectionInterface>
 #include <QDBusMetaType>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusVariant>
 #include <QDateTime>
 #include <QFileInfo>
@@ -22,11 +24,27 @@ const QDBusArgument &operator>>(const QDBusArgument &argument, Device &device) {
     return argument;
 }
 
+QDBusArgument &operator<<(QDBusArgument &argument, const Photo &photo) {
+    argument.beginStructure();
+    argument << photo.id << photo.name << photo.takenMs << photo.size << photo.thumbnail;
+    argument.endStructure();
+    return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, Photo &photo) {
+    argument.beginStructure();
+    argument >> photo.id >> photo.name >> photo.takenMs >> photo.size >> photo.thumbnail;
+    argument.endStructure();
+    return argument;
+}
+
 Daemon::Daemon(QDBusConnection bus, QObject *parent)
     : QObject(parent), m_bus(bus),
       m_watcher(Service, bus, QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration) {
     qDBusRegisterMetaType<Device>();
     qDBusRegisterMetaType<QList<Device>>();
+    qDBusRegisterMetaType<Photo>();
+    qDBusRegisterMetaType<QList<Photo>>();
 
     // Signal subscriptions name the service, so they follow the daemon across
     // restarts; the watcher says when it comes and goes.
@@ -283,6 +301,32 @@ QString Daemon::pairingQr() const {
     if (!qrencode.waitForFinished(2000) || qrencode.exitCode() != 0)
         return {};
     return "data:image/png;base64," + QString::fromLatin1(qrencode.readAllStandardOutput().toBase64());
+}
+
+void Daemon::loadPhotos(const QString &id, qint64 before) {
+    auto message = QDBusMessage::createMethodCall(Service, Path, Interface, "Photos");
+    message.setArguments({id, before, 30u});
+    // The daemon waits up to 20 s for the phone.
+    auto *watcher = new QDBusPendingCallWatcher(m_bus.asyncCall(message, 25000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, id, before](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        QDBusPendingReply<QList<Photo>> reply = *call;
+        if (reply.isError())
+            return emit photosLoaded(id, before, {}, reply.error().message());
+        QVariantList photos;
+        for (const auto &photo : reply.value())
+            photos << QVariantMap{{"id", photo.id},
+                                  {"name", photo.name},
+                                  {"taken", photo.takenMs},
+                                  {"size", photo.size},
+                                  {"thumbnail", photo.thumbnail.isEmpty() ? QString() : QUrl::fromLocalFile(photo.thumbnail).toString()}};
+        emit photosLoaded(id, before, photos, QString());
+    });
+}
+
+QString Daemon::fetchPhoto(const QString &id, qint64 photo) {
+    const auto reply = call("FetchPhoto", {id, photo});
+    return reply.type() == QDBusMessage::ErrorMessage ? reply.errorMessage() : QString();
 }
 
 QString Daemon::sendFile(const QString &id, const QUrl &file) {

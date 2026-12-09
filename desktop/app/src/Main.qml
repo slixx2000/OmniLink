@@ -44,7 +44,7 @@ ApplicationWindow {
 
   function go(key) { page = key; helpVisible = false }
   function open(id) { phoneId = id; page = "phone" }
-  function section(key) { return key === "phone" ? "phones" : key }
+  function section(key) { return key === "phone" || key === "photos" ? "phones" : key }
 
   // 64 hex digits as 16 groups of four, two lines of eight.
   function fingerprint(id) {
@@ -61,6 +61,7 @@ ApplicationWindow {
     onActivated: {
       if (daemon.request.requestId !== undefined && !daemon.request.answered) daemon.answerPairing(false)
       else if (win.helpVisible) win.helpVisible = false
+      else if (win.page === "photos") win.go("phone")
       else if (win.page === "phone") win.go("phones")
     }
   }

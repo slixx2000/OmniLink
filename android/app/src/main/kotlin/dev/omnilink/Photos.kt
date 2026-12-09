@@ -10,7 +10,23 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.provider.MediaStore
 import android.util.Log
+import android.graphics.Bitmap
+import android.util.Size
+import com.google.protobuf.ByteString
 import dev.omnilink.net.Link
+import dev.omnilink.net.Types
+import dev.omnilink.protocol.v1.ErrorCode
+import dev.omnilink.protocol.v1.PhotoEntry
+import dev.omnilink.protocol.v1.PhotoListRequest
+import dev.omnilink.protocol.v1.PhotoRequest
+import dev.omnilink.protocol.v1.error
+import dev.omnilink.protocol.v1.photoEntry
+import dev.omnilink.protocol.v1.photoList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.awaitCancellation
 import java.util.concurrent.ConcurrentHashMap
 
@@ -18,6 +34,9 @@ import java.util.concurrent.ConcurrentHashMap
  * Feature 5.4: each photo the camera takes goes to the computers that have it on, as a file transfer marked
  * as a photo (the desktop keeps those in Pictures/OmniLink). Per computer, the newest MediaStore id sent is
  * kept, so photos taken while it was away go when it reconnects.
+ *
+ * Feature 5.5: a computer this phone allows may browse its images, a page at a time with small thumbnails,
+ * and fetch one, which goes the same way as a new photo.
  *
  * ponytail: a photo counts as sent once its transfer starts; one that then fails shows a failed transfer
  * notification and is not retried. Track outcomes if that loses photos.
@@ -31,6 +50,7 @@ class Photos(private val app: OmniLinkApp) {
         override fun onChange(selfChange: Boolean) = sendNew()
     }
     private var watching = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // Computers with a session now, from its start: app.linkStates may say Connected only a moment later.
     private val online = ConcurrentHashMap.newKeySet<String>()
 
@@ -46,6 +66,43 @@ class Photos(private val app: OmniLinkApp) {
                 watching = true
             }
         }
+        link.on(Types.PHOTO_LIST_REQUEST) { envelope ->
+            allowed(deviceId)
+            val request = PhotoListRequest.parseFrom(envelope.payload)
+            // Thumbnails take a while: not on the reader loop.
+            scope.launch {
+                val reply = runCatching { photoList { photos.addAll(page(request.beforeId, request.limit)) } }
+                reply.onSuccess { link.send(Types.PHOTO_LIST, it, envelope.messageId) }
+                reply.onFailure {
+                    Log.w("OmniLink", "photo page failed", it)
+                    link.send(Types.ERROR, error {
+                        code = ErrorCode.ERROR_CODE_INVALID
+                        message = it.message ?: it.javaClass.simpleName
+                    }, envelope.messageId)
+                }
+            }
+        }
+        // A refusal throws here, which the session answers as Error INVALID with this message.
+        link.on(Types.PHOTO_REQUEST) { envelope ->
+            allowed(deviceId)
+            val id = PhotoRequest.parseFrom(envelope.payload).id
+            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            worker.post {
+                try {
+                    app.files.sendPhoto(uri, deviceId)
+                } catch (e: Exception) {
+                    Log.w("OmniLink", "cannot send photo $id", e)
+                    scope.launch {
+                        runCatching {
+                            link.send(Types.ERROR, error {
+                                code = ErrorCode.ERROR_CODE_INVALID
+                                message = "No such photo on the phone"
+                            }, envelope.messageId)
+                        }
+                    }
+                }
+            }
+        }
         link.whileConnected {
             online.add(deviceId)
             try {
@@ -55,6 +112,43 @@ class Photos(private val app: OmniLinkApp) {
                 online.remove(deviceId)
             }
         }
+    }
+
+    private fun allowed(deviceId: String) {
+        check(app.paired.value.any { it.id == deviceId && it.browsePhotos }) { "Browsing photos is off for this computer on the phone" }
+        check(permitted()) { "OmniLink on the phone has no access to photos" }
+    }
+
+    /** Images older than [before] (0: the newest), newest first, with thumbnails, fitting one frame. */
+    private fun page(before: Long, limit: Int): List<PhotoEntry> {
+        val columns = arrayOf(
+            MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.SIZE,
+        )
+        val selection = if (before > 0) "${MediaStore.Images.Media._ID} < ?" else null
+        val args = if (before > 0) arrayOf(before.toString()) else null
+        val entries = mutableListOf<PhotoEntry>()
+        var bytes = 0
+        app.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, columns, selection, args, "${MediaStore.Images.Media._ID} DESC")?.use { c ->
+            while (entries.size < pageSize(limit) && c.moveToNext()) {
+                val id = c.getLong(0)
+                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                val thumbnail = runCatching {
+                    val bitmap = app.contentResolver.loadThumbnail(uri, Size(THUMBNAIL, THUMBNAIL), null)
+                    ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
+                }.getOrDefault(ByteArray(0))
+                if (!fits(bytes, thumbnail.size)) break
+                bytes += thumbnail.size
+                entries += photoEntry {
+                    this.id = id
+                    name = c.getString(1).orEmpty()
+                    takenMs = if (c.isNull(2)) c.getLong(3) * 1000 else c.getLong(2)
+                    size = c.getLong(4)
+                    this.thumbnail = ByteString.copyFrom(thumbnail)
+                }
+            }
+        }
+        return entries
     }
 
     /** Called when it is turned on for [deviceId]. */
@@ -113,3 +207,12 @@ class Photos(private val app: OmniLinkApp) {
  */
 fun photosToSend(rows: List<Pair<Long, String>>, mark: Long): List<Long> =
     rows.filter { (id, path) -> id > mark && path.startsWith("DCIM/Camera/") }.map { it.first }.sorted()
+
+/** Longer side of a thumbnail, in pixels. */
+const val THUMBNAIL = 256
+
+/** Photos in one page: what the computer asked for, at least 1 and at most 60. */
+fun pageSize(asked: Int) = asked.coerceIn(1, 60)
+
+/** Whether a thumbnail of [next] bytes still fits a page holding [used]: under 1 MiB frames, with room to spare. */
+fun fits(used: Int, next: Int) = used + next <= 900 * 1024

@@ -66,6 +66,9 @@ object Types {
     const val AGENT_TASK_STARTED = "olp.v1.AgentTaskStarted"
     const val AGENT_TASK_ENDED = "olp.v1.AgentTaskEnded"
     const val STREAM_OPEN = "olp.v1.StreamOpen"
+    const val PHOTO_LIST_REQUEST = "olp.v1.PhotoListRequest"
+    const val PHOTO_LIST = "olp.v1.PhotoList"
+    const val PHOTO_REQUEST = "olp.v1.PhotoRequest"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

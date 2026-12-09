@@ -1160,7 +1160,7 @@ per-device authorization and visible indicator as 3.8.
         desktop as they are taken
         (new)                    
 
-  5.5   Browse the phone's photos Desktop app                   candidate
+  5.5   Browse the phone's photos Desktop app                   building
         from the desktop (new)   
   ---------------------------------------------------------------------------
 
