@@ -21,7 +21,8 @@ import dev.omnilink.net.Link
  * notification and is not retried. Track outcomes if that loses photos.
  */
 class Photos(private val app: OmniLinkApp) {
-    private val sent = app.getSharedPreferences("photos", Context.MODE_PRIVATE)
+    // Lazy: this is made with OmniLinkApp, before it has a context to read preferences from.
+    private val sent by lazy { app.getSharedPreferences("photos", Context.MODE_PRIVATE) }
     // One thread: queries, opening files and the marks never race.
     private val worker = Handler(HandlerThread("photos").apply { start() }.looper)
     private val observer = object : ContentObserver(worker) {
