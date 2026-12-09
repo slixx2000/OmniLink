@@ -208,7 +208,7 @@ class Photos(private val app: OmniLinkApp) {
 fun photosToSend(rows: List<Pair<Long, String>>, mark: Long): List<Long> =
     rows.filter { (id, path) -> id > mark && path.startsWith("DCIM/Camera/") }.map { it.first }.sorted()
 
-/** Longer side of a thumbnail, in pixels. */
+/** The size asked of `loadThumbnail`, in pixels; Android may return a little more. */
 const val THUMBNAIL = 256
 
 /** Photos in one page: what the computer asked for, at least 1 and at most 60. */

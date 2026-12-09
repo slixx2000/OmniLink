@@ -35,7 +35,7 @@ message PhotoEntry {
   // When it was taken (or added), milliseconds since the epoch.
   int64 taken_ms = 3;
   uint64 size = 4;
-  // A small JPEG, at most 256 pixels on its longer side; empty if the
+  // A small JPEG, about 256 pixels on its shorter side; empty if the
   // phone could not make one. Small enough to ride in the message, like a
   // notification's icon; the photo itself goes as a file transfer.
   bytes thumbnail = 5;
