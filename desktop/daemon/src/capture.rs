@@ -106,7 +106,7 @@ where
         .remove(device)
         .unwrap_or_else(|| "Phone".into());
     let started = match kind {
-        Kind::Camera => daemon.desktop.camera().await,
+        Kind::Camera => daemon.desktop.camera(open.rotation).await,
         _ => {
             let source_name = format!("omnilink_{}", &device[..device.len().min(8)]);
             let label = format!("{} (OmniLink)", printable(&name));
@@ -157,7 +157,10 @@ where
 
 fn check(open: &v1::StreamOpen) -> Result<()> {
     match open.kind() {
-        Kind::Camera => Ok(()),
+        Kind::Camera => {
+            ensure!([0, 90, 180, 270].contains(&open.rotation), "bad rotation");
+            Ok(())
+        }
         Kind::Microphone => {
             ensure!(
                 (8_000..=48_000).contains(&open.sample_rate),
@@ -282,7 +285,7 @@ const CAMERA_LABEL: &str = "OmniLink";
 /// `Desktop::camera`: ffmpeg decoding the phone's H.264 into the
 /// v4l2loopback device labelled [`CAMERA_LABEL`], stopped when the returned
 /// [`Source`] drops. Needs ffmpeg and the v4l2loopback module.
-pub async fn v4l2_camera() -> Result<Source> {
+pub async fn v4l2_camera(rotation: u32) -> Result<Source> {
     let device = std::fs::read_dir("/sys/class/video4linux")
         .context("no video devices (is v4l2loopback loaded?)")?
         .flatten()
@@ -298,7 +301,14 @@ pub async fn v4l2_camera() -> Result<Source> {
         // `-fflags nobuffer` or `-flags low_delay`: with either, a test stream decoded to nothing.
         .args(["-probesize", "32", "-analyzeduration", "0"])
         .args([
-            "-f", "h264", "-i", "pipe:0", "-pix_fmt", "yuv420p", "-f", "v4l2",
+            "-f",
+            "h264",
+            "-i",
+            "pipe:0",
+            "-vf",
+            &filter(rotation),
+            "-f",
+            "v4l2",
         ])
         .arg(&device)
         .stdin(std::process::Stdio::piped())
@@ -307,6 +317,17 @@ pub async fn v4l2_camera() -> Result<Source> {
         .context("ffmpeg is not installed")?;
     let stdin = child.stdin.take().context("no ffmpeg stdin")?;
     Ok(Source::new(Box::new(stdin), Box::new(move || drop(child))))
+}
+
+/// ffmpeg's video filter: the turn, then the pixel format every app reads.
+fn filter(rotation: u32) -> String {
+    let turn = match rotation {
+        90 => "transpose=clock,",
+        180 => "hflip,vflip,",
+        270 => "transpose=cclock,",
+        _ => "",
+    };
+    format!("{turn}format=yuv420p")
 }
 
 /// Unloads any module whose arguments name source `name`.
@@ -341,12 +362,21 @@ mod tests {
             kind: kind as i32,
             sample_rate,
             channels,
+            rotation: 0,
         };
         assert!(check(&open(v1::StreamKind::Microphone, 48_000, 1)).is_ok());
         assert!(check(&open(v1::StreamKind::Unspecified, 48_000, 1)).is_err());
         assert!(check(&open(v1::StreamKind::Microphone, 96_000, 1)).is_err());
         assert!(check(&open(v1::StreamKind::Microphone, 48_000, 3)).is_err());
         assert!(check(&open(v1::StreamKind::Camera, 0, 0)).is_ok());
+        let turned = |rotation| v1::StreamOpen {
+            rotation,
+            ..open(v1::StreamKind::Camera, 0, 0)
+        };
+        assert!(check(&turned(270)).is_ok());
+        assert!(check(&turned(45)).is_err());
+        assert_eq!(filter(90), "transpose=clock,format=yuv420p");
+        assert_eq!(filter(0), "format=yuv420p");
         assert_eq!(printable("Ann's \"S21\"; rm"), "Anns S21 rm");
     }
 }

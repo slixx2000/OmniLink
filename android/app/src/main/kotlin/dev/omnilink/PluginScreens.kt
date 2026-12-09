@@ -256,8 +256,9 @@ fun PluginScreen(
                 CaptureSection(
                     app, app.camera, "camera",
                     "While it is on, apps on that computer can pick \"OmniLink\" as a camera, and the computer shows " +
-                        "that it is on. Hold the phone sideways: the picture is landscape, 1280×720 at 30 frames a " +
-                        "second. The computer needs the v4l2loopback module set up once (see the README).",
+                        "that it is on. The picture stands the way you hold the phone when you start it: upright " +
+                        "gives portrait, sideways gives landscape (1280×720, 30 frames a second). The computer " +
+                        "needs the v4l2loopback module set up once (see the README).",
                 )
             }
             Plugin.INPUT -> InputSection(app, onRemote)

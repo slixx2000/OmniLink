@@ -13,9 +13,13 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.util.Range
+import android.view.Display
 import android.view.Surface
 import dev.omnilink.net.Link
 import dev.omnilink.net.Types
@@ -32,8 +36,9 @@ import kotlin.coroutines.resumeWithException
  * This phone's camera as a camera on a computer (feature 5.1): Camera2 straight into the hardware H.264
  * encoder, whose output goes to the computer as it comes.
  *
- * ponytail: frames go in the sensor's orientation (landscape on most phones), so the phone is held
- * sideways; a rotation in StreamOpen, applied by the desktop's ffmpeg, if upright portrait is wanted.
+ * Frames go in the sensor's orientation with the turn that makes them upright as the phone is held when
+ * it starts (StreamOpen.rotation, applied by the desktop's ffmpeg).
+ * ponytail: turning the phone while it streams turns the picture; follow the orientation sensor if that bites.
  */
 class Camera(app: OmniLinkApp) : Capture(app, CameraService::class.java, Manifest.permission.CAMERA) {
     /** The front camera (on the screen's side) rather than the back one. Not saved. */
@@ -44,6 +49,9 @@ class Camera(app: OmniLinkApp) : Capture(app, CameraService::class.java, Manifes
         val manager = app.getSystemService(CameraManager::class.java)
         val cameras = manager.cameraIdList.map { it to manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) }
         val id = pickCamera(cameras, front.value) ?: throw IllegalStateException("This phone has no such camera")
+        val sensor = manager.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val held = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).rotation * 90
+        val turn = uprightRotation(sensor, held, front.value)
         val thread = HandlerThread("camera").apply { start() }
         val handler = Handler(thread.looper)
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -57,6 +65,9 @@ class Camera(app: OmniLinkApp) : Capture(app, CameraService::class.java, Manifes
                 // A key frame a second: a computer that starts watching late waits at most that.
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setInteger(MediaFormat.KEY_PRIORITY, 0) // real time
+                // Each frame out as soon as it is in: no B-frames (they wait for later frames), no lookahead.
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LATENCY, 1)
             }
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             surface = encoder.createInputSurface()
@@ -66,9 +77,16 @@ class Camera(app: OmniLinkApp) : Capture(app, CameraService::class.java, Manifes
             val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(surface)
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(FPS, FPS))
+                // Stabilisation holds frames back to smooth them; some phones turn it on for recording.
+                set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
             }
             session.setRepeatingRequest(request.build(), null, handler)
-            link.openStream(Types.STREAM_OPEN, streamOpen { kind = StreamKind.STREAM_KIND_CAMERA }) { _, output ->
+            val open = streamOpen {
+                kind = StreamKind.STREAM_KIND_CAMERA
+                rotation = turn
+            }
+            link.openStream(Types.STREAM_OPEN, open) { _, output ->
                 pumpVideo(encoder, output)
             }
         } finally {
@@ -85,6 +103,13 @@ class Camera(app: OmniLinkApp) : Capture(app, CameraService::class.java, Manifes
         const val FPS = 30
     }
 }
+
+/**
+ * Degrees to turn the camera's frames clockwise to stand upright, for a sensor mounted at [sensor] degrees
+ * and a phone turned [held] degrees from its natural orientation (Camera2's JPEG orientation rule).
+ */
+fun uprightRotation(sensor: Int, held: Int, front: Boolean) =
+    if (front) (sensor + held) % 360 else (sensor - held + 360) % 360
 
 /** The first camera facing the way asked for ([front] or back), from (id, LENS_FACING) pairs. */
 fun pickCamera(cameras: List<Pair<String, Int?>>, front: Boolean): String? {
@@ -128,6 +153,7 @@ private fun pumpVideo(encoder: MediaCodec, out: OutputStream) {
     var last = System.nanoTime()
     while (true) {
         val index = encoder.dequeueOutputBuffer(info, 100_000)
+        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) Log.i("OmniLink", "camera encoder: ${encoder.outputFormat}")
         if (index < 0) {
             if (System.nanoTime() - last > 5_000_000_000) throw IllegalStateException("The camera stopped")
             continue
@@ -139,9 +165,15 @@ private fun pumpVideo(encoder: MediaCodec, out: OutputStream) {
         buffer.get(bytes)
         encoder.releaseOutputBuffer(index, false)
         out.write(bytes)
+        // A frame ends where the next begins, so the desktop's decoder would wait a frame (33 ms) to show
+        // this one. An access unit delimiter now starts the next one at once.
+        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) out.write(ACCESS_UNIT_DELIMITER)
         out.flush()
     }
 }
+
+/** H.264 NAL unit type 9, any slice types. */
+private val ACCESS_UNIT_DELIMITER = byteArrayOf(0, 0, 0, 1, 0x09, 0xf0.toByte())
 
 class CameraService : CaptureService("camera", ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA, R.drawable.ic_webcam, 6) {
     override fun capture(app: OmniLinkApp) = app.camera

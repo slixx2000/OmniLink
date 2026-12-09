@@ -70,8 +70,9 @@ struct FakeDesktop {
     /// latest one receives.
     microphones: Mutex<Vec<String>>,
     microphone: Mutex<Option<tokio::net::unix::pipe::Receiver>>,
-    /// What the virtual camera is fed.
+    /// What the virtual camera is fed, and the rotations asked for.
     camera: Mutex<Option<tokio::io::DuplexStream>>,
+    rotations: Mutex<Vec<u32>>,
 }
 
 impl Default for FakeDesktop {
@@ -97,6 +98,7 @@ impl Default for FakeDesktop {
             microphones: Mutex::default(),
             microphone: Mutex::default(),
             camera: Mutex::default(),
+            rotations: Mutex::default(),
         }
     }
 }
@@ -213,7 +215,8 @@ impl Desktop for FakeDesktop {
         Box::pin(async move { Ok(source) })
     }
 
-    fn camera(&self) -> Pending<'_, anyhow::Result<omnilinkd::capture::Source>> {
+    fn camera(&self, rotation: u32) -> Pending<'_, anyhow::Result<omnilinkd::capture::Source>> {
+        self.rotations.lock().unwrap().push(rotation);
         let (writer, reader) = tokio::io::duplex(1 << 16);
         *self.camera.lock().unwrap() = Some(reader);
         let source = omnilinkd::capture::Source::new(Box::new(writer), Box::new(|| {}));
@@ -2690,6 +2693,7 @@ async fn the_phones_camera_streams_into_the_virtual_one() {
     let mut events = desktop.subscribe();
     let camera = v1::StreamOpen {
         kind: v1::StreamKind::Camera as i32,
+        rotation: 90,
         ..Default::default()
     };
     let open = async |phone: &Phone| {
@@ -2707,6 +2711,7 @@ async fn the_phones_camera_streams_into_the_virtual_one() {
     let mut seen = [0u8; 4];
     video.read_exact(&mut seen).await.unwrap();
     assert_eq!(&seen, b"h264");
+    assert_eq!(*fake.rotations.lock().unwrap(), [90]);
 
     // There is one virtual camera: another phone's stream is closed while it runs.
     let mut second = open(&other).await.open_stream(&camera).await.unwrap();
@@ -2737,6 +2742,7 @@ async fn the_phones_microphone_streams_into_a_virtual_one() {
         kind: v1::StreamKind::Microphone as i32,
         sample_rate: 48_000,
         channels: 1,
+        rotation: 0,
     };
     let connect = || Connection::connect(&phone.identity, "phone", addr);
     let mut stream = connect().await.unwrap().open_stream(&open).await.unwrap();
