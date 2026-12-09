@@ -1156,7 +1156,7 @@ per-device authorization and visible indicator as 3.8.
         from desktop (new; not in                               
         the original scope)                                     
 
-  5.4   Send new photos to the    Pictures/OmniLink             building
+  5.4   Send new photos to the    Pictures/OmniLink             done
         desktop as they are taken
         (new)                    
 
