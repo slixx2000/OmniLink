@@ -28,6 +28,8 @@ use tracing::{info, warn};
 
 /// A phone that stops sending without closing has gone.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a write may wait for room in the pipe before the audio is dropped.
+const FULL_WAIT: Duration = Duration::from_millis(5);
 
 /// A virtual microphone, written to until dropped.
 pub struct Source {
@@ -111,7 +113,8 @@ where
                 }
                 None => None,
             };
-            let ended = pump(daemon, device, stream, source).await;
+            let frame = 2 * open.channels as usize;
+            let ended = pump(daemon, device, stream, source, frame).await;
             info!(peer = %device, "microphone off: {ended}");
             if let (Some(bus), Some(id)) = (bus, notice) {
                 let _ = notify::close(&bus, id).await;
@@ -139,8 +142,11 @@ async fn pump<S: AsyncRead + Unpin>(
     device: &str,
     mut stream: S,
     mut source: Source,
+    frame: usize,
 ) -> String {
     let mut buffer = vec![0u8; 16 * 1024];
+    // Bytes of a frame not yet complete: audio is dropped only in whole frames.
+    let mut partial = Vec::new();
     let mut checked = Instant::now();
     loop {
         let read = match timeout(READ_TIMEOUT, stream.read(&mut buffer)).await {
@@ -149,9 +155,20 @@ async fn pump<S: AsyncRead + Unpin>(
             Ok(Ok(0)) => return "stopped on the phone".into(),
             Ok(Ok(read)) => read,
         };
-        if let Err(error) = source.writer.write_all(&buffer[..read]).await {
-            return format!("the virtual microphone went away: {error}");
+        partial.extend_from_slice(&buffer[..read]);
+        let whole = partial.len() - partial.len() % frame;
+        // While nothing records from it, PipeWire stops reading the pipe. Waiting for it would stall
+        // the phone, so what does not fit now is dropped. A pipe write of at most 4096 bytes
+        // (PIPE_BUF, a whole number of frames) is all or nothing. It waits a little, not at all:
+        // tokio only knows a new pipe is writable after its first try.
+        for chunk in partial[..whole].chunks(4096) {
+            match timeout(FULL_WAIT, source.writer.write(chunk)).await {
+                Err(_) => break,
+                Ok(Err(error)) => return format!("the virtual microphone went away: {error}"),
+                Ok(Ok(_)) => {}
+            }
         }
+        partial.drain(..whole);
         // The registry is a file: look at it once a second, not per chunk.
         if checked.elapsed() >= Duration::from_secs(1) {
             checked = Instant::now();

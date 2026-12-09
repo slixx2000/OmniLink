@@ -69,7 +69,7 @@ struct FakeDesktop {
     /// Virtual microphones made ("name|label|rate|channels"), and what the
     /// latest one receives.
     microphones: Mutex<Vec<String>>,
-    microphone: Mutex<Option<tokio::io::DuplexStream>>,
+    microphone: Mutex<Option<tokio::net::unix::pipe::Receiver>>,
 }
 
 impl Default for FakeDesktop {
@@ -203,7 +203,8 @@ impl Desktop for FakeDesktop {
     ) -> Pending<'a, anyhow::Result<omnilinkd::microphone::Source>> {
         let made = format!("{name}|{label}|{rate}|{channels}");
         self.microphones.lock().unwrap().push(made);
-        let (writer, reader) = tokio::io::duplex(1 << 20);
+        // A real pipe, as on the desktop: full means a write waits, all or nothing.
+        let (writer, reader) = tokio::net::unix::pipe::pipe().unwrap();
         *self.microphone.lock().unwrap() = Some(reader);
         let source = omnilinkd::microphone::Source::new(Box::new(writer), Box::new(|| {}));
         Box::pin(async move { Ok(source) })
@@ -2683,7 +2684,7 @@ async fn the_phones_microphone_streams_into_a_virtual_one() {
     };
     let connect = || Connection::connect(&phone.identity, "phone", addr);
     let mut stream = connect().await.unwrap().open_stream(&open).await.unwrap();
-    stream.write_all(b"pcm bytes").await.unwrap();
+    stream.write_all(b"pcm bytes!").await.unwrap();
     stream.flush().await.unwrap();
 
     // On: an event, a source named after the phone, the bytes in it.
@@ -2699,9 +2700,15 @@ async fn the_phones_microphone_streams_into_a_virtual_one() {
         )]
     );
     let mut source = fake.microphone.lock().unwrap().take().unwrap();
-    let mut heard = [0u8; 9];
+    let mut heard = [0u8; 10];
     source.read_exact(&mut heard).await.unwrap();
-    assert_eq!(&heard, b"pcm bytes");
+    assert_eq!(&heard, b"pcm bytes!");
+    // Nothing reads the source (no app records from it): the phone is not held up, the rest is dropped.
+    let more = vec![7u8; 3 << 20];
+    timeout(Duration::from_secs(5), stream.write_all(&more))
+        .await
+        .expect("a source nobody reads must not stall the phone")
+        .unwrap();
 
     // A second stream while it runs is closed.
     let mut second = connect().await.unwrap().open_stream(&open).await.unwrap();
@@ -2712,7 +2719,11 @@ async fn the_phones_microphone_streams_into_a_virtual_one() {
     let off = Event::MicrophoneActive(phone.id.clone(), false);
     while events.recv().await.unwrap() != off {}
     assert!(!desktop.microphones.active(&phone.id));
-    assert_eq!(source.read(&mut [0u8; 1]).await.unwrap(), 0);
+    // What fitted in the pipe is whole frames of it, and then the end.
+    let mut rest = Vec::new();
+    source.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.len() < more.len() && rest.len() % 2 == 0);
+    assert!(rest.iter().all(|&b| b == 7));
 
     // Anything but a microphone, or odd audio, makes no source.
     let odd = v1::StreamOpen {

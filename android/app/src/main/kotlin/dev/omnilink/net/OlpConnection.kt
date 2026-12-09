@@ -17,6 +17,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
+import java.net.Socket
 import javax.net.ssl.SSLSocket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,8 @@ private const val PAIRING_TIMEOUT_MS = 120_000
 /** One TLS connection to another OmniLink device, with this device as the client. */
 class OlpConnection private constructor(
     private val socket: SSLSocket,
+    /** The TCP socket under [socket]: closing it unblocks a blocked write, which closing [socket] does not. */
+    private val tcp: Socket,
     private val identity: Identity,
     private val own: DeviceInfo,
     private val trust: TrustStore,
@@ -55,16 +58,17 @@ class OlpConnection private constructor(
             port: Int,
             connectTimeoutMs: Int = REPLY_TIMEOUT_MS,
         ): OlpConnection = withContext(Dispatchers.IO) {
-            val socket = identity.sslContext.socketFactory.createSocket() as SSLSocket
+            val tcp = Socket()
             try {
-                socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                tcp.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                tcp.tcpNoDelay = true
+                val socket = identity.sslContext.socketFactory.createSocket(tcp, host, port, true) as SSLSocket
                 socket.soTimeout = REPLY_TIMEOUT_MS
-                socket.tcpNoDelay = true
                 socket.enabledProtocols = arrayOf("TLSv1.3")
                 socket.startHandshake()
-                OlpConnection(socket, identity, own, trust)
+                OlpConnection(socket, tcp, identity, own, trust)
             } catch (e: Exception) {
-                socket.close()
+                tcp.close()
                 throw e
             }
         }
@@ -72,14 +76,15 @@ class OlpConnection private constructor(
 
     /**
      * Runs blocking socket work. A blocked read ignores thread interruption, so
-     * cancellation closes the socket, which makes the read fail at once.
+     * cancellation closes the socket, which makes the read fail at once. It closes
+     * the TCP socket: closing the TLS one waits for a blocked write to finish first.
      */
     private suspend fun <T> io(block: () -> T): T = coroutineScope {
         val work = async(Dispatchers.IO) { block() }
         try {
             work.await()
         } catch (e: CancellationException) {
-            socket.close()
+            tcp.close()
             throw e
         }
     }
