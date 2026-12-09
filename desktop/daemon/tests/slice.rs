@@ -2127,6 +2127,66 @@ async fn send_file_over_dbus() {
     assert!(progress.len() < 10, "{progress:?}");
 }
 
+/// The phone closes the data connection before its FileCancel goes out; the
+/// user should read "cancelled", not "connection lost".
+#[tokio::test]
+async fn a_cancel_after_the_connection_closed_still_counts() {
+    use tokio::io::AsyncReadExt;
+    let (desktop, _fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    // More than the socket buffers hold, so the daemon is still writing.
+    let file = temp_dir().join("big.bin");
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(24 * 1024 * 1024)
+        .unwrap();
+
+    for cancels in [true, false] {
+        let transfer = omnilinkd::files::send(&desktop, &phone.id, &file)
+            .await
+            .unwrap();
+        let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+        wire::unpack::<v1::FileOffer>(&envelope).unwrap();
+        let accept = v1::FileResponse {
+            transfer_id: transfer.clone(),
+            accepted: true,
+            offset: 0,
+            reason: String::new(),
+        };
+        phone
+            .conn
+            .reply(&envelope.message_id, &accept)
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), async {
+            loop {
+                // The answer may still be on its way to the daemon.
+                let mut stream = open_data(&phone.identity, addr, &transfer, 0).await;
+                if let Ok(1) = stream.read(&mut [0u8; 1]).await {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if cancels {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let cancel = v1::FileCancel {
+                transfer_id: transfer.clone(),
+            };
+            phone.send(&cancel).await;
+        }
+        let (ok, error) = transfer_ended(&mut events, &transfer).await;
+        assert!(!ok);
+        match cancels {
+            true => assert_eq!(error, "cancelled on the phone"),
+            false => assert!(error.starts_with("the connection was lost"), "{error}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn screenshot_to_a_phone_without_file_transfer_fails_cleanly() {
     let fake = Arc::new(FakeDesktop::default());
