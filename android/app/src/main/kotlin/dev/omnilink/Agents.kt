@@ -122,8 +122,8 @@ class Agents(private val app: OmniLinkApp) {
 
     private companion object {
         // Theme.kt's Paper and Dim, as ARGB ints for RemoteViews.
-        const val PAPER = 0xFFE6EDE9.toInt()
-        const val DIM = 0xFF8FA39A.toInt()
+        const val PAPER = 0xFFE8EAEC.toInt()
+        const val DIM = 0xFF979DA2.toInt()
     }
 }
 

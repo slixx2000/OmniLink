@@ -16,7 +16,7 @@
 namespace {
 
 // OmniLink's own palette, the phone app's: used whenever no Omarchy theme is found.
-const QString Ink = "#0d1110", Panel = "#151b19", Line = "#2a3430", Paper = "#e6ede9", Dim = "#8fa39a",
+const QString Ink = "#08090a", Panel = "#17191c", Line = "#2a2d31", Paper = "#e8eaec", Dim = "#979da2",
               Mint = "#7ce3b6", Coral = "#ff8a80";
 
 QString mix(const QString &from, const QString &to, double amount) {
