@@ -4,6 +4,7 @@
         <file>AboutPage.qml</file>
         <file>Body.qml</file>
         <file>Card.qml</file>
+        <file>Chameleon.qml</file>
         <file>CommandButton.qml</file>
         <file>Field.qml</file>
         <file>Header.qml</file>

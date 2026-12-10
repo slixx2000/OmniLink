@@ -102,7 +102,8 @@ import dev.omnilink.net.LinkState
 import dev.omnilink.net.PairingInvite
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import dev.omnilink.ui.AsciiMark
+import dev.omnilink.ui.Chameleon
+import dev.omnilink.ui.Mood
 import dev.omnilink.ui.BackButton
 import dev.omnilink.ui.Card
 import dev.omnilink.ui.Chevron
@@ -385,7 +386,7 @@ private fun HomeScreen(
             if (paired.isEmpty()) {
                 // First run leads straight into pairing.
                 TerminalCard {
-                    AsciiMark(Modifier.padding(vertical = 4.dp))
+                    Hunting(app, Modifier.padding(vertical = 4.dp))
                     Tagline()
                     Prompt()
                 }
@@ -548,9 +549,19 @@ private fun PairScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onPaired:
     val before = remember { paired.size }
     if (paired.size > before) LaunchedEffect(Unit) { onPaired() }
     Page("Pair a computer", menu) {
+        Hunting(app)
         Text(startPairing("Start pairing on the computer first: ", " in its launcher, or "), color = Dim, style = MaterialTheme.typography.bodyMedium)
         PairSources(app)
     }
+}
+
+/** The chameleon looking for computers on this network, flicking its tongue once one shows up. */
+@Composable
+private fun Hunting(app: OmniLinkApp, modifier: Modifier = Modifier) {
+    val paired by app.paired.collectAsState()
+    val discovered by app.discovered.collectAsState()
+    val found = discovered.values.any { found -> paired.none { it.id == found.id } }
+    Chameleon(if (found) Mood.FOUND else Mood.SEARCHING, modifier)
 }
 
 /** Nearby computers and the manual address, shared by the first-run Home and the Pair screen. */
