@@ -4,6 +4,8 @@ Secure, local-first integration between a Linux computer and an Android phone: d
 
 A phone and a computer on the same network find each other, pair by comparing a 6-digit code, and stay connected over mutually authenticated TLS 1.3 with the phone app closed. Nothing leaves your network.
 
+**Using it:** the [user guide](docs/user-guide.md). **What changed:** [CHANGELOG.md](CHANGELOG.md). **Security model and reporting:** [SECURITY.md](SECURITY.md).
+
 ## What works today
 
 | Feature | Phone | Desktop |
