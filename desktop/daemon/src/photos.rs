@@ -7,23 +7,14 @@
 //! whether it may browse.
 
 use crate::{server::Daemon, wire};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use olp::v1;
-use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
-use tokio::{sync::oneshot, time::timeout};
+use std::{path::PathBuf, time::Duration};
 
 /// Thumbnails take the phone a moment.
 const WAIT: Duration = Duration::from_secs(20);
 /// The most asked for at once; the phone may send fewer.
 pub const MAX_PAGE: u32 = 60;
-
-type Answer = Result<v1::PhotoList, String>;
-
-/// Page requests waiting for the phone, by message id: (device, answer).
-#[derive(Default)]
-pub struct Photos {
-    waiting: Mutex<HashMap<String, (String, oneshot::Sender<Answer>)>>,
-}
 
 /// One photo as D-Bus `Photos` lists it.
 pub type Listed = (i64, String, i64, u64, String);
@@ -36,21 +27,8 @@ pub async fn list(daemon: &Daemon, device: &str, before: i64, limit: u32) -> Res
         limit: limit.clamp(1, MAX_PAGE),
     };
     let envelope = wire::pack(&daemon.identity.device_id, "", &request);
-    let id = envelope.message_id.clone();
-    let (sender, answer) = oneshot::channel();
-    let waiting = &daemon.photos.waiting;
-    waiting
-        .lock()
-        .unwrap()
-        .insert(id.clone(), (device.into(), sender));
-    let answer = async {
-        daemon.queue(device, envelope).await?;
-        let answer = answer.await.context("the phone disconnected")?;
-        answer.map_err(|reason| anyhow!("the phone refused: {reason}"))
-    };
-    let answer = timeout(WAIT, answer).await;
-    waiting.lock().unwrap().remove(&id);
-    let page = answer.context("the phone did not answer")??;
+    let answer = daemon.request(device, envelope, WAIT).await?;
+    let page: v1::PhotoList = wire::unpack(&answer)?;
 
     let dir = thumbnail_dir(daemon, device);
     let mut listed = Vec::with_capacity(page.photos.len());
@@ -76,22 +54,6 @@ pub async fn list(daemon: &Daemon, device: &str, before: i64, limit: u32) -> Res
 pub async fn fetch(daemon: &Daemon, device: &str, id: i64) -> Result<()> {
     ensure!(id > 0, "no such photo");
     daemon.send_to(device, &v1::PhotoRequest { id }).await
-}
-
-/// The phone's answer (a `PhotoList`, or an `Error`'s message) to the page
-/// request `request_id`. False if it answers no request of ours.
-pub fn answered(daemon: &Daemon, device: &str, request_id: &str, answer: Answer) -> bool {
-    let mut waiting = daemon.photos.waiting.lock().unwrap();
-    if waiting
-        .get(request_id)
-        .is_none_or(|(asked, _)| asked != device)
-    {
-        return false;
-    }
-    if let Some((_, sender)) = waiting.remove(request_id) {
-        let _ = sender.send(answer);
-    }
-    true
 }
 
 /// `$XDG_RUNTIME_DIR/omnilink/photos/<first 8 of the device id>`, next to

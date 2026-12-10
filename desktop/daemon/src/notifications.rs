@@ -33,7 +33,6 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use tokio::{sync::oneshot, time::timeout};
 use tracing::{debug, info, warn};
 
 /// Title and text longer than this are cut, with an ellipsis.
@@ -60,9 +59,6 @@ pub const UNSEEN: Duration = Duration::from_secs(1);
 const DISMISSED_BY_USER: u32 = 2;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// What the phone said about a reply; the error is its reason.
-type Outcome = Result<(), String>;
-
 struct Card {
     device: String,
     key: String,
@@ -84,8 +80,6 @@ pub struct Notifications {
     cards: Mutex<HashMap<u32, Card>>,
     /// Device → (start of its current second, notifications in it).
     rate: Mutex<HashMap<String, (Instant, u32)>>,
-    /// Replies the phone has not confirmed yet: message id → device, outcome.
-    replies: Mutex<HashMap<String, (String, oneshot::Sender<Outcome>)>>,
 }
 
 impl Notifications {
@@ -214,9 +208,6 @@ pub async fn dismissed(
 pub fn forget(daemon: &Daemon, device_id: &str) {
     let state = &daemon.notifications;
     state.rate.lock().unwrap().remove(device_id);
-    let mut replies = state.replies.lock().unwrap();
-    replies.retain(|_, (device, _)| device != device_id);
-    drop(replies);
     let mut ids = Vec::new();
     state.cards.lock().unwrap().retain(|id, card| {
         let ours = card.device == device_id;
@@ -330,47 +321,15 @@ async fn send_reply(daemon: &Daemon, card: &Card, index: u32, text: &str) -> Res
     confirmed(daemon, &card.device, envelope, REPLY_TIMEOUT).await
 }
 
-/// Sends `envelope` to `device` and waits up to `wait` for its answer: an
-/// empty confirmation (passed to [`replied`] by the dispatcher) or an Error.
-/// Used by replies and by SMS (feature 5.3).
+/// Sends `envelope` to `device` and waits up to `wait` for its empty
+/// confirmation (or an Error). Used by replies and by SMS (feature 5.3).
 pub(crate) async fn confirmed(
     daemon: &Daemon,
     device: &str,
     envelope: v1::Envelope,
     wait: Duration,
 ) -> Result<()> {
-    let id = envelope.message_id.clone();
-    let (sender, outcome) = oneshot::channel();
-    let replies = &daemon.notifications.replies;
-    replies
-        .lock()
-        .unwrap()
-        .insert(id.clone(), (device.to_string(), sender));
-    let outcome = async {
-        let queued = daemon.queue(device, envelope).await;
-        queued.context("The phone is not connected.")?;
-        let outcome = outcome.await.context("The phone disconnected.")?;
-        outcome.map_err(|reason| anyhow::anyhow!("The phone refused it: {reason}"))
-    };
-    let outcome = timeout(wait, outcome).await;
-    replies.lock().unwrap().remove(&id);
-    outcome.context("The phone did not confirm it.")?
-}
-
-/// The device's answer to a message sent with [`confirmed`] with id `request_id`.
-/// False if it answers no reply of ours.
-pub fn replied(daemon: &Daemon, device_id: &str, request_id: &str, outcome: Outcome) -> bool {
-    let mut replies = daemon.notifications.replies.lock().unwrap();
-    if replies
-        .get(request_id)
-        .is_none_or(|(device, _)| device != device_id)
-    {
-        return false;
-    }
-    if let Some((_, sender)) = replies.remove(request_id) {
-        let _ = sender.send(outcome);
-    }
-    true
+    daemon.request(device, envelope, wait).await.map(drop)
 }
 
 /// Up to three buttons keyed by the phone's index, the reply's first.

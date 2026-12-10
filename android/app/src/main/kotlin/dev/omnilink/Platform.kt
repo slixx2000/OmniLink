@@ -78,37 +78,14 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
         if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("host", host).put("port", port))
     }
 
-    fun setClipboardSync(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("clipboard", enabled))
-    }
-
-    fun setNotificationSync(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("notifications", enabled))
-    }
-
-    fun setMediaControl(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("media", enabled))
-    }
-
-    fun setPauseForCalls(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("calls", enabled))
-    }
-
-    fun setAgentUsage(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("agents", enabled))
-    }
-
-    fun setBrowsePhotos(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("browse", enabled))
-    }
-
-    fun setSendPhotos(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("photos", enabled))
-    }
-
-    fun setSendSms(deviceId: String, enabled: Boolean) {
-        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put("sms", enabled))
-    }
+    fun setClipboardSync(deviceId: String, enabled: Boolean) = set(deviceId, "clipboard", enabled)
+    fun setNotificationSync(deviceId: String, enabled: Boolean) = set(deviceId, "notifications", enabled)
+    fun setMediaControl(deviceId: String, enabled: Boolean) = set(deviceId, "media", enabled)
+    fun setPauseForCalls(deviceId: String, enabled: Boolean) = set(deviceId, "calls", enabled)
+    fun setAgentUsage(deviceId: String, enabled: Boolean) = set(deviceId, "agents", enabled)
+    fun setBrowsePhotos(deviceId: String, enabled: Boolean) = set(deviceId, "browse", enabled)
+    fun setSendPhotos(deviceId: String, enabled: Boolean) = set(deviceId, "photos", enabled)
+    fun setSendSms(deviceId: String, enabled: Boolean) = set(deviceId, "sms", enabled)
 
     fun address(deviceId: String): InetSocketAddress? =
         list().firstOrNull { it.id == deviceId && it.host != null }
@@ -121,6 +98,11 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
             json.optBoolean("clipboard"), json.optBoolean("notifications"), json.optBoolean("media"),
             json.optBoolean("calls"), json.optBoolean("agents"), json.optBoolean("photos"), json.optBoolean("browse"), json.optBoolean("sms"),
         )
+    }
+
+    /** One per-device setting; nothing for a device no longer paired. */
+    private fun set(deviceId: String, key: String, on: Boolean) {
+        if (isTrusted(deviceId)) save(deviceId, read(deviceId).put(key, on))
     }
 
     private fun read(deviceId: String) = JSONObject(prefs.getString(deviceId, null) ?: "{}")

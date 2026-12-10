@@ -3,7 +3,7 @@ use crate::{
     identity::{Identity, fingerprint},
     input, link, media, notifications,
     pairing::{self, Prompt},
-    photos, presence,
+    presence,
     registry::Registry,
     tasks, tls, wire,
 };
@@ -42,6 +42,9 @@ const UNTRUSTED: usize = 64;
 const NAME_MAX: usize = 64;
 
 /// Asks the local user whether the pairing code matches.
+/// What a phone answered a request with: the message, or its Error's reason.
+type Answer = Result<v1::Envelope, String>;
+
 pub type Approver = Arc<dyn Fn(Prompt) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// Something the D-Bus API (or a test) may want to tell its clients about.
@@ -125,6 +128,8 @@ pub struct Daemon {
     /// Held by the one pairing request being answered.
     pairing_busy: tokio::sync::Mutex<()>,
     sessions: Mutex<HashMap<String, Session>>,
+    /// Requests waiting for the phone's answer: message id → device, answer.
+    waiting: Mutex<HashMap<String, (String, oneshot::Sender<Answer>)>>,
     events: broadcast::Sender<Event>,
     pub battery: battery::Readings,
     pub clipboard: clipboard::Clipboard,
@@ -135,7 +140,6 @@ pub struct Daemon {
     pub agents: agents::Agents,
     pub tasks: tasks::Tasks,
     pub captures: capture::Captures,
-    pub photos: photos::Photos,
     pub presence: presence::Presence,
     pub theme: crate::theme::Theme,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
@@ -153,6 +157,7 @@ impl Daemon {
             pairing: Mutex::default(),
             pairing_busy: tokio::sync::Mutex::default(),
             sessions: Mutex::default(),
+            waiting: Mutex::default(),
             events: broadcast::channel(64).0,
             battery: battery::Readings::default(),
             clipboard: clipboard::Clipboard::default(),
@@ -163,7 +168,6 @@ impl Daemon {
             agents: agents::Agents::default(),
             tasks: tasks::Tasks::default(),
             captures: capture::Captures::default(),
-            photos: photos::Photos::default(),
             presence: presence::Presence::default(),
             theme: crate::theme::Theme::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
@@ -308,6 +312,46 @@ impl Daemon {
             .context("connection closed")
     }
 
+    /// Sends `envelope` to `device` and waits up to `wait` for the message
+    /// answering it (passed to [`Daemon::answered`] by `dispatch`); the
+    /// phone's Error is a refusal. Used by replies, SMS and photo pages.
+    pub(crate) async fn request(
+        &self,
+        device: &str,
+        envelope: v1::Envelope,
+        wait: Duration,
+    ) -> Result<v1::Envelope> {
+        let id = envelope.message_id.clone();
+        let (sender, answer) = oneshot::channel();
+        let entry = (device.to_string(), sender);
+        self.waiting.lock().unwrap().insert(id.clone(), entry);
+        let answer = async {
+            let queued = self.queue(device, envelope).await;
+            queued.context("The phone is not connected.")?;
+            let answer = answer.await.context("The phone disconnected.")?;
+            answer.map_err(|reason| anyhow::anyhow!("The phone refused it: {reason}"))
+        };
+        let answer = timeout(wait, answer).await;
+        self.waiting.lock().unwrap().remove(&id);
+        answer.context("The phone did not answer.")?
+    }
+
+    /// The device's answer to a [`Daemon::request`] with id `request_id`.
+    /// False if it answers no request of ours.
+    fn answered(&self, device: &str, request_id: &str, answer: Answer) -> bool {
+        let mut waiting = self.waiting.lock().unwrap();
+        if waiting
+            .get(request_id)
+            .is_none_or(|(asked, _)| asked != device)
+        {
+            return false;
+        }
+        if let Some((_, sender)) = waiting.remove(request_id) {
+            let _ = sender.send(answer);
+        }
+        true
+    }
+
     /// Revokes a paired device, telling it so if it is connected. Returns
     /// whether it was paired.
     pub fn unpair(&self, device_id: &str) -> Result<bool> {
@@ -326,6 +370,11 @@ impl Daemon {
         battery::forget(self, device_id);
         clipboard::forget(self, device_id);
         notifications::forget(self, device_id);
+        // Its requests end now ("The phone disconnected."), not at their timeout.
+        self.waiting
+            .lock()
+            .unwrap()
+            .retain(|_, (asked, _)| asked != device_id);
         files::forget(self, device_id);
         media::forget(self, device_id);
         input::forget(self, device_id);
@@ -388,6 +437,11 @@ impl Daemon {
             battery::forget(self, device_id);
             clipboard::forget(self, device_id);
             notifications::forget(self, device_id);
+            // Its requests end now ("The phone disconnected."), not at their timeout.
+            self.waiting
+                .lock()
+                .unwrap()
+                .retain(|_, (asked, _)| asked != device_id);
             media::forget(self, device_id);
             input::forget(self, device_id);
             agents::forget(self, device_id);
@@ -715,17 +769,11 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::PhotoList::full_name() {
         // One that comes too late is ignored.
-        photos::answered(
-            daemon,
-            peer_id,
-            &envelope.request_id,
-            Ok(wire::unpack(envelope)?),
-        );
+        daemon.answered(peer_id, &envelope.request_id, Ok(envelope.clone()));
         return Ok(true);
     }
     if kind == v1::NotificationReplied::full_name() || kind == v1::SmsSent::full_name() {
-        // One that comes too late is ignored.
-        notifications::replied(daemon, peer_id, &envelope.request_id, Ok(()));
+        daemon.answered(peer_id, &envelope.request_id, Ok(envelope.clone()));
         return Ok(true);
     }
     if kind == v1::FileOffer::full_name() {
@@ -774,10 +822,7 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     if kind == v1::Error::full_name() {
         let reason = wire::unpack::<v1::Error>(envelope).map(|error| error.message);
         let reason = reason.unwrap_or_default();
-        if photos::answered(daemon, peer_id, &envelope.request_id, Err(reason.clone())) {
-            return Ok(true);
-        }
-        if !notifications::replied(daemon, peer_id, &envelope.request_id, Err(reason)) {
+        if !daemon.answered(peer_id, &envelope.request_id, Err(reason)) {
             files::error(daemon, peer_id, envelope);
         }
         return Ok(true);

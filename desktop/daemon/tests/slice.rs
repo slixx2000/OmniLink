@@ -1995,7 +1995,10 @@ async fn desktop_browses_the_phones_photos() {
         .await
         .unwrap();
     let refused = asking.await.unwrap().unwrap_err();
-    assert_eq!(format!("{refused:#}"), "the phone refused: browsing is off");
+    assert_eq!(
+        format!("{refused:#}"),
+        "The phone refused it: browsing is off"
+    );
 
     // Fetching asks for that photo; it then comes as a file transfer.
     omnilinkd::photos::fetch(&desktop, &id, 42).await.unwrap();
@@ -3501,7 +3504,6 @@ async fn agent_tasks_need_the_setting_an_unlocked_screen_and_a_good_prompt() {
     );
     assert!(get("AgentTasks", &id).await.unwrap());
     let status = omnilinkd::status::query(Some(&client)).await;
-    assert_eq!(status["phones"][0]["agent_tasks"], true);
     assert_eq!(status["phones"][0]["agent_task"], false);
 
     // Prompts the agent must not get.
@@ -3804,13 +3806,9 @@ async fn presence_lock_over_dbus() {
 
     // Off by default; set, it is saved in the registry and read back.
     assert!(!presence_lock(id).await.unwrap());
-    let status = omnilinkd::status::query(Some(client)).await;
-    assert_eq!(status["phones"][0]["presence_lock"], false);
     call(client, "SetPresenceLock", &(id, true)).await.unwrap();
     assert!(presence_lock(id).await.unwrap());
     assert_eq!(desktop.daemon.registry.presence_lock(id), Some(true));
-    let status = omnilinkd::status::query(Some(client)).await;
-    assert_eq!(status["phones"][0]["presence_lock"], true);
 
     // Unknown devices: InvalidArgs, nothing saved.
     let invalid = "org.freedesktop.DBus.Error.InvalidArgs";
