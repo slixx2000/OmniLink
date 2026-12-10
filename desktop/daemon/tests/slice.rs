@@ -373,6 +373,47 @@ async fn rejected_pairing_trusts_no_one() {
     assert!(!desktop.registry.is_trusted(&identity.device_id));
 }
 
+#[tokio::test]
+async fn one_pairing_request_at_a_time() {
+    // The desktop user has not answered the first phone yet.
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let waiting = answer.clone();
+    let slow: Approver = Arc::new(move |_| {
+        let waiting = waiting.clone();
+        Box::pin(async move {
+            waiting.notified().await;
+            true
+        })
+    });
+    let (desktop, addr) = start(Some(slow)).await;
+    let (first, first_registry) = phone();
+    let mut conn = Connection::connect(&first, "phone", addr).await.unwrap();
+    let pairing = tokio::spawn(async move { conn.pair(&first_registry, |_| async { true }).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // A second request meanwhile is declined at once, named or not.
+    let (second, second_registry) = phone();
+    let mut conn = Connection::connect(&second, "\u{202e}Pixel 9\n", addr)
+        .await
+        .unwrap();
+    assert!(
+        conn.pair(&second_registry, |_| async { true })
+            .await
+            .is_err()
+    );
+    assert!(!desktop.registry.is_trusted(&second.device_id));
+
+    answer.notify_one();
+    assert!(pairing.await.unwrap().unwrap());
+    assert!(desktop.registry.is_trusted(&first.device_id));
+}
+
+#[test]
+fn device_names_are_cleaned() {
+    assert_eq!(server::display_name(" \u{202e}Pixel\n 9 "), "Pixel 9");
+    assert_eq!(server::display_name(&"x".repeat(500)).len(), 64);
+}
+
 /// A phone already paired with a fresh daemon, not yet connected.
 async fn paired() -> (Arc<Daemon>, SocketAddr, Identity, Registry) {
     let (desktop, addr) = start(Some(approver(Arc::default(), true))).await;

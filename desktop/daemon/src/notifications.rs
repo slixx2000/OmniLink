@@ -43,6 +43,8 @@ const MAX_LABEL: usize = 256;
 const MAX_KEY: usize = 1024;
 /// A larger icon, or one that is not a PNG, is left out.
 pub const MAX_ICON: usize = 64 * 1024;
+/// Icons kept at most (32 MiB at `MAX_ICON` each).
+const MAX_ICONS: usize = 500;
 /// A longer reply is not sent; the phone counts UTF-16 code units.
 pub const MAX_REPLY: usize = 4096;
 /// How long the phone has to confirm a reply.
@@ -395,8 +397,9 @@ fn buttons(
 /// The icon as a file the notification server can read, named by its hash
 /// in the desktop's icon directory (`$XDG_RUNTIME_DIR/omnilink/icons`).
 /// None when there is none, or it is not a PNG of at most `MAX_ICON` bytes.
-// ponytail: never deleted; one small file per app icon, and the runtime
-// directory is emptied at logout. Prune by age if that ever adds up.
+// One small file per app icon, emptied at logout; past `MAX_ICONS` (a phone
+// sending endless distinct icons into the RAM-backed runtime directory) the
+// folder is emptied. ponytail: all at once; age them out if real phones get there.
 fn icon(desktop: &dyn Desktop, png: &[u8]) -> Option<String> {
     if png.is_empty() {
         return None;
@@ -409,6 +412,9 @@ fn icon(desktop: &dyn Desktop, png: &[u8]) -> Option<String> {
     let name = hex(&Sha256::digest(png));
     let path = dir.join(format!("{name}.png"));
     if !path.exists() {
+        if fs::read_dir(&dir).is_ok_and(|files| files.count() >= MAX_ICONS) {
+            let _ = fs::remove_dir_all(&dir);
+        }
         // Renamed into place, so the server never reads half a file.
         let partial = dir.join(format!("{name}.{}.part", hex(&wire::random::<4>())));
         let written = fs::create_dir_all(&dir)
