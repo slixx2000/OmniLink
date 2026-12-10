@@ -71,15 +71,34 @@ import dev.omnilink.ui.Mint
 import dev.omnilink.ui.Panel
 import dev.omnilink.ui.Paper
 import dev.omnilink.ui.SectionLabel
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import dev.omnilink.protocol.v1.Agent
+import dev.omnilink.ui.Amber
+import dev.omnilink.ui.Meter
 import kotlin.concurrent.thread
 
 // The home screen's quick actions, laid out by the user like Android's Quick Settings and iOS's Control Center:
-// one page of tiles in four columns, each tile wide (two columns: icon, name, state) or compact (one: the icon).
+// one page of tiles in four columns, each tile wide (two columns: icon, name, state) or compact (one: the icon);
+// the agent usage tile can also be large (the whole row, every meter).
 
-enum class TileGroup(val label: String) { SEND("send"), CONTROL("control"), CAPTURE("capture"), SYNC("sync") }
+enum class TileGroup(val label: String) { SEND("send"), CONTROL("control"), CAPTURE("capture"), SYNC("sync"), INFO("info") }
 
-/** Everything a tile can do. [toggle]s are settings, filled with the accent while on; the rest are actions. */
-enum class QuickAction(val key: String, @DrawableRes val icon: Int, val title: String, val group: TileGroup, val toggle: Boolean = false) {
+/** How many of the four columns a tile takes, and its letter in the saved layout. */
+enum class TileSize(val span: Int, val code: String) { COMPACT(1, "c"), WIDE(2, "w"), LARGE(4, "l") }
+
+/**
+ * Everything a tile can do. [toggle]s are settings, filled with the accent while on; the rest are actions, or
+ * (the info group) something to read. [sizes] are the sizes it comes in, in the order a tap on Resize cycles.
+ */
+enum class QuickAction(
+    val key: String,
+    @DrawableRes val icon: Int,
+    val title: String,
+    val group: TileGroup,
+    val toggle: Boolean = false,
+    val sizes: List<TileSize> = listOf(TileSize.WIDE, TileSize.COMPACT),
+) {
     SEND_CLIPBOARD("clipboard", R.drawable.ic_send_clipboard, "Send clipboard", TileGroup.SEND),
     SEND_FILE("file", R.drawable.ic_send_file, "Send file", TileGroup.SEND),
     TOUCHPAD("touchpad", R.drawable.ic_touchpad, "Touchpad", TileGroup.CONTROL),
@@ -93,9 +112,13 @@ enum class QuickAction(val key: String, @DrawableRes val icon: Int, val title: S
     MEDIA("media", R.drawable.ic_media_control, "Media control", TileGroup.SYNC, toggle = true),
     CALLS("calls", R.drawable.ic_pause_for_calls, "Pause for calls", TileGroup.SYNC, toggle = true),
     PHOTOS("photos", R.drawable.ic_photos, "Send photos", TileGroup.SYNC, toggle = true),
+    USAGE("usage", R.drawable.ic_agent_usage, "Agent usage", TileGroup.INFO, sizes = TileSize.entries.toList().let { listOf(it[2], it[1], it[0]) }),
 }
 
-data class Tile(val action: QuickAction, val wide: Boolean = true)
+/** One tile; [agents] are the agent ids the usage tile shows (null: all of them). */
+data class Tile(val action: QuickAction, val size: TileSize = action.sizes.first(), val agents: Set<String>? = null) {
+    val wide get() = size != TileSize.COMPACT
+}
 
 /** The saved layout and the edits on it; pure, so [QuickActionsTest] runs it without Android. */
 object Tiles {
@@ -106,24 +129,31 @@ object Tiles {
         Tile(QuickAction.NOTIFICATIONS), Tile(QuickAction.CLIPBOARD_SYNC),
     )
 
-    /** "clipboard:w,touchpad:c"; unknown or repeated keys are skipped (an older or newer app wrote them). */
+    /**
+     * "clipboard:w,touchpad:c,usage:l:claude+codex"; unknown or repeated keys are skipped (an older or newer app
+     * wrote them), and a size the action does not come in becomes its first.
+     */
     fun parse(saved: String?): List<Tile> {
         if (saved == null) return DEFAULT
         if (saved.isEmpty()) return emptyList()
         return saved.split(',').mapNotNull { item ->
-            val action = QuickAction.entries.find { it.key == item.substringBefore(':') } ?: return@mapNotNull null
-            Tile(action, item.substringAfter(':', "w") != "c")
+            val parts = item.split(':')
+            val action = QuickAction.entries.find { it.key == parts[0] } ?: return@mapNotNull null
+            val size = action.sizes.find { it.code == parts.getOrNull(1) } ?: action.sizes.first()
+            Tile(action, size, parts.getOrNull(2)?.split('+')?.filter { it.isNotEmpty() }?.toSet())
         }.distinctBy { it.action }
     }
 
-    fun format(tiles: List<Tile>) = tiles.joinToString(",") { it.action.key + if (it.wide) ":w" else ":c" }
+    fun format(tiles: List<Tile>) = tiles.joinToString(",") { tile ->
+        tile.action.key + ":" + tile.size.code + (tile.agents?.let { ":" + it.sorted().joinToString("+") } ?: "")
+    }
 
-    /** Rows of [columns], filled in order; a wide tile (two columns) that does not fit starts the next row. */
+    /** Rows of [columns], filled in order; a tile that does not fit starts the next row. */
     fun rows(tiles: List<Tile>, columns: Int = COLUMNS): List<List<Tile>> {
         val rows = mutableListOf<MutableList<Tile>>()
         var used = columns
         for (tile in tiles) {
-            val span = if (tile.wide) 2 else 1
+            val span = minOf(tile.size.span, columns)
             if (used + span > columns) {
                 rows += mutableListOf<Tile>()
                 used = 0
@@ -143,7 +173,17 @@ object Tiles {
 
     fun remove(tiles: List<Tile>, action: QuickAction) = tiles.filter { it.action != action }
 
-    fun resize(tiles: List<Tile>, action: QuickAction) = tiles.map { if (it.action == action) it.copy(wide = !it.wide) else it }
+    /** The next of the action's sizes. */
+    fun resize(tiles: List<Tile>, action: QuickAction) = tiles.map { tile ->
+        if (tile.action != action) tile
+        else tile.copy(size = action.sizes[(action.sizes.indexOf(tile.size) + 1) % action.sizes.size])
+    }
+
+    /** Shows or hides agent [id] on the usage tile; [all] are the agents known now (the start when none is chosen). */
+    fun toggleAgent(tiles: List<Tile>, id: String, all: List<String>) = tiles.map { tile ->
+        if (tile.action != QuickAction.USAGE) tile
+        else (tile.agents ?: all.toSet()).let { shown -> tile.copy(agents = if (id in shown) shown - id else shown + id) }
+    }
 }
 
 /** How a tile looks and what a tap does, for one computer. */
@@ -162,12 +202,66 @@ fun QuickTiles(app: OmniLinkApp, paired: List<PairedDevice>, states: Map<String,
         OutlinedButton(onClick = onEdit, shape = MaterialTheme.shapes.small) { Text("Add quick actions") }
         return
     }
+    val usage by app.agents.usage.collectAsState()
+    val tongue by app.tongueMeters.collectAsState()
     TileGrid(tiles) { tile, width, modifier ->
         val s = state(tile.action)
-        TileView(
-            tile, s, width,
-            modifier.combinedClickable(enabled = s.enabled, onLongClick = onEdit, onClick = s.tap),
-        )
+        val clicks = modifier.combinedClickable(enabled = s.enabled, onLongClick = onEdit, onClick = s.tap)
+        if (tile.action == QuickAction.USAGE) UsageTile(tile, shownAgents(usage[device.id]?.usage?.agentsList.orEmpty(), tile.agents), tongue, s, clicks)
+        else TileView(tile, s, width, clicks)
+    }
+}
+
+/** The usage tile's agents: those chosen, in the computer's order (all of them when none were chosen). */
+fun shownAgents(all: List<Agent>, chosen: Set<String>?) = if (chosen == null) all else all.filter { it.id in chosen }
+
+/**
+ * The agent usage tile: compact, the busiest first limit (the session); wide, each shown agent's first limit;
+ * large, every limit of every shown agent. Meters as everywhere else (the tongue, or plain bars).
+ */
+@Composable
+private fun UsageTile(tile: Tile, agents: List<Agent>, tongue: Boolean, state: TileState, modifier: Modifier) {
+    val busiest = agents.mapNotNull { it.limitsList.firstOrNull()?.used }.maxOrNull()
+    Box(
+        modifier
+            .clip(MaterialTheme.shapes.large)
+            .background(Panel)
+            .clearAndSetSemantics {
+                contentDescription = tile.action.title
+                stateDescription = state.detail
+                role = Role.Button
+            },
+        contentAlignment = if (tile.wide) Alignment.TopStart else Alignment.Center,
+    ) {
+        if (!tile.wide) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(painterResource(tile.action.icon), null, Modifier.size(22.dp), tint = Cream)
+                Text(busiest?.let { "${percent(it)}%" } ?: "–", color = if (busiest != null && busiest >= 0.9f) Amber else Paper, style = MaterialTheme.typography.labelMedium)
+            }
+            return@Box
+        }
+        Column(Modifier.padding(12.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(tile.action.icon), null, Modifier.size(18.dp), tint = Cream)
+                Spacer(Modifier.width(8.dp))
+                Text(tile.action.title, color = Paper, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (agents.isEmpty()) Text(state.detail, color = Dim, style = MaterialTheme.typography.labelMedium, maxLines = 2)
+            agents.forEach { agent ->
+                val limits = if (tile.size == TileSize.LARGE) agent.limitsList else agent.limitsList.take(1)
+                if (tile.size == TileSize.LARGE || limits.isEmpty()) {
+                    Text(agent.name, color = Paper, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                limits.forEach { limit ->
+                    Row {
+                        val label = if (tile.size == TileSize.LARGE) limit.label else agent.name
+                        Text(label, Modifier.weight(1f), color = if (tile.size == TileSize.LARGE) Dim else Paper, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${percent(limit.used)}%", color = Paper, style = MaterialTheme.typography.labelMedium)
+                    }
+                    Meter(limit.used, tongue, low = limit.used >= 0.9f)
+                }
+            }
+        }
     }
 }
 
@@ -244,6 +338,9 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
             QuickAction.MEDIA -> setting(device.mediaControl, { app.setMediaControl(id, it) })
             QuickAction.CALLS -> if (Calls.supported) setting(device.pauseForCalls, { app.setPauseForCalls(id, it) })
                 else TileState("needs Android 12", false, false) {}
+            QuickAction.USAGE -> TileState(
+                if (!device.agentUsage) "turn on agent usage" else "from ${device.name}", false, true,
+            ) { onRoute("plugin/${Plugin.AGENTS.key}") }
             QuickAction.PHOTOS -> setting(device.sendPhotos, { on ->
                 if (on && !app.photos.permitted()) { waiting = action.key; permission.launch(app.photos.permission) }
                 else app.setSendPhotos(id, on)
@@ -265,7 +362,8 @@ private fun TileGrid(tiles: List<Tile>, tile: @Composable (Tile, Dp, Modifier) -
                 // As tall as the tallest tile, so a two-line name or a large font never cuts a row short.
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     row.forEach { t ->
-                        val width = if (t.wide) column * 2 + gap else column
+                        val span = minOf(t.size.span, columns)
+                        val width = column * span + gap * (span - 1)
                         // A fixed minimum, not the column width: on a tablet that made tiles twice as tall as their content.
                         tile(t, width, Modifier.width(width).fillMaxHeight().heightIn(min = 80.dp))
                     }
@@ -308,6 +406,12 @@ private fun TileView(tile: Tile, state: TileState?, width: Dp, modifier: Modifie
             Icon(painterResource(tile.action.icon), null, Modifier.size(24.dp).graphicsLayer { this.alpha = alpha }, tint = if (on) Ink else Cream)
         }
     }
+}
+
+/** What Resize does next: "Make large", "Make wide" or "Make compact". */
+private fun sizeLabel(tile: Tile): String {
+    val sizes = tile.action.sizes
+    return "Make " + sizes[(sizes.indexOf(tile.size) + 1) % sizes.size].name.lowercase()
 }
 
 /**
@@ -362,11 +466,11 @@ fun EditTiles(app: OmniLinkApp) {
                 }
                 .combinedClickable { selected = if (selected == action.key) null else action.key }
                 .clearAndSetSemantics {
-                    contentDescription = action.title + if (tile.wide) ", wide" else ", compact"
+                    contentDescription = action.title + ", " + tile.size.name.lowercase()
                     customActions = listOfNotNull(
                         CustomAccessibilityAction("Move earlier") { save(Tiles.move(current, index, index - 1)); true }.takeIf { index > 0 },
                         CustomAccessibilityAction("Move later") { save(Tiles.move(current, index, index + 1)); true }.takeIf { index < tiles.size - 1 },
-                        CustomAccessibilityAction(if (tile.wide) "Make compact" else "Make wide") { save(Tiles.resize(current, action)); true },
+                        CustomAccessibilityAction(sizeLabel(tile)) { save(Tiles.resize(current, action)); true },
                         CustomAccessibilityAction("Remove") { save(Tiles.remove(current, action)); true },
                     )
                 },
@@ -376,10 +480,28 @@ fun EditTiles(app: OmniLinkApp) {
     tiles.find { it.action.key == selected }?.let { tile ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { save(Tiles.resize(tiles, tile.action)) }, shape = MaterialTheme.shapes.small) {
-                Text(if (tile.wide) "Make compact" else "Make wide")
+                Text(sizeLabel(tile))
             }
             OutlinedButton(onClick = { save(Tiles.remove(tiles, tile.action)); selected = null }, shape = MaterialTheme.shapes.small) {
                 Text("Remove")
+            }
+        }
+        if (tile.action == QuickAction.USAGE) {
+            // Every agent any computer reported, by id.
+            val usage by app.agents.usage.collectAsState()
+            val all = usage.values.flatMap { it.usage.agentsList }.distinctBy { it.id }
+            SectionLabel("agents shown")
+            if (all.isEmpty()) Text("No agent usage yet: turn on AI agents for a computer.", color = Dim, style = MaterialTheme.typography.bodySmall)
+            all.forEach { agent ->
+                val shown = tile.agents?.contains(agent.id) ?: true
+                Row(
+                    Modifier.fillMaxWidth().toggleable(shown, role = Role.Checkbox) { save(Tiles.toggleAgent(tiles, agent.id, all.map { it.id })) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(shown, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(agent.name, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
     }
