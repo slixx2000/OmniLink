@@ -136,6 +136,11 @@ pub trait Desktop: Send + Sync {
     fn start_agent(&self, _prompt: &str) -> Result<Child> {
         anyhow::bail!("there is no agent launcher here")
     }
+    /// Asks the user Run or Reject in a notification (`body` is markup).
+    /// False when rejected, dismissed or there is no one to ask.
+    fn confirm<'a>(&'a self, _summary: &'a str, _body: &'a str) -> Pending<'a, bool> {
+        Box::pin(async { false })
+    }
 
     /// A virtual microphone named `name`, shown as `label`, fed with
     /// 16-bit PCM (feature 5.2).
@@ -534,6 +539,30 @@ impl Desktop for Wayland {
             command.current_dir(home);
         }
         command.spawn().context(AGENT_LAUNCHER)
+    }
+
+    /// `notify-send --wait` prints the chosen action. Arguments, no shell;
+    /// `--` so neither text is read as an option.
+    fn confirm<'a>(&'a self, summary: &'a str, body: &'a str) -> Pending<'a, bool> {
+        Box::pin(async move {
+            let args = [
+                "--app-name=OmniLink",
+                "--icon=omnilink",
+                "--urgency=critical",
+                "--action=run=Run",
+                "--action=reject=Reject",
+                "--wait",
+                "--",
+                summary,
+                body,
+            ];
+            let mut command = self.command("notify-send");
+            command.args(args).stdout(Stdio::piped());
+            command
+                .output()
+                .await
+                .is_ok_and(|output| output.stdout.trim_ascii() == b"run")
+        })
     }
 
     fn locked(&self) -> Pending<'_, bool> {

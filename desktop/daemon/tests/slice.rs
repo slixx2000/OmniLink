@@ -60,6 +60,8 @@ struct FakeDesktop {
     agents: Mutex<Vec<tokio::process::ChildStdin>>,
     /// The agent fails at once (`false`).
     agent_fails: std::sync::atomic::AtomicBool,
+    /// The user at the desktop chooses Reject for agent tasks.
+    rejects_tasks: std::sync::atomic::AtomicBool,
     no_agent: std::sync::atomic::AtomicBool,
     /// What the user types when asked; None cancels.
     typed: Mutex<Option<String>>,
@@ -94,6 +96,7 @@ impl Default for FakeDesktop {
             prompts: Mutex::default(),
             agents: Mutex::default(),
             agent_fails: Default::default(),
+            rejects_tasks: Default::default(),
             no_agent: Default::default(),
             typed: Mutex::default(),
             no_ask: Default::default(),
@@ -241,6 +244,13 @@ impl Desktop for FakeDesktop {
         *self.screen.lock().unwrap() = Some(reader);
         let source = omnilinkd::capture::Source::new(Box::new(writer), Box::new(|| {}));
         Box::pin(async move { Ok(source) })
+    }
+
+    fn confirm<'a>(&'a self, _summary: &'a str, _body: &'a str) -> Pending<'a, bool> {
+        let run = !self
+            .rejects_tasks
+            .load(std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move { run })
     }
 
     fn start_agent(&self, prompt: &str) -> anyhow::Result<tokio::process::Child> {
@@ -3494,6 +3504,15 @@ async fn agent_tasks_need_the_setting_an_unlocked_screen_and_a_good_prompt() {
 
     // Another one within 5 s is refused.
     task_refused(&mut phone, "And another").await;
+    assert_eq!(fake.prompts().len(), 1);
+
+    // Rejected on the desktop: refused, and the agent never sees it.
+    tokio::time::sleep(Duration::from_millis(5100)).await;
+    fake.rejects_tasks
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    task_refused(&mut phone, "Delete everything").await;
+    fake.rejects_tasks
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(fake.prompts().len(), 1);
 
     // The agent's window closes: the phone is told, the notice goes.

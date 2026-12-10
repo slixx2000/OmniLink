@@ -429,7 +429,7 @@ private fun AgentsSection(app: OmniLinkApp) {
             "were typed there: the agent's own permission settings apply (Omarchy starts Claude Code in auto mode, " +
             "which runs what it judges safe without asking). The computer decides: turn on Allow agent tasks for this " +
             "phone there; it is off by default and never allowed while the computer is locked, so this phone has no " +
-            "switch for it. Sharing text to Ask agent on computer starts it on the first connected computer that " +
+            "switch for it. Each task waits for someone at the computer to choose Run. Sharing text to Ask agent on computer starts it on the first connected computer that " +
             "allows it. You get a notification when the task's window closes.",
     )
 }

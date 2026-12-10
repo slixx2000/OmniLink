@@ -1,6 +1,10 @@
 //! Feature 4.7: agentic actions from the phone. The phone sends a prompt and
-//! the desktop's default AI agent opens with it in a terminal window, where
-//! it asks the user there before acting, as for a typed prompt.
+//! the desktop's default AI agent opens with it in a terminal window.
+//! Omarchy starts that agent unattended (no "may I run this?" questions), so
+//! a task is as good as running commands on this computer: each one waits for
+//! the user to choose Run in a notification here (`Desktop::confirm`, at most
+//! `CONFIRM_TIMEOUT`), one question per phone at a time, and at most
+//! `MAX_RUNNING` tasks per phone run at once.
 //!
 //! The desktop authorizes it per phone, like remote input (`input`): a
 //! registry setting "Allow agent tasks", off by default (D-Bus
@@ -39,6 +43,12 @@ pub const MAX_PROMPT: usize = 16 * 1024;
 const START_INTERVAL: Duration = Duration::from_secs(5);
 /// How much of the prompt the notification shows, in bytes.
 const PREVIEW: usize = 80;
+/// How much of the prompt the Run/Reject question shows, in bytes.
+const QUESTION: usize = 600;
+/// Unanswered this long, the question counts as Reject.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+/// Tasks one phone may have running at once.
+const MAX_RUNNING: usize = 3;
 
 #[derive(Default)]
 pub struct Tasks {
@@ -48,6 +58,8 @@ pub struct Tasks {
     running: Mutex<HashMap<String, HashSet<String>>>,
     /// When each device last started one, across sessions.
     started: Mutex<HashMap<String, Instant>>,
+    /// Devices whose task waits for the user's Run or Reject.
+    asking: Mutex<HashSet<String>>,
 }
 
 impl Tasks {
@@ -150,8 +162,67 @@ pub async fn start(
             .get(device_id)
             .is_some_and(|last| now.duration_since(*last) < START_INTERVAL);
         ensure!(!recent, "another agent task started less than 5 s ago");
+        let running = tasks
+            .running
+            .lock()
+            .unwrap()
+            .get(device_id)
+            .map_or(0, |ids| ids.len());
+        ensure!(
+            running < MAX_RUNNING,
+            "{MAX_RUNNING} agent tasks are already running"
+        );
+        ensure!(
+            tasks.asking.lock().unwrap().insert(device_id.into()),
+            "another agent task waits for an answer on the computer"
+        );
         started.insert(device_id.into(), now);
     }
+    // Asking takes up to a minute: not on the session's reader loop.
+    let (daemon, device_id, request_id) = (
+        daemon.clone(),
+        device_id.to_string(),
+        request_id.to_string(),
+    );
+    tokio::spawn(async move {
+        let result = confirm_and_start(&daemon, &device_id, &request_id, prompt).await;
+        daemon.tasks.asking.lock().unwrap().remove(&device_id);
+        if let Err(error) = result {
+            info!(peer = %device_id, "agent task refused: {error:#}");
+            let refused = v1::Error {
+                code: v1::ErrorCode::Invalid as i32,
+                message: format!("{error:#}"),
+            };
+            let _ = daemon.reply_to(&device_id, &request_id, &refused).await;
+        }
+    });
+    Ok(())
+}
+
+async fn confirm_and_start(
+    daemon: &Arc<Daemon>,
+    device_id: &str,
+    request_id: &str,
+    prompt: String,
+) -> Result<()> {
+    let tasks = &daemon.tasks;
+    let name = daemon.connected().remove(device_id).unwrap_or_default();
+    let question = format!("Run an agent task from {name}?");
+    let body = format!(
+        "{}\n\nThe agent will act without asking first.",
+        notifications::escape(&notifications::truncate(prompt.trim(), QUESTION))
+    );
+    let answer = tokio::time::timeout(CONFIRM_TIMEOUT, daemon.desktop.confirm(&question, &body));
+    ensure!(
+        matches!(answer.await, Ok(true)),
+        "the computer's user did not choose Run"
+    );
+    // The screen may have locked, or the setting gone off, while it asked.
+    refresh(daemon, device_id).await;
+    ensure!(
+        tasks.gate.get(device_id).unwrap_or_default().allowed,
+        "agent tasks are no longer allowed"
+    );
     let child = daemon
         .desktop
         .start_agent(&prompt)
@@ -171,7 +242,6 @@ pub async fn start(
         task_id: task_id.clone(),
     };
     let _ = daemon.reply_to(device_id, request_id, &started).await;
-    let name = daemon.connected().remove(device_id).unwrap_or_default();
     let summary = format!("{name} started an agent task");
     let body = notifications::escape(&notifications::truncate(prompt.trim(), PREVIEW));
     tokio::spawn(watch(
