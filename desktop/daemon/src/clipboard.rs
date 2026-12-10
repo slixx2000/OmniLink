@@ -154,6 +154,12 @@ pub trait Desktop: Send + Sync {
     fn camera(&self, _rotation: u32) -> Pending<'_, Result<crate::capture::Source>> {
         Box::pin(async { anyhow::bail!("there is no virtual camera here") })
     }
+
+    /// A window titled `title` showing the phone's screen as H.264 (feature
+    /// 5.6); the stream ends when the user closes it.
+    fn screen<'a>(&'a self, _title: &'a str) -> Pending<'a, Result<crate::capture::Source>> {
+        Box::pin(async { anyhow::bail!("there is no screen to show it on") })
+    }
 }
 
 #[derive(Default)]
@@ -452,6 +458,18 @@ impl Desktop for Wayland {
 
     fn camera(&self, rotation: u32) -> Pending<'_, Result<crate::capture::Source>> {
         Box::pin(crate::capture::v4l2_camera(rotation))
+    }
+
+    fn screen<'a>(&'a self, title: &'a str) -> Pending<'a, Result<crate::capture::Source>> {
+        let mut command = self.command("ffplay");
+        // SDL picks X11 when it can; the service has no DISPLAY anyway. The
+        // app id lets window rules find it.
+        command.env("SDL_VIDEODRIVER", "wayland");
+        command.env("SDL_VIDEO_WAYLAND_WMCLASS", "omnilink-mirror");
+        Box::pin(async move {
+            anyhow::ensure!(self.display.is_some(), "no Wayland display to show it on");
+            crate::capture::ffplay_window(command, title)
+        })
     }
 
     fn icon_dir(&self) -> Option<PathBuf> {

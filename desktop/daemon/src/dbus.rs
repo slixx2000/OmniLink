@@ -246,6 +246,11 @@ impl Api {
         self.daemon.captures.active(id, olp::v1::StreamKind::Camera)
     }
 
+    /// Whether the device's screen is shown in a window here (feature 5.6).
+    fn screen(&self, id: &str) -> bool {
+        self.daemon.captures.active(id, olp::v1::StreamKind::Screen)
+    }
+
     /// Sends `url` to a connected device, which offers to open it. Refused
     /// (InvalidArgs) unless it is an http(s) link of at most 8 KiB with no
     /// whitespace, and the device is connected.
@@ -427,6 +432,11 @@ impl Api {
     async fn camera_active(emitter: &SignalEmitter<'_>, id: &str, active: bool)
     -> zbus::Result<()>;
 
+    /// The same for its screen (see `Screen`).
+    #[zbus(signal)]
+    async fn screen_active(emitter: &SignalEmitter<'_>, id: &str, active: bool)
+    -> zbus::Result<()>;
+
     /// A link from the device was opened in the browser. The URL itself
     /// never goes over D-Bus.
     #[zbus(signal)]
@@ -604,6 +614,7 @@ async fn forward(
                 Api::microphone_active(&emitter, &id, active).await
             }
             Ok(Event::CameraActive(id, active)) => Api::camera_active(&emitter, &id, active).await,
+            Ok(Event::ScreenActive(id, active)) => Api::screen_active(&emitter, &id, active).await,
             Ok(Event::PresenceLocked(id)) => Api::presence_locked(&emitter, &id).await,
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
             Ok(Event::TransferProgress {

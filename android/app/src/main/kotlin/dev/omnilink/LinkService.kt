@@ -121,6 +121,7 @@ class LinkService : Service() {
             app.files.attach(id, link, scope)
             app.microphone.attach(id, link)
             app.camera.attach(id, link)
+            app.screen.attach(id, link)
             app.photos.attach(id, link)
             app.sms.attach(id, link, scope)
             link.on(Types.DESKTOP_THEME) { app.desktopTheme(DesktopTheme.parseFrom(it.payload)) }

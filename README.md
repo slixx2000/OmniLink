@@ -27,6 +27,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | AI agent tasks from the phone (allowed per phone on the desktop) | type a prompt, or share text, and it opens in your default agent on the computer | Omarchy (`omarchy agent prompt`); the bar shows while a task from the phone runs |
 | Phone as a microphone | started on the phone, Stop in its notification | a PipeWire source "<phone> (OmniLink)"; the bar shows it is on |
 | Phone as a webcam | started on the phone, front or back camera, upright or sideways | the v4l2loopback camera "OmniLink" (set up once, below); the bar shows it is on |
+| Phone screen mirroring | started on the phone, Android asks each time; watch only | a window with the phone's screen (`ffplay`, part of ffmpeg); closing it stops sharing |
 | Presence lock (opt-in, desktop app) | | locks the computer a minute after the phone leaves; never unlocks |
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |

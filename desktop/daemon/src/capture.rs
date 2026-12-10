@@ -1,5 +1,5 @@
 //! Features 5.2 and 5.1: the phone's microphone and camera as a microphone
-//! and a camera on this computer.
+//! and a camera on this computer; 5.6: the phone's screen in a window here.
 //!
 //! The phone opens a data connection whose first frame is `StreamOpen`
 //! (`server::handle` passes it here) and sends raw PCM or H.264 until it
@@ -8,7 +8,9 @@
 //! v4l2loopback device), which apps pick like any other, and says it is in
 //! use: `Event::MicrophoneActive`/`CameraActive` (D-Bus signals of the same
 //! names, `Microphone`/`Camera`, the bar widget) and a notification until it
-//! ends.
+//! ends. The screen goes to a viewer window (`Desktop::screen`: ffplay),
+//! which is its own indicator; closing it ends the stream
+//! (`Event::ScreenActive`).
 
 use crate::{
     notify,
@@ -79,6 +81,7 @@ impl Captures {
 fn shown(device: &str, kind: Kind, on: bool) -> Event {
     match kind {
         Kind::Camera => Event::CameraActive(device.into(), on),
+        Kind::Screen => Event::ScreenActive(device.into(), on),
         _ => Event::MicrophoneActive(device.into(), on),
     }
 }
@@ -107,6 +110,7 @@ where
         .unwrap_or_else(|| "Phone".into());
     let started = match kind {
         Kind::Camera => daemon.desktop.camera(open.rotation).await,
+        Kind::Screen => daemon.desktop.screen(&format!("{name} · OmniLink")).await,
         _ => {
             let source_name = format!("omnilink_{}", &device[..device.len().min(8)]);
             let label = format!("{} (OmniLink)", printable(&name));
@@ -116,10 +120,10 @@ where
                 .await
         }
     };
-    let what = if kind == Kind::Camera {
-        "camera"
-    } else {
-        "microphone"
+    let what = match kind {
+        Kind::Camera => "camera",
+        Kind::Screen => "screen",
+        _ => "microphone",
     };
     match started {
         Ok(source) => {
@@ -127,6 +131,8 @@ where
             info!(peer = %device, "{what} on");
             let bus = daemon.notifications.bus().cloned();
             let notice = match &bus {
+                // The window shows it.
+                Some(_) if kind == Kind::Screen => None,
                 Some(bus) => {
                     let summary = format!("{name}'s {what} is on");
                     let body = format!(
@@ -138,7 +144,7 @@ where
             };
             // Audio may be dropped in whole frames; video only goes to ffmpeg, which never stalls.
             let frame = (kind == Kind::Microphone).then(|| 2 * open.channels as usize);
-            let ended = pump(daemon, device, stream, source, frame).await;
+            let ended = pump(daemon, device, stream, source, frame, what).await;
             info!(peer = %device, "{what} off: {ended}");
             if let (Some(bus), Some(id)) = (bus, notice) {
                 let _ = notify::close(&bus, id).await;
@@ -157,7 +163,7 @@ where
 
 fn check(open: &v1::StreamOpen) -> Result<()> {
     match open.kind() {
-        Kind::Camera => {
+        Kind::Camera | Kind::Screen => {
             ensure!([0, 90, 180, 270].contains(&open.rotation), "bad rotation");
             Ok(())
         }
@@ -181,6 +187,7 @@ async fn pump<S: AsyncRead + Unpin>(
     mut stream: S,
     mut source: Source,
     frame: Option<usize>,
+    what: &str,
 ) -> String {
     let mut buffer = vec![0u8; 16 * 1024];
     // Bytes of a frame not yet complete: audio is dropped only in whole frames.
@@ -199,7 +206,7 @@ async fn pump<S: AsyncRead + Unpin>(
         };
         let Some(frame) = frame else {
             if let Err(error) = source.writer.write_all(&buffer[..read]).await {
-                return format!("the virtual camera went away: {error}");
+                return format!("the {what}'s output went away: {error}");
             }
             continue;
         };
@@ -316,6 +323,25 @@ pub async fn v4l2_camera(rotation: u32) -> Result<Source> {
         .spawn()
         .context("ffmpeg is not installed")?;
     let stdin = child.stdin.take().context("no ffmpeg stdin")?;
+    Ok(Source::new(Box::new(stdin), Box::new(move || drop(child))))
+}
+
+/// `Desktop::screen`: an ffplay window titled `title` showing the phone's
+/// H.264, closed when the returned [`Source`] drops; the user closing it
+/// ends the stream. `command` is ffplay with the desktop's environment.
+pub fn ffplay_window(mut command: Command, title: &str) -> Result<Source> {
+    let mut child = command
+        .args(["-hide_banner", "-loglevel", "error", "-autoexit"])
+        // Show each frame as it comes: no lookahead, no buffering, no pacing
+        // by timestamps (a raw stream has none worth following).
+        .args(["-probesize", "32", "-analyzeduration", "0"])
+        .args(["-fflags", "nobuffer", "-flags", "low_delay", "-framedrop"])
+        .args(["-vf", "setpts=0", "-window_title", title])
+        .args(["-f", "h264", "-i", "pipe:0"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .context("ffplay (part of ffmpeg) is not installed")?;
+    let stdin = child.stdin.take().context("no ffplay stdin")?;
     Ok(Source::new(Box::new(stdin), Box::new(move || drop(child))))
 }
 

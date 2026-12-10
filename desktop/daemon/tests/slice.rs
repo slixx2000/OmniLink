@@ -73,6 +73,9 @@ struct FakeDesktop {
     /// What the virtual camera is fed, and the rotations asked for.
     camera: Mutex<Option<tokio::io::DuplexStream>>,
     rotations: Mutex<Vec<u32>>,
+    /// Screen windows opened (their titles), and what the latest one shows.
+    screens: Mutex<Vec<String>>,
+    screen: Mutex<Option<tokio::io::DuplexStream>>,
 }
 
 impl Default for FakeDesktop {
@@ -98,6 +101,8 @@ impl Default for FakeDesktop {
             microphones: Mutex::default(),
             microphone: Mutex::default(),
             camera: Mutex::default(),
+            screens: Mutex::default(),
+            screen: Mutex::default(),
             rotations: Mutex::default(),
         }
     }
@@ -223,6 +228,17 @@ impl Desktop for FakeDesktop {
         self.rotations.lock().unwrap().push(rotation);
         let (writer, reader) = tokio::io::duplex(1 << 16);
         *self.camera.lock().unwrap() = Some(reader);
+        let source = omnilinkd::capture::Source::new(Box::new(writer), Box::new(|| {}));
+        Box::pin(async move { Ok(source) })
+    }
+
+    fn screen<'a>(
+        &'a self,
+        title: &'a str,
+    ) -> Pending<'a, anyhow::Result<omnilinkd::capture::Source>> {
+        self.screens.lock().unwrap().push(title.into());
+        let (writer, reader) = tokio::io::duplex(1 << 16);
+        *self.screen.lock().unwrap() = Some(reader);
         let source = omnilinkd::capture::Source::new(Box::new(writer), Box::new(|| {}));
         Box::pin(async move { Ok(source) })
     }
@@ -3806,4 +3822,48 @@ async fn desktop_theme_follows_omarchy() {
     std::fs::remove_file(current.join("theme/colors.toml")).unwrap();
     let theme: v1::DesktopTheme = phone.receive().await;
     assert_eq!(theme, v1::DesktopTheme::default());
+}
+
+#[tokio::test]
+async fn the_phones_screen_shows_in_a_window() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fake = Arc::new(FakeDesktop::default());
+    let (desktop, addr) = start_with(
+        Some(approver(Arc::default(), true)),
+        fake.clone(),
+        presence::GRACE,
+    )
+    .await;
+    let phone = Phone::connect(addr).await;
+    let mut events = desktop.subscribe();
+    let screen = v1::StreamOpen {
+        kind: v1::StreamKind::Screen as i32,
+        ..Default::default()
+    };
+    let mut stream = Connection::connect(&phone.identity, "phone", addr)
+        .await
+        .unwrap()
+        .open_stream(&screen)
+        .await
+        .unwrap();
+    stream.write_all(b"h264").await.unwrap();
+    stream.flush().await.unwrap();
+    let on = Event::ScreenActive(phone.id.clone(), true);
+    while events.recv().await.unwrap() != on {}
+    assert_eq!(*fake.screens.lock().unwrap(), ["phone · OmniLink"]);
+    // Not the virtual camera: a phone can mirror its screen and be a webcam at once.
+    assert!(fake.camera.lock().unwrap().is_none());
+    let mut window = fake.screen.lock().unwrap().take().unwrap();
+    let mut seen = [0u8; 4];
+    window.read_exact(&mut seen).await.unwrap();
+    assert_eq!(&seen, b"h264");
+
+    // The user closes the window: the phone's stream is closed.
+    drop(window);
+    stream.write_all(b"more").await.unwrap();
+    stream.flush().await.unwrap();
+    let off = Event::ScreenActive(phone.id.clone(), false);
+    while events.recv().await.unwrap() != off {}
+    assert_eq!(stream.read(&mut [0u8; 1]).await.unwrap_or(0), 0);
+    assert!(!desktop.captures.active(&phone.id, v1::StreamKind::Screen));
 }

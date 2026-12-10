@@ -23,14 +23,16 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * A live capture from this phone to one computer at a time: the microphone (feature 5.2) or the camera
- * (5.1). The user starts it here, in the foreground (Android lets nothing else start one); its
- * [CaptureService] runs it, and the computer shows it in use. No setting: starting it is the permission.
+ * A live capture from this phone to one computer at a time: the microphone (feature 5.2), the camera
+ * (5.1) or the screen (5.6). The user starts it here, in the foreground (Android lets nothing else start
+ * one); its [CaptureService] runs it, and the computer shows it in use. No setting: starting it is the
+ * permission.
  */
 abstract class Capture(
     protected val app: OmniLinkApp,
     private val service: Class<out CaptureService>,
-    val permission: String,
+    /** The runtime permission to ask for first; null if there is none (the screen asks each time instead). */
+    val permission: String?,
 ) {
     private val links = ConcurrentHashMap<String, Link>()
     private val _streaming = MutableStateFlow<String?>(null)
@@ -42,7 +44,7 @@ abstract class Capture(
         links[deviceId] = link
     }
 
-    fun permitted() = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    fun permitted() = permission == null || app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     /** From the UI, with the app in front and [permission] granted. */
     fun start(deviceId: String) {
@@ -75,7 +77,7 @@ abstract class Capture(
 
 /** Holds a [Capture] in the foreground, as Android requires, with a Stop button. */
 abstract class CaptureService(
-    /** "microphone" or "camera": the notification's words and channel. */
+    /** "microphone", "camera" or "screen": the notification's words and channel. */
     private val what: String,
     private val type: Int,
     private val icon: Int,
@@ -85,6 +87,10 @@ abstract class CaptureService(
     private var job: Job? = null
 
     protected abstract fun capture(app: OmniLinkApp): Capture
+
+    /** The notification's title and text, for computer [name]. */
+    protected open fun title(name: String) = "${what.replaceFirstChar { it.uppercase() }} on for $name"
+    protected open fun text(name: String) = "Apps on $name can use this phone's $what"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -106,7 +112,9 @@ abstract class CaptureService(
             } catch (e: Exception) {
                 if (e !is CancellationException) {
                     Log.w("OmniLink", "$what stream ended", e)
-                    capture.error.value = e.message ?: e.javaClass.simpleName
+                    // A write that fails: the computer closed it (the screen's window, say) or the network went.
+                    capture.error.value = if (e is java.io.IOException) "Stopped by the computer, or the connection dropped"
+                    else e.message ?: e.javaClass.simpleName
                 }
             } finally {
                 stopSelf()
@@ -129,8 +137,8 @@ abstract class CaptureService(
         )
         return Notification.Builder(this, what)
             .setSmallIcon(icon)
-            .setContentTitle("$title on for $name")
-            .setContentText("Apps on $name can use this phone's $what")
+            .setContentTitle(title(name))
+            .setContentText(text(name))
             .setOngoing(true)
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_cancel), "Stop", stop).build())
             .build()

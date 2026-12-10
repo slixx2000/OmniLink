@@ -87,7 +87,7 @@ class Camera(app: OmniLinkApp) : Capture(app, CameraService::class.java, Manifes
                 rotation = turn
             }
             link.openStream(Types.STREAM_OPEN, open) { _, output ->
-                pumpVideo(encoder, output)
+                pumpVideo(encoder, output, "The camera stopped")
             }
         } finally {
             device?.close() // and its session
@@ -145,17 +145,25 @@ private suspend fun configure(device: CameraDevice, surface: Surface, handler: H
     }
 
 /**
- * Sends what [encoder] makes to [out] as it comes (SPS and PPS first, then frames), until [out] throws or
- * nothing comes for 5 s: another app took the camera, which a stream would otherwise hide.
+ * Sends what [encoder] makes to [out] as it comes (SPS and PPS first, then frames), until [out] throws.
+ * If nothing comes for 5 s it throws [stalled] (another app took the camera, which a stream would otherwise
+ * hide); with [stalled] null (the screen, which draws nothing while nothing changes) it sends an access unit
+ * delimiter each second instead, which keeps the desktop's 5 s read timeout from ending a still stream.
  */
-private fun pumpVideo(encoder: MediaCodec, out: OutputStream) {
+internal fun pumpVideo(encoder: MediaCodec, out: OutputStream, stalled: String?) {
     val info = MediaCodec.BufferInfo()
     var last = System.nanoTime()
     while (true) {
         val index = encoder.dequeueOutputBuffer(info, 100_000)
-        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) Log.i("OmniLink", "camera encoder: ${encoder.outputFormat}")
+        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) Log.i("OmniLink", "video encoder: ${encoder.outputFormat}")
         if (index < 0) {
-            if (System.nanoTime() - last > 5_000_000_000) throw IllegalStateException("The camera stopped")
+            val quiet = System.nanoTime() - last
+            if (stalled != null && quiet > 5_000_000_000) throw IllegalStateException(stalled)
+            if (stalled == null && quiet > 1_000_000_000) {
+                out.write(ACCESS_UNIT_DELIMITER)
+                out.flush()
+                last = System.nanoTime()
+            }
             continue
         }
         last = System.nanoTime()

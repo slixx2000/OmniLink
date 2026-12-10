@@ -72,6 +72,7 @@ class OmniLinkApp : Application() {
     val calls = Calls(this)
     val microphone = Microphone(this)
     val camera = Camera(this)
+    val screen = Screen(this)
     val photos = Photos(this)
     val sms = Sms(this)
     val find = Find(this)
