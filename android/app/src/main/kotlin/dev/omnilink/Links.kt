@@ -145,9 +145,8 @@ private fun trimTrailing(url: String): String {
 class ShareLinkActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent.action == Intent.ACTION_SEND) {
-            (application as OmniLinkApp).links.share(intent.getCharSequenceExtra(Intent.EXTRA_TEXT))
-        }
-        finish()
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+        if (intent.action != Intent.ACTION_SEND || text == null) return finish()
+        confirmShare("Open this on your computer?", text) { (application as OmniLinkApp).links.share(text) }
     }
 }

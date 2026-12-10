@@ -307,22 +307,25 @@ class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as OmniLinkApp
-        val uris = shared(intent)
+        val uris = shared(intent).filter { shareable(it.scheme, it.authority, packageName) }
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
         when {
             uris.isNotEmpty() -> {
-                thread {
-                    try {
-                        app.files.send(uris, app.files.connected())
-                    } finally {
-                        runOnUiThread { finish() }
+                val what = if (uris.size == 1) "this file" else "these ${uris.size} files"
+                confirmShare("Send $what to your computer?", null, finishes = false) {
+                    thread {
+                        try {
+                            app.files.send(uris, app.files.connected())
+                        } finally {
+                            runOnUiThread { finish() }
+                        }
                     }
                 }
-                return
             }
-            intent.action == Intent.ACTION_SEND ->
-                app.clipboard.send(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), sensitive = false)
+            intent.action == Intent.ACTION_SEND && text != null ->
+                confirmShare("Copy this to your computer's clipboard?", text) { app.clipboard.send(text, sensitive = false) }
+            else -> finish()
         }
-        finish()
     }
 
     @Suppress("DEPRECATION") // The typed getters are API 33.
@@ -331,4 +334,30 @@ class ShareActivity : Activity() {
         Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         else -> emptyList()
     }
+}
+
+/**
+ * Only another app's content URIs: a `file:` URI or one of our own would have this app read what the sharing
+ * app itself cannot (its private files, or photos once photo sync holds the permission).
+ */
+fun shareable(scheme: String?, authority: String?, ownPackage: String): Boolean =
+    scheme == "content" && authority != null && !authority.startsWith(ownPackage)
+
+/**
+ * Asks before a share reaches the computer. Any app can start the share activities directly, not only the
+ * share sheet, so nothing goes without this tap. Finishes the activity unless [finishes] is false (then
+ * [send] must).
+ */
+fun Activity.confirmShare(question: String, detail: CharSequence?, finishes: Boolean = true, send: () -> Unit) {
+    var sent = false
+    android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        .setTitle(question)
+        .setMessage(detail?.let { if (it.length > 300) "${it.take(300)}…" else it })
+        .setPositiveButton("Send") { _, _ ->
+            sent = true
+            send()
+        }
+        .setNegativeButton("Cancel", null)
+        .setOnDismissListener { if (!sent || finishes) finish() }
+        .show()
 }
