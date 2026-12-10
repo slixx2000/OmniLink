@@ -26,6 +26,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -438,12 +441,21 @@ private fun AgentsSection(app: OmniLinkApp) {
 @Composable
 private fun AgentTaskSection(app: OmniLinkApp) {
     val paired by app.paired.collectAsState()
+    if (paired.isEmpty()) return
+    SectionLabel("start a task")
+    paired.forEach { device -> AgentTaskCard(app, device) }
+}
+
+/**
+ * One computer's prompt, start button and the tasks this phone started there. With [focus] (the Ask agent
+ * quick action's page) the prompt takes the focus, so the keyboard is up at once.
+ */
+@Composable
+fun AgentTaskCard(app: OmniLinkApp, device: PairedDevice, focus: Boolean = false) {
     val links by app.linkStates.collectAsState()
     val states by app.agentTasks.states.collectAsState()
     val tasks by app.agentTasks.book.tasks.collectAsState()
-    if (paired.isEmpty()) return
-    SectionLabel("start a task")
-    paired.forEach { device ->
+    run {
         val state = states[device.id]
         val status = taskStatus(state, links[device.id] is LinkState.Connected, device.name)
         Card {
@@ -452,10 +464,12 @@ private fun AgentTaskSection(app: OmniLinkApp) {
                 if (state?.allowed == true && links[device.id] is LinkState.Connected) {
                     Dot("allowed", Mint)
                     var prompt by rememberSaveable(device.id) { mutableStateOf("") }
+                    val focused = remember { FocusRequester() }
+                    if (focus) LaunchedEffect(Unit) { focused.requestFocus() }
                     OutlinedTextField(
                         value = prompt,
                         onValueChange = { prompt = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focused),
                         placeholder = { Text("Ask the agent…") },
                         minLines = 3,
                         maxLines = 8,

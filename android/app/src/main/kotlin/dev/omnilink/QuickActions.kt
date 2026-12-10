@@ -232,7 +232,7 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
             QuickAction.AGENT -> {
                 val allowed = agents[id]?.allowed == true
                 TileState(when { !reachable -> "not connected"; !allowed -> "not allowed"; else -> "on ${device.name}" }, false, reachable && allowed) {
-                    onRoute("plugin/${Plugin.AGENTS.key}")
+                    onRoute("ask/$id")
                 }
             }
             QuickAction.SCREEN -> capture(app.screen, screen, action.key) { share.launch(app.screen.consentIntent()) }
