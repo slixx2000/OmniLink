@@ -19,6 +19,8 @@ class QuickActionsTest {
         val rows = Tiles.rows(listOf(c(TOUCHPAD), c(PRESENT), c(AGENT), Tile(SEND_FILE), c(MEDIA), c(CALLS), c(PHOTOS), c(SCREEN), c(WEBCAM)))
         assertEquals(listOf(3, 3, 3), rows.map { it.size })
         assertEquals(SEND_FILE, rows[1][0].action)
+        // Two columns (a very large font): a wide tile fills its row.
+        assertEquals(listOf(1, 2), Tiles.rows(listOf(Tile(SEND_FILE), c(MEDIA), c(CALLS)), columns = 2).map { it.size })
     }
 
     @Test fun editsMoveAddResizeAndRemove() {

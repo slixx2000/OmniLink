@@ -42,7 +42,7 @@ Compatibility rules for schema changes:
 
 ## Discovery
 
-The daemon advertises `_omnilink._tcp` over mDNS/DNS-SD with TXT records `id` (device id), `name` and `v` (protocol version). Discovery only locates a device; it grants nothing. When multicast is blocked, the user types the computer's address; the default port is 47821.
+The daemon advertises `_omnilink._tcp` over mDNS/DNS-SD with TXT records `id` (device id), `name`, `v` (protocol version) and, while its pairing mode is on, `pairing=1` (re-announced when the mode turns on or off, so a phone can list the computer as ready to pair; it says only that a pairing window is open, and the codes are still compared). Discovery only locates a device; it grants nothing. When multicast is blocked, the user types the computer's address; the default port is 47821.
 
 ## Transport and framing
 

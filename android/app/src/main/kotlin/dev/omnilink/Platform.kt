@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.omnilink.net.Identity
@@ -128,41 +129,59 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
         prefs.edit().putString(deviceId, json.toString()).apply()
 }
 
-data class Found(val id: String, val name: String, val host: String, val port: Int)
+/** A computer on this network; [pairing] while its pairing mode is on (TXT `pairing=1`). */
+data class Found(val id: String, val name: String, val host: String, val port: Int, val pairing: Boolean = false)
 
 /**
  * OmniLink devices advertising on the local network, keyed by device id.
  * Being listed here grants nothing: trust comes from pairing alone.
+ * From Android 14 each one is followed, so pairing mode turning on or off shows
+ * at once; before that it is read when the computer is found.
  */
-// ponytail: resolveService is deprecated from API 34 and resolves one service
-// at a time on older releases. Switch to registerServiceInfoCallback if
-// devices go missing with several desktops on one network.
 @Suppress("DEPRECATION")
 fun discover(context: Context): Flow<Map<String, Found>> = callbackFlow {
     val nsd = context.getSystemService(NsdManager::class.java)
     val byServiceName = mutableMapOf<String, Found>()
+    val followed = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
     fun publish() = trySend(synchronized(byServiceName) { byServiceName.values.associateBy { it.id } })
+    fun found(info: NsdServiceInfo, host: String?) {
+        val id = info.attributes["id"]?.decodeToString() ?: return
+        host ?: return
+        val name = info.attributes["name"]?.decodeToString() ?: info.serviceName
+        val pairing = info.attributes["pairing"]?.decodeToString() == "1"
+        synchronized(byServiceName) { byServiceName[info.serviceName] = Found(id, name, host, info.port, pairing) }
+        publish()
+    }
+    fun lost(serviceName: String) {
+        synchronized(byServiceName) { byServiceName.remove(serviceName) }
+        publish()
+    }
 
     val listener = object : NsdManager.DiscoveryListener {
         override fun onServiceFound(service: NsdServiceInfo) {
-            nsd.resolveService(service, object : NsdManager.ResolveListener {
-                override fun onServiceResolved(resolved: NsdServiceInfo) {
-                    val id = resolved.attributes["id"]?.decodeToString() ?: return
-                    val host = resolved.host?.hostAddress ?: return
-                    val name = resolved.attributes["name"]?.decodeToString() ?: resolved.serviceName
-                    synchronized(byServiceName) {
-                        byServiceName[resolved.serviceName] = Found(id, name, host, resolved.port)
-                    }
-                    publish()
+            if (Build.VERSION.SDK_INT >= 34) {
+                val callback = object : NsdManager.ServiceInfoCallback {
+                    override fun onServiceUpdated(info: NsdServiceInfo) = found(info, info.hostAddresses.firstOrNull()?.hostAddress)
+                    override fun onServiceLost() = lost(service.serviceName)
+                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+                    override fun onServiceInfoCallbackUnregistered() = Unit
                 }
-
+                synchronized(followed) {
+                    if (followed.containsKey(service.serviceName)) return
+                    followed[service.serviceName] = callback
+                }
+                nsd.registerServiceInfoCallback(service, context.mainExecutor, callback)
+                return
+            }
+            nsd.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onServiceResolved(resolved: NsdServiceInfo) = found(resolved, resolved.host?.hostAddress)
                 override fun onResolveFailed(service: NsdServiceInfo, errorCode: Int) = Unit
             })
         }
 
         override fun onServiceLost(service: NsdServiceInfo) {
-            synchronized(byServiceName) { byServiceName.remove(service.serviceName) }
-            publish()
+            synchronized(followed) { followed.remove(service.serviceName) }?.let { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+            lost(service.serviceName)
         }
 
         override fun onDiscoveryStarted(serviceType: String) = Unit
@@ -173,5 +192,9 @@ fun discover(context: Context): Flow<Map<String, Found>> = callbackFlow {
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
     }
     nsd.discoverServices("_omnilink._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
-    awaitClose { runCatching { nsd.stopServiceDiscovery(listener) } }
+    awaitClose {
+        runCatching { nsd.stopServiceDiscovery(listener) }
+        synchronized(followed) { followed.values.toList().also { followed.clear() } }
+            .forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+    }
 }

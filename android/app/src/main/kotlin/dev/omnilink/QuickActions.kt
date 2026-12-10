@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -117,13 +118,13 @@ object Tiles {
 
     fun format(tiles: List<Tile>) = tiles.joinToString(",") { it.action.key + if (it.wide) ":w" else ":c" }
 
-    /** Rows of four columns, filled in order; a wide tile that does not fit starts the next row. */
-    fun rows(tiles: List<Tile>): List<List<Tile>> {
+    /** Rows of [columns], filled in order; a wide tile (two columns) that does not fit starts the next row. */
+    fun rows(tiles: List<Tile>, columns: Int = COLUMNS): List<List<Tile>> {
         val rows = mutableListOf<MutableList<Tile>>()
-        var used = COLUMNS
+        var used = columns
         for (tile in tiles) {
             val span = if (tile.wide) 2 else 1
-            if (used + span > COLUMNS) {
+            if (used + span > columns) {
                 rows += mutableListOf<Tile>()
                 used = 0
             }
@@ -254,16 +255,19 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
 /** Lays [tiles] out in rows of four columns; [tile] draws one at the given width. */
 @Composable
 private fun TileGrid(tiles: List<Tile>, tile: @Composable (Tile, Dp, Modifier) -> Unit) {
+    // With a very large font a wide tile takes the whole row, so names break between words, not inside them.
+    val columns = if (LocalDensity.current.fontScale >= 1.5f) 2 else Tiles.COLUMNS
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 10.dp
-        val column = (maxWidth - gap * (Tiles.COLUMNS - 1)) / Tiles.COLUMNS
+        val column = (maxWidth - gap * (columns - 1)) / columns
         Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-            Tiles.rows(tiles).forEach { row ->
+            Tiles.rows(tiles, columns).forEach { row ->
                 // As tall as the tallest tile, so a two-line name or a large font never cuts a row short.
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     row.forEach { t ->
                         val width = if (t.wide) column * 2 + gap else column
-                        tile(t, width, Modifier.width(width).fillMaxHeight().heightIn(min = column.coerceAtLeast(64.dp)))
+                        // A fixed minimum, not the column width: on a tablet that made tiles twice as tall as their content.
+                        tile(t, width, Modifier.width(width).fillMaxHeight().heightIn(min = 80.dp))
                     }
                 }
             }

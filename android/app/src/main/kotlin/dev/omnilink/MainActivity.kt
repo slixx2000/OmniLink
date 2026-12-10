@@ -37,7 +37,9 @@ import dev.omnilink.ui.Ink
 import dev.omnilink.ui.MintTint
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -291,29 +293,35 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
             Box(Modifier.weight(1f)) {
                 // The code prompt takes the whole screen while it is up, whatever was showing.
                 Crossfade(if (pairing != null) "code" else route, label = "screen") { target ->
-                    val id = target.substringAfter('/')
-                    val device = paired.find { it.id == id }
-                    val plugin = Plugin.entries.find { it.key == id }
-                    when {
-                        target == "code" -> pairing?.let { PairingCode(it) }
-                        target == PAIR -> PairScreen(app, menu) { route = HOME }
-                        target == PLUGINS -> PluginsScreen(app, menu) { route = PLUGIN + it.key }
-                        target.startsWith(PLUGIN) && plugin != null ->
-                            PluginScreen(app, plugin, { BackButton { route = PLUGINS } }, { route = EXCLUDED }) { deviceId, presentation ->
-                                route = (if (presentation) PRESENT else TOUCHPAD) + deviceId
+                    // On a tablet, a foldable or in landscape, a readable column in the middle; the remotes use it all.
+                    val remote = target.startsWith(TOUCHPAD) || target.startsWith(PRESENT)
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(if (remote) Modifier.fillMaxSize() else Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+                            val id = target.substringAfter('/')
+                            val device = paired.find { it.id == id }
+                            val plugin = Plugin.entries.find { it.key == id }
+                            when {
+                                target == "code" -> pairing?.let { PairingCode(it) }
+                                target == PAIR -> PairScreen(app, menu) { route = HOME }
+                                target == PLUGINS -> PluginsScreen(app, menu) { route = PLUGIN + it.key }
+                                target.startsWith(PLUGIN) && plugin != null ->
+                                    PluginScreen(app, plugin, { BackButton { route = PLUGINS } }, { route = EXCLUDED }) { deviceId, presentation ->
+                                        route = (if (presentation) PRESENT else TOUCHPAD) + deviceId
+                                    }
+                                target == EXCLUDED -> ExcludedScreen(app.notifications) { BackButton { route = up(EXCLUDED) } }
+                                target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device) { route = up(target) }
+                                target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
+                                target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }
+                                target == SETTINGS -> SettingsScreen(app, menu)
+                                target == ABOUT -> AboutScreen(app, version, menu)
+                                target.startsWith(DEVICE) && device != null ->
+                                    DeviceScreen(app, device, states[id], onBack = { route = HOME }) { route = PLUGIN + it.key }
+                                else -> {
+                                    // An unpaired device's screen falls back to Home.
+                                    if (target != HOME) LaunchedEffect(target) { route = HOME }
+                                    HomeScreen(app, states, menu, { route = it }) { route = DEVICE + it }
+                                }
                             }
-                        target == EXCLUDED -> ExcludedScreen(app.notifications) { BackButton { route = up(EXCLUDED) } }
-                        target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device) { route = up(target) }
-                        target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
-                        target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }
-                        target == SETTINGS -> SettingsScreen(app, menu)
-                        target == ABOUT -> AboutScreen(app, version, menu)
-                        target.startsWith(DEVICE) && device != null ->
-                            DeviceScreen(app, device, states[id], onBack = { route = HOME }) { route = PLUGIN + it.key }
-                        else -> {
-                            // An unpaired device's screen falls back to Home.
-                            if (target != HOME) LaunchedEffect(target) { route = HOME }
-                            HomeScreen(app, states, menu, { route = it }) { route = DEVICE + it }
                         }
                     }
                 }
@@ -393,8 +401,9 @@ private fun HomeScreen(
                     Tagline()
                     Prompt()
                 }
-                Steps()
+                // Nearby computers first: most people pair the one in front of them.
                 PairSources(app)
+                Steps()
             } else {
                 SectionLabel("computers")
                 paired.forEach { device -> DeviceCard(device, states[device.id]) { onOpen(device.id) } }
@@ -411,11 +420,16 @@ private fun Tagline() =
 
 @Composable
 private fun Steps() {
+    var open by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionLabel("pair your first computer")
-        Step("1", startPairing("On the computer, open ", " from the launcher, or run "))
-        Step("2", AnnotatedString("Scan its QR code, pick it under Nearby, or connect by its address."))
-        Step("3", AnnotatedString("Accept only if both screens show the same code."))
+        TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) {
+            Text(if (open) "how pairing works ▴" else "how pairing works ▾", color = Dim, style = MaterialTheme.typography.labelLarge)
+        }
+        if (open) {
+            Step("1", startPairing("On the computer, open ", " from the launcher, or run "))
+            Step("2", AnnotatedString("It shows up under Nearby as ready to pair: tap Pair. Or scan its QR code, or connect by its address."))
+            Step("3", AnnotatedString("Accept only if both screens show the same code."))
+        }
     }
 }
 
@@ -493,7 +507,8 @@ private fun PairScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onPaired:
 private fun Hunting(app: OmniLinkApp, modifier: Modifier = Modifier) {
     val paired by app.paired.collectAsState()
     val discovered by app.discovered.collectAsState()
-    val found = discovered.values.any { found -> paired.none { it.id == found.id } }
+    // The tongue flicks once a computer is ready to pair (its pairing mode is on).
+    val found = discovered.values.any { found -> found.pairing && paired.none { it.id == found.id } }
     Chameleon(if (found) Mood.FOUND else Mood.SEARCHING, modifier)
 }
 
@@ -520,6 +535,35 @@ private fun PairSources(app: OmniLinkApp) {
     // Once the keyboard is up, scroll so the Connect button sits above it, not just the field.
     LaunchedEffect(focused, imeVisible) { if (focused && imeVisible) keepVisible.bringIntoView() }
 
+    SectionLabel("nearby")
+    Card {
+        // Ready ones (pairing mode on) first; the rest need pairing turned on there before Pair works.
+        val unpaired = discovered.values.filter { found -> paired.none { it.id == found.id } }.sortedByDescending { it.pairing }
+        Column(Modifier.padding(vertical = 4.dp)) {
+            if (unpaired.isEmpty()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("> searching this network" + dots(), color = Mint, style = MaterialTheme.typography.labelLarge)
+                    Text("Not showing up? The network may block discovery; scan the QR code or use the address below.", color = Dim, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            unpaired.forEachIndexed { i, found ->
+                if (i > 0) HorizontalDivider(color = Line)
+                Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(found.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (found.pairing) Dot("ready to pair", Mint)
+                        else Text("turn pairing on there first", color = Dim, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (found.pairing) {
+                        Button(onClick = { app.connect(found.host, found.port) }, shape = MaterialTheme.shapes.small) { Text("Pair") }
+                    } else {
+                        TextButton(onClick = { app.connect(found.host, found.port) }) { Text("pair →", color = Dim) }
+                    }
+                }
+            }
+        }
+    }
+
     OutlinedButton(
         onClick = {
             scan.launch(
@@ -543,29 +587,6 @@ private fun PairSources(app: OmniLinkApp) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { app.invite.value = null; app.connect(invite.hosts, invite.port, invite.id) }, shape = MaterialTheme.shapes.small) { Text("Connect") }
                     TextButton(onClick = { app.invite.value = null }) { Text("Dismiss") }
-                }
-            }
-        }
-    }
-
-    SectionLabel("nearby")
-    Card {
-        val unpaired = discovered.values.filter { found -> paired.none { it.id == found.id } }
-        Column(Modifier.padding(vertical = 4.dp)) {
-            if (unpaired.isEmpty()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("> searching this network" + dots(), color = Mint, style = MaterialTheme.typography.labelLarge)
-                    Text("Not showing up? The network may block discovery; scan the QR code or use the address below.", color = Dim, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            unpaired.forEachIndexed { i, found ->
-                if (i > 0) HorizontalDivider(color = Line)
-                Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(found.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${found.host}:${found.port}", color = Dim, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    TextButton(onClick = { app.connect(found.host, found.port) }) { Text("pair →") }
                 }
             }
         }

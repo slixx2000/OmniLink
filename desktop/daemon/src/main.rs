@@ -312,8 +312,13 @@ async fn main() -> Result<ExitCode> {
     // Stable line for scripts and tests.
     println!("Listening on port {port}");
 
-    let _advertisement = if mdns {
-        Some(discovery::advertise(&identity.device_id, &name, port)?)
+    let advertisement = if mdns {
+        Some(discovery::advertise(
+            &identity.device_id,
+            &name,
+            port,
+            pair,
+        )?)
     } else {
         None
     };
@@ -323,6 +328,23 @@ async fn main() -> Result<ExitCode> {
 
     let daemon = Arc::new(Daemon::new(identity, registry, name));
     tokio::spawn(clipboard::watch(daemon.clone()));
+    if let Some(advertisement) = advertisement {
+        // Pairing mode shows in the advertisement (`pairing=1`) while it is on.
+        let mut events = daemon.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(server::Event::Pairing(on)) if !pair => {
+                        if let Err(error) = advertisement.set_pairing(on) {
+                            warn!("could not update the advertisement: {error}");
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ => {}
+                }
+            }
+        });
+    }
     tokio::spawn(omnilinkd::theme::watch(daemon.clone()));
     // Without a session bus (CI, a bare SSH login) the daemon still runs; it
     // just cannot pair unless started with --pair, which answers here instead.
