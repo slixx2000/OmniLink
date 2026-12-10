@@ -213,7 +213,7 @@ class MainActivity : ComponentActivity() {
 
 // Routes, kept as a string so rememberSaveable restores them. The drawer's destinations are top level;
 // "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin,
-// "touchpad/<id>" and "present/<id>" under the remote input plugin.
+// "touchpad/<id>" and "present/<id>" under the remote input plugin; "ask/<id>" (the Ask agent quick action) under Home.
 private const val HOME = "home"
 private const val PAIR = "pair"
 private const val PLUGINS = "plugins"
@@ -225,6 +225,7 @@ private const val EXCLUDED = "excluded"
 private const val TOUCHPAD = "touchpad/"
 private const val PRESENT = "present/"
 private const val TILES = "tiles"
+private const val ASK = "ask/"
 
 private fun up(route: String) = when {
     route.startsWith(PLUGIN) -> PLUGINS
@@ -312,6 +313,8 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                                 target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device) { route = up(target) }
                                 target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
                                 target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }
+                                target.startsWith(ASK) && device != null ->
+                                    Page("Ask agent", { BackButton { route = HOME } }) { AgentTaskCard(app, device, focus = true) }
                                 target == SETTINGS -> SettingsScreen(app, menu)
                                 target == ABOUT -> AboutScreen(app, version, menu)
                                 target.startsWith(DEVICE) && device != null ->
