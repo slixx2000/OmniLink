@@ -264,6 +264,13 @@ Feature 5.3 (`telephony.proto`): the desktop has the phone send an SMS. Incoming
 - **Phone → desktop.** `SmsSent{}` (request_id: the `SendSms`) once the radio reported every part sent, or `Error{INVALID, reason}`: not allowed for this computer, no SEND_SMS permission, an invalid number or text, more than 5 SMS in the last minute (from all computers together), a radio failure, or no answer from the radio within 30 seconds.
 - **On the phone** (`Sms.kt`). A switch per paired computer under Plugins, SMS, off by default, stored with the pairing; turning the first one on asks for Android's SEND_SMS permission. The phone sends through the default SIM with `SmsManager`, split into parts as needed; Android files it under Sent in the messages app, since OmniLink is not the default SMS app. Nothing about it is stored.
 
+## Desktop theme
+
+Feature 4.10 (`theme.proto`): the phone app takes the computer's desktop theme.
+
+- **Desktop → phone.** `DesktopTheme{name, background, foreground, accent, red}` right after every Hello, after `AgentTaskState`, and to every connected phone when the theme changes (re-read every 2 seconds). Colours are `#rrggbb` in lower case, from Omarchy's `$XDG_STATE_HOME/omarchy/current/theme/colors.toml` (the desktop app reads the same file); `name` is `theme.name` next to it. Without a valid background, foreground and accent every field is empty, which means the computer has no theme to share. Colours are not sensitive, so the desktop has no setting for it. The phone never sends it; if it does, it gets `Error{UNSUPPORTED_MESSAGE}`.
+- **On the phone** (`ui/Theme.kt`, `OmniLinkApp.desktopTheme`). "Match the computer's theme" in Settings, on by default. The last theme received is kept, so the app opens in it; with several computers the most recently connected one wins. `Palette.from` makes the app's palette: background and text as they are, cards and lines mixed between them, and the accent, the red and the secondary text moved toward the text colour until they read on every surface (4.5:1). Light themes get dark system bar icons. An empty theme or the switch off is OmniLink's own palette.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.

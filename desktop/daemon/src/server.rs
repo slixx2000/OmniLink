@@ -128,6 +128,7 @@ pub struct Daemon {
     pub captures: capture::Captures,
     pub photos: photos::Photos,
     pub presence: presence::Presence,
+    pub theme: crate::theme::Theme,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -154,6 +155,7 @@ impl Daemon {
             captures: capture::Captures::default(),
             photos: photos::Photos::default(),
             presence: presence::Presence::default(),
+            theme: crate::theme::Theme::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -169,6 +171,13 @@ impl Daemon {
     /// Omarchy's directory every `agents::POLL` (tests).
     pub fn with_agents(mut self, dir: PathBuf, poll: Duration) -> Self {
         (self.agents.dir, self.agents.poll) = (dir, poll);
+        self
+    }
+
+    /// Reads the theme from `dir` (in place of Omarchy's `current`) every
+    /// `poll` (tests).
+    pub fn with_theme(mut self, dir: PathBuf, poll: Duration) -> Self {
+        self.theme = crate::theme::Theme::new(dir, poll);
         self
     }
 
@@ -534,6 +543,8 @@ async fn handle(
     outgoing.send(wire::pack(own_id, "", &remote_input)).await?;
     let agent_tasks = tasks::hello(daemon, &peer_id).await;
     outgoing.send(wire::pack(own_id, "", &agent_tasks)).await?;
+    let theme = crate::theme::current(daemon);
+    outgoing.send(wire::pack(own_id, "", &theme)).await?;
     let stop = daemon.register(&peer_id, &peer.name, outgoing.clone());
     info!(peer = %peer_id, name = %peer.name, "connected");
     let (mut reader, writer) = tokio::io::split(stream);

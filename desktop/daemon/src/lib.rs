@@ -29,6 +29,7 @@ pub mod server;
 pub mod sms;
 pub mod status;
 pub mod tasks;
+pub mod theme;
 pub mod tls;
 pub mod wire;
 

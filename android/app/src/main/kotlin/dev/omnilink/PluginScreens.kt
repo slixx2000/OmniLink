@@ -768,12 +768,14 @@ fun SettingsScreen(app: OmniLinkApp, menu: @Composable () -> Unit) {
     // The key store is slow on first use, so the id is read off the main thread.
     val id by produceState<String?>(null) { value = withContext(Dispatchers.IO) { runCatching { app.deviceId }.getOrNull() } }
     val tongue by app.tongueMeters.collectAsState()
+    val follow by app.followTheme.collectAsState()
     Page("Settings", menu) {
         SectionLabel("notification access")
         AccessCard(app)
         SectionLabel("appearance")
-        Card {
-            ToggleRow("Chameleon meters", "Draws progress and usage as the chameleon's tongue, here and in the widget.", tongue, onChange = app::setTongueMeters)
+        Rows(listOf(0, 1)) {
+            if (it == 0) ToggleRow("Match the computer's theme", "Takes the colours of your computer's desktop theme, such as Omarchy's, and changes with it.", follow, onChange = app::setFollowTheme)
+            else ToggleRow("Chameleon meters", "Draws progress and usage as the chameleon's tongue, here and in the widget.", tongue, onChange = app::setTongueMeters)
         }
         SectionLabel("this phone")
         Card {
