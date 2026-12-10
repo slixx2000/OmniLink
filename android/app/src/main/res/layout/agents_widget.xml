@@ -24,7 +24,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
-            android:textColor="#8FA39A"
+            android:textColor="#979DA2"
             android:textSize="11sp" />
     </LinearLayout>
     <TextView
@@ -33,7 +33,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:text="No agent usage yet. Turn on AI agents for a computer in OmniLink."
-        android:textColor="#8FA39A"
+        android:textColor="#979DA2"
         android:textSize="13sp" />
 
     <LinearLayout
@@ -55,7 +55,7 @@
                 android:ellipsize="end"
                 android:fontFamily="monospace"
                 android:singleLine="true"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp"
                 android:textStyle="bold" />
             <TextView
@@ -64,7 +64,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:fontFamily="monospace"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp" />
         </LinearLayout>
         <ImageView
@@ -95,7 +95,7 @@
                 android:ellipsize="end"
                 android:fontFamily="monospace"
                 android:singleLine="true"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp"
                 android:textStyle="bold" />
             <TextView
@@ -104,7 +104,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:fontFamily="monospace"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp" />
         </LinearLayout>
         <ImageView
@@ -135,7 +135,7 @@
                 android:ellipsize="end"
                 android:fontFamily="monospace"
                 android:singleLine="true"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp"
                 android:textStyle="bold" />
             <TextView
@@ -144,7 +144,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:fontFamily="monospace"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp" />
         </LinearLayout>
         <ImageView
@@ -175,7 +175,7 @@
                 android:ellipsize="end"
                 android:fontFamily="monospace"
                 android:singleLine="true"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp"
                 android:textStyle="bold" />
             <TextView
@@ -184,7 +184,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:fontFamily="monospace"
-                android:textColor="#E6EDE9"
+                android:textColor="#E8EAEC"
                 android:textSize="13sp" />
         </LinearLayout>
         <ImageView

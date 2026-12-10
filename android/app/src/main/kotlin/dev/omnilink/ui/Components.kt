@@ -98,8 +98,9 @@ fun MenuButton(onOpen: () -> Unit) {
 
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    // No border: the lighter surface sets it apart, and an outline is left to mean "a button".
     Surface(
-        modifier.fillMaxWidth().border(1.dp, Line, MaterialTheme.shapes.medium),
+        modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = Panel,
         content = content,

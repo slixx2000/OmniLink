@@ -31,36 +31,37 @@ data class Palette(
     val panel: Color, // cards
     val raised: Color, // dialogs, fields
     val line: Color, // hairlines, decorative only
-    val mint: Color, // accent, the logo's mint (12.2:1)
-    val paper: Color, // text (16.0:1)
-    val dim: Color, // secondary text (7.1:1, 6.0:1 on Raised)
-    val amber: Color, // connecting (11.8:1)
-    val coral: Color, // errors, disconnected (8.3:1)
+    val mint: Color, // accent, the logo's mint (12.8:1)
+    val paper: Color, // text (16.5:1)
+    val dim: Color, // secondary text (7.3:1, 5.8:1 on Raised)
+    val amber: Color, // connecting (12.4:1)
+    val coral: Color, // errors, disconnected (8.7:1)
     // The second accent, used sparingly: plugin glyphs and the drawer's selected item. From the mint by the golden
     // rule (hue +270°, brightness +61%, saturation −40%), so it sits with the mint instead of fighting it
-    // (18.2:1 on Ink, 16.7:1 on Panel, 14.2:1 on CreamTint). A followed theme uses its text colour.
+    // (19.1:1 on Ink, 15.4:1 on CreamTint). A followed theme uses its text colour.
     val cream: Color,
     val creamTint: Color, // Ink with 10% Cream
-    val mintTint: Color, // a pressed touchpad button (Paper 10.5:1, Mint 8.0:1, Dim 4.7:1 on it)
+    val mintTint: Color, // a pressed touchpad button (Paper 11.6:1, Mint 9.0:1, Dim 5.1:1 on it)
     val edge: Color, // control outlines (3.0:1 or more, the non-text minimum)
 ) {
     val light get() = ink.luminance() > 0.4f
 
     companion object {
         val Default = Palette(
-            ink = Color(0xFF0D1110),
-            panel = Color(0xFF151B19),
-            raised = Color(0xFF1C2421),
-            line = Color(0xFF2A3430),
+            // "Graphite" (picked 2026-12-10): neutral greys, so the mint is the only colour on screen.
+            ink = Color(0xFF08090A),
+            panel = Color(0xFF17191C),
+            raised = Color(0xFF1F2225),
+            line = Color(0xFF2A2D31),
             mint = Color(0xFF7CE3B6),
-            paper = Color(0xFFE6EDE9),
-            dim = Color(0xFF8FA39A),
+            paper = Color(0xFFE8EAEC),
+            dim = Color(0xFF979DA2),
             amber = Color(0xFFF2C66D),
             coral = Color(0xFFFF8A80),
             cream = Color(0xFFFBFFBA),
-            creamTint = Color(0xFF252921),
-            mintTint = Color(0xFF173A2F),
-            edge = Color(0xFF617069),
+            creamTint = Color(0xFF20221C),
+            mintTint = Color(0xFF1D3029),
+            edge = Color(0xFF626364),
         )
 
         /** A computer's theme ("#rrggbb" colours, [red] may be empty), or null if it has none. */

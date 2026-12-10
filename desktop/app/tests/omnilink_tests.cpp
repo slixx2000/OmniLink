@@ -375,8 +375,8 @@ private slots:
         QTemporaryDir dir;
         Theme theme(dir.path());
         QVERIFY(!theme.omarchy());
-        QCOMPARE(theme.background(), QString("#0d1110"));
-        QCOMPARE(theme.card(), QString("#151b19"));
+        QCOMPARE(theme.background(), QString("#08090a"));
+        QCOMPARE(theme.card(), QString("#17191c"));
         QCOMPARE(theme.accent(), QString("#7ce3b6"));
         QCOMPARE(theme.accentForeground(), QString("black"));
         QCOMPARE(theme.highlight(), QString("#8b6cff"));
