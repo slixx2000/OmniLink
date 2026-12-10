@@ -538,6 +538,12 @@ impl Desktop for Wayland {
 
     fn locked(&self) -> Pending<'_, bool> {
         Box::pin(async move {
+            // Polled every 2 s while a phone may use input or agent tasks.
+            // Hyprland's own socket answers in microseconds and starts no
+            // process; omarchy-shell costs about 240 ms of CPU a call.
+            if let Some(locked) = hyprland_locked().await {
+                return locked;
+            }
             match self.output("omarchy-shell", &["lock", "isLocked"]).await {
                 Some(answer) if answer == "true" => return true,
                 Some(answer) if answer == "false" => return false,
@@ -560,6 +566,38 @@ impl Desktop for Wayland {
             }
         })
     }
+}
+
+/// Whether a lock screen holds the session, from Hyprland's control socket
+/// (`hyprctl locked`; Omarchy's lock is a session lock). None off Hyprland,
+/// or for any answer but "true"/"false", and then the slower ways are asked.
+async fn hyprland_locked() -> Option<bool> {
+    let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
+    let instance = env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let socket = Path::new(&runtime)
+        .join("hypr")
+        .join(instance)
+        .join(".socket.sock");
+    match hyprctl(&socket, "locked").await?.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// One request on Hyprland's control socket: it answers and closes.
+async fn hyprctl(socket: &Path, request: &str) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let call = async {
+        let mut stream = tokio::net::UnixStream::connect(socket).await.ok()?;
+        stream.write_all(request.as_bytes()).await.ok()?;
+        let mut reply = String::new();
+        stream.take(4096).read_to_string(&mut reply).await.ok()?;
+        Some(reply)
+    };
+    tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .ok()?
 }
 
 /// Run by `wl-paste --watch` for each new selection; prints one line,
@@ -659,6 +697,26 @@ fn on_path(program: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn hyprlands_socket_answers_a_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("omnilink-hypr-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join(".socket.sock");
+        assert_eq!(super::hyprctl(&socket, "locked").await, None);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 16];
+            let read = stream.read(&mut request).await.unwrap();
+            assert_eq!(&request[..read], b"locked");
+            stream.write_all(b"true").await.unwrap();
+        });
+        let answer = super::hyprctl(&socket, "locked").await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(answer.as_deref(), Some("true"));
+    }
+
     #[test]
     fn unhex() {
         assert_eq!(super::unhex("00ff41"), Some(vec![0, 255, b'A']));
