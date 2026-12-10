@@ -19,6 +19,14 @@ android {
         versionName = "0.1.0"
     }
 
+    buildTypes {
+        release {
+            // R8: the debug APK is about 38 MB, nearly all of it unshrunk library code.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
     buildFeatures {
         compose = true
     }
