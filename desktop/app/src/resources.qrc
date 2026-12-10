@@ -18,9 +18,11 @@
         <file>PhonesPage.qml</file>
         <file>PhotosPage.qml</file>
         <file>PluginsPage.qml</file>
+        <file>QuickTiles.qml</file>
         <file>Section.qml</file>
         <file>SettingsPage.qml</file>
         <file>StoppedPage.qml</file>
+        <file>Tiles.js</file>
         <file alias="TongueMeter.qml">../../integrations/omarchy/TongueMeter.qml</file>
     </qresource>
 </RCC>

@@ -9,8 +9,9 @@ Rectangle {
   Layout.fillWidth: true
   implicitHeight: column.implicitHeight + padding * 2
   color: theme.card
+  // No border: the surface sets a card apart (theme.card), and an outline is left to mean a button.
   border.color: theme.line
-  border.width: 1
+  border.width: 0
   radius: theme.radius
 
   ColumnLayout {
