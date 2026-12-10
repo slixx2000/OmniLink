@@ -222,6 +222,7 @@ private const val PLUGIN = "plugin/"
 private const val EXCLUDED = "excluded"
 private const val TOUCHPAD = "touchpad/"
 private const val PRESENT = "present/"
+private const val TILES = "tiles"
 
 private fun up(route: String) = when {
     route.startsWith(PLUGIN) -> PLUGINS
@@ -304,6 +305,7 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                         target == EXCLUDED -> ExcludedScreen(app.notifications) { BackButton { route = up(EXCLUDED) } }
                         target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device) { route = up(target) }
                         target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
+                        target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }
                         target == SETTINGS -> SettingsScreen(app, menu)
                         target == ABOUT -> AboutScreen(app, version, menu)
                         target.startsWith(DEVICE) && device != null ->
@@ -311,7 +313,7 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                         else -> {
                             // An unpaired device's screen falls back to Home.
                             if (target != HOME) LaunchedEffect(target) { route = HOME }
-                            HomeScreen(app, states, menu) { route = DEVICE + it }
+                            HomeScreen(app, states, menu, { route = it }) { route = DEVICE + it }
                         }
                     }
                 }
@@ -370,6 +372,7 @@ private fun HomeScreen(
     app: OmniLinkApp,
     states: Map<String, LinkState>,
     menu: @Composable () -> Unit,
+    onRoute: (String) -> Unit,
     onOpen: (String) -> Unit,
 ) {
     val paired by app.paired.collectAsState()
@@ -396,7 +399,7 @@ private fun HomeScreen(
                 SectionLabel("computers")
                 paired.forEach { device -> DeviceCard(device, states[device.id]) { onOpen(device.id) } }
                 TransferList(app)
-                QuickActions(app, paired, states)
+                QuickActions(app, paired, states, onRoute)
             }
         }
     }
@@ -451,28 +454,11 @@ private fun DeviceCard(device: PairedDevice, state: LinkState?, onOpen: () -> Un
  * paired. Everything else stays on the computer's and the plugins' pages.
  */
 @OptIn(ExperimentalLayoutApi::class)
+/** The computer the tiles act on (a chip each when there are several), then the tiles. */
 @Composable
-private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: Map<String, LinkState>) {
-    val access by app.notifications.access.collectAsState()
-    val context = LocalContext.current
+private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: Map<String, LinkState>, onRoute: (String) -> Unit) {
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    val connected = paired.filter { states[it.id] is LinkState.Connected }
-    val device = paired.find { it.id == picked } ?: connected.firstOrNull() ?: paired.first()
-    // Send clipboard goes where the notification action and the tile send it: every connected computer with sync on.
-    val targets = connected.filter { it.clipboardSync }
-    val (sendDetail, sendColor) = when {
-        connected.isEmpty() -> "not connected" to Dim
-        targets.isEmpty() -> "sync is off" to Dim
-        targets.size == 1 -> "to ${targets[0].name}" to Ink
-        else -> "to ${targets.size} computers" to Ink
-    }
-    // Pairing another computer lives in the drawer; this slot sends a file to the chosen one instead.
-    val reachable = states[device.id] is LinkState.Connected
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) thread { app.files.send(uris, listOf(device.id)) }
-    }
-
-    SectionLabel("quick actions")
+    val device = paired.find { it.id == picked } ?: paired.firstOrNull { states[it.id] is LinkState.Connected } ?: paired.first()
     if (paired.size > 1) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             paired.forEach { d ->
@@ -484,60 +470,7 @@ private fun QuickActions(app: OmniLinkApp, paired: List<PairedDevice>, states: M
             }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val enabled = targets.isNotEmpty()
-            ActionTile(
-                R.drawable.ic_send_clipboard, "Send clipboard", sendDetail, sendColor,
-                Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(enabled = enabled) {
-                    context.startActivity(SendClipboardActivity.intent(context))
-                },
-                look = if (enabled) TileLook.PRIMARY else TileLook.DISABLED,
-            )
-            ActionTile(
-                R.drawable.ic_send_file, "Send file", if (reachable) "to ${device.name}" else "not connected", Dim,
-                Modifier.weight(1f).clip(MaterialTheme.shapes.medium).clickable(enabled = reachable) { pick.launch(arrayOf("*/*")) },
-                look = if (reachable) TileLook.PLAIN else TileLook.DISABLED,
-            )
-        }
-    }
-
-    // Settings are switches, apart from the buttons above, so an "on" never looks like one more button.
-    SectionLabel(if (paired.size > 1) "sync with ${device.name}" else "sync")
-    Rows(listOf(Plugin.NOTIFICATIONS, Plugin.CLIPBOARD)) { plugin ->
-        val (word, _) = plugin.forDevice(device, access)
-        when (plugin) {
-            Plugin.NOTIFICATIONS -> ToggleRow("Notifications", word.takeIf { it != "on" && it != "off" }, device.notificationSync) {
-                app.setNotificationSync(device.id, it)
-            }
-            else -> ToggleRow("Clipboard sync", null, device.clipboardSync) { app.setClipboardSync(device.id, it) }
-        }
-    }
-}
-
-private enum class TileLook { PLAIN, PRIMARY, DISABLED }
-
-/** A quick action: icon, name, and its state or why it is unavailable. [modifier] carries the click. */
-@Composable
-private fun ActionTile(@DrawableRes icon: Int, title: String, detail: String, detailColor: Color, modifier: Modifier, look: TileLook = TileLook.PLAIN) {
-    val (container, edge) = when (look) {
-        TileLook.PRIMARY -> Mint to Mint
-        TileLook.PLAIN -> Panel to Line
-        // Unfilled, so it reads as unavailable rather than as one more button.
-        TileLook.DISABLED -> Ink to Line
-    }
-    val (iconColor, titleColor) = when (look) {
-        TileLook.PRIMARY -> Ink to Ink
-        TileLook.PLAIN -> Cream to Paper
-        TileLook.DISABLED -> Dim to Dim
-    }
-    Surface(modifier.border(1.dp, edge, MaterialTheme.shapes.medium), shape = MaterialTheme.shapes.medium, color = container) {
-        Column(Modifier.heightIn(min = 88.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Icon(painterResource(icon), contentDescription = null, Modifier.padding(bottom = 6.dp), tint = iconColor)
-            Text(title, color = titleColor, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, color = detailColor, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
+    QuickTiles(app, paired, states, device, onEdit = { onRoute(TILES) }, onRoute = onRoute)
 }
 
 // ---- Pairing -----------------------------------------------------------------------------------

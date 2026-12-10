@@ -64,6 +64,9 @@ class OmniLinkApp : Application() {
     val tongueMeters by lazy { MutableStateFlow(appearance.getBoolean("tongueMeters", true)) }
     /** The app takes the computer's desktop theme (4.10), or keeps OmniLink's own. */
     val followTheme by lazy { MutableStateFlow(appearance.getBoolean("followTheme", true)) }
+
+    /** The home screen's quick action tiles, in order (QuickActions.kt). */
+    val tiles by lazy { MutableStateFlow(Tiles.parse(appearance.getString("tiles", null))) }
     val clipboard = Clipboard(this)
     val links = Links(this)
     val notifications = Notifications(this)
@@ -199,6 +202,11 @@ class OmniLinkApp : Application() {
         appearance.edit().putBoolean("tongueMeters", on).apply()
         tongueMeters.value = on
         agents.updateWidget()
+    }
+
+    fun setTiles(list: List<Tile>) {
+        appearance.edit().putString("tiles", Tiles.format(list)).apply()
+        tiles.value = list
     }
 
     fun setFollowTheme(on: Boolean) {
