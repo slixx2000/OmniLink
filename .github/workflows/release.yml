@@ -49,18 +49,26 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      # One shared signing key, so a newer APK installs over an older one
-      # without unpairing. Without the secret, a throwaway key signs it.
-      - name: Signing key
+      # The shrunk release APK, signed with the release key (ANDROID_KEYSTORE
+      # and friends; every APK must carry the same key, or it will not install
+      # over the last). A fork without the secrets ships a debug build.
+      - name: Build the APK
+        working-directory: android
         env:
-          KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          OMNILINK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          OMNILINK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          OMNILINK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE" ]; then
-            mkdir -p ~/.android && echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+            OMNILINK_KEYSTORE="$RUNNER_TEMP/release.jks" ./gradlew assembleRelease
+            rm "$RUNNER_TEMP/release.jks"
+            cp app/build/outputs/apk/release/app-release.apk ../omnilink.apk
+          else
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk ../omnilink.apk
           fi
-      - run: ./gradlew assembleDebug
-        working-directory: android
-      - run: cp android/app/build/outputs/apk/debug/app-debug.apk omnilink.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android

@@ -19,8 +19,20 @@ android {
         versionName = "0.1.0"
     }
 
+    // The release key comes from the environment (the release workflow's secrets); without it a release build
+    // is unsigned. Its backup is the maintainer's: losing it means no update installs over existing installs.
+    val keystore = System.getenv("OMNILINK_KEYSTORE")
+    if (keystore != null) {
+        signingConfigs.create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("OMNILINK_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("OMNILINK_KEY_ALIAS")
+            keyPassword = System.getenv("OMNILINK_KEY_PASSWORD")
+        }
+    }
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             // R8: the debug APK is about 38 MB, nearly all of it unshrunk library code.
             isMinifyEnabled = true
             isShrinkResources = true
