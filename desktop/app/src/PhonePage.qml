@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import "Tiles.js" as Tiles
 
 // A phone's page. The whole page takes a dropped file, sent to the phone.
 Item {
@@ -78,6 +79,42 @@ Item {
     readonly property var transfer: phone ? daemon.transfers[phone.id] || null : null
     readonly property bool sending: !!transfer && transfer.active
 
+    property string tileError: ""
+
+    // A quick action's look for this phone: its state, or why it cannot be used.
+    function tileState(key) {
+      var off = { detail: qsTr("not connected"), on: false, enabled: false }
+      switch (key) {
+      case "ring": return !connected ? off : { detail: ringing ? qsTr("ringing · stop") : "", on: ringing, enabled: true }
+      case "file": return !connected ? off : { detail: sending ? qsTr("sending…") : qsTr("or drop it here"), on: false, enabled: !sending }
+      case "screenshot": return !connected ? off : { detail: sending ? qsTr("sending…") : qsTr("the newest"), on: false, enabled: !sending }
+      case "link": case "sms": case "photos": return !connected ? off : { detail: "", on: false, enabled: true }
+      // Settings of this computer's: they work while the phone is away too.
+      case "presence": return { detail: presenceLock ? qsTr("on") : qsTr("off"), on: presenceLock, enabled: !!phone }
+      case "remote": return { detail: controlling ? qsTr("controlling now") : remoteInput ? qsTr("allowed") : qsTr("off"), on: remoteInput, enabled: !!phone }
+      case "agent": return { detail: agentTask ? qsTr("running") : agentTasks ? qsTr("allowed") : qsTr("off"), on: agentTasks, enabled: !!phone }
+      }
+      return off
+    }
+
+    function tile(key) {
+      tileError = ""
+      switch (key) {
+      case "ring":
+        tileError = ringing ? daemon.stopRinging(phone.id) : daemon.ring(phone.id)
+        ringing = !ringing && tileError === ""
+        break
+      case "file": chooser.open(); break
+      case "screenshot": tileError = daemon.sendScreenshot(phone.id); break
+      case "link": link.forceActiveFocus(); break
+      case "sms": smsNumber.forceActiveFocus(); break
+      case "photos": win.page = "photos"; break
+      case "presence": tileError = daemon.setPresenceLock(phone.id, !presenceLock); break
+      case "remote": tileError = daemon.setRemoteInput(phone.id, !remoteInput); break
+      case "agent": tileError = daemon.setAgentTasks(phone.id, !agentTasks); break
+      }
+    }
+
     function sendFile(url) {
       fileError = daemon.sendFile(phone.id, url)
     }
@@ -140,6 +177,32 @@ Item {
         value: !page.connected ? "—" : page.phone.clipboard ? qsTr("on") : qsTr("off · switched in the phone app")
         on: page.connected && page.phone.clipboard
       }
+    }
+
+    RowLayout {
+      Layout.fillWidth: true
+      Section { Layout.fillWidth: true; label: qsTr("quick actions") }
+      CommandButton {
+        flat: true
+        implicitHeight: 28
+        text: tiles.editing ? qsTr("Done") : qsTr("Edit")
+        onClicked: tiles.editing = !tiles.editing
+      }
+    }
+    QuickTiles {
+      id: tiles
+      tiles: Tiles.parse(win.tiles)
+      onEdited: function(list) { win.tiles = Tiles.format(list) }
+      stateOf: function(key) { return page.tileState(key) }
+      onActivated: function(key) { page.tile(key) }
+    }
+    Mono {
+      visible: page.tileError !== ""
+      Layout.fillWidth: true
+      wrapMode: Text.Wrap
+      text: page.tileError
+      color: theme.error
+      font.pixelSize: 13
     }
 
     Section { label: qsTr("send a link") }
@@ -254,7 +317,8 @@ Item {
     Card {
       id: fileCard
       spacing: 12
-      border.color: drop.containsDrag ? theme.accent : theme.line
+      border.color: theme.accent
+      border.width: drop.containsDrag ? 2 : 0
       Body {
         text: !page.connected ? qsTr("The phone needs to be connected to receive a file.")
           : drop.containsDrag ? qsTr("Drop to send it to %1.").arg(page.phone.name)

@@ -371,6 +371,29 @@ private slots:
         QCOMPARE(result.toString(), QString("ok"));
     }
 
+    // The phone page's quick action tiles (Tiles.js).
+    void tilesLayoutAndEdits() {
+        QFile file(QFINDTESTDATA("../src/Tiles.js"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QJSEngine js;
+        QVERIFY(!js.evaluate(file.readAll()).isError());
+        const auto result = js.evaluate(R"JS(
+            function check(ok, what) { if (!ok) throw new Error(what) }
+            check(format(parse("")) === DEFAULT, "default")
+            check(parse("none").length === 0 && format([]) === "none", "none")
+            var t = parse("photos:c,teleport:w,ring:w,photos:w")
+            check(format(t) === "photos:c,ring:w", "skips unknown and repeated")
+            check(format(move(t, 0, 1)) === "ring:w,photos:c", "move")
+            check(move(t, 0, 5) === t, "move out of range")
+            check(format(add(t, "sms")) === "photos:c,ring:w,sms:w" && add(t, "ring") === t, "add")
+            check(format(resize(t, "ring")) === "photos:c,ring:c", "resize")
+            check(format(remove(t, "photos")) === "ring:w", "remove")
+            check(unused(t).length === actions.length - 2, "unused")
+            "ok"
+        )JS");
+        QCOMPARE(result.toString(), QString("ok"));
+    }
+
     void themeFallsBackToOmniLink() {
         QTemporaryDir dir;
         Theme theme(dir.path());

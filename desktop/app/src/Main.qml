@@ -26,12 +26,14 @@ ApplicationWindow {
   property string phoneId: ""
   property bool helpVisible: false
   property alias tongueMeters: settings.tongueMeters
+  property alias tiles: settings.tiles
 
   // This window's own settings; everything else is the daemon's.
   Settings {
     id: settings
     location: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/omnilink/app.conf"
     property bool tongueMeters: true
+    property string tiles: "" // the phone page's quick actions (Tiles.js)
   }
 
   readonly property var pages: [
