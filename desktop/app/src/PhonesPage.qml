@@ -28,6 +28,7 @@ ColumnLayout {
     visible: daemon.phones.length === 0
     padding: 28
     spacing: 12
+    Chameleon { color: theme.dim }
     Mono { text: qsTr("No phone paired yet"); font.pixelSize: 16; font.bold: true }
     Body {
       text: qsTr("Pair a phone to see its battery here and in the bar, send links both ways, "

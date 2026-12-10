@@ -6,13 +6,13 @@ import QtQuick.Layouts
 ColumnLayout {
   spacing: 14
 
-  Mark {
+  // Asleep, like the daemon.
+  Chameleon {
     Layout.topMargin: 64
     Layout.alignment: Qt.AlignHCenter
-    implicitWidth: 96
-    implicitHeight: 72
+    mood: "asleep"
     color: theme.dim
-    opacity: 0.6
+    pixelSize: 16
   }
   Mono {
     Layout.alignment: Qt.AlignHCenter

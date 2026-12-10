@@ -34,7 +34,13 @@ ColumnLayout {
 
     RowLayout {
       Layout.fillWidth: true
-      spacing: 16
+      spacing: 20
+      // Looking out for phones while pairing is on.
+      Chameleon {
+        mood: daemon.pairing ? "searching" : "idle"
+        color: daemon.pairing ? theme.accentText : theme.dim
+        pixelSize: 11
+      }
       ColumnLayout {
         Layout.fillWidth: true
         spacing: 6

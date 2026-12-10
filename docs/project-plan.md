@@ -1136,12 +1136,12 @@ line of it, so Reply is a button that opens that prompt.
         picked by the user                                      
         2026-12-09                                              
 
-  4.10  The phone app follows the  Omarchy's current theme       building
+  4.10  The phone app follows the  Omarchy's current theme       done    
         computer's desktop theme   (`colors.toml`)
         (picked by the user
         2026-12-10)
 
-  4.11  Animated ASCII chameleon   None (OmniLink's own look)    picked
+  4.11  Animated ASCII chameleon   None (OmniLink's own look)    building
         on waiting and connecting
         screens, phone and
         desktop app (picked by the
