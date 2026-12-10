@@ -206,7 +206,19 @@ pub async fn offered(
         false => daemon.desktop.download_dir(),
     };
     let name = offer.name.clone();
-    let size = offer.size;
+    // Files arriving at once share the free space: count the others' too.
+    // ponytail: counts their whole size, also what is already written; track
+    // bytes done if that ever refuses a file that would have fit.
+    let size = offer.size.saturating_add(
+        daemon
+            .files
+            .active
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|t| t.incoming)
+            .fold(0u64, |sum, t| sum.saturating_add(t.size)),
+    );
     let prepared = tokio::task::spawn_blocking(move || prepare(&dir, &name, size)).await?;
     let (name, partial) = match prepared {
         Ok(prepared) => prepared,
@@ -837,7 +849,10 @@ fn describe(error: &io::Error) -> String {
 /// `MAX_NAME` bytes; "file" if nothing is left.
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let clean: String = base.chars().filter(|c| !c.is_control()).collect();
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !is_direction_mark(*c))
+        .collect();
     let clean = clean.trim().trim_start_matches('.').trim_start();
     if clean.is_empty() {
         return "file".into();
@@ -853,6 +868,12 @@ pub fn safe_name(name: &str) -> String {
         end -= 1;
     }
     format!("{}{extension}", &stem[..end])
+}
+
+/// Bidirectional formatting characters: "x\u{202e}gpj.exe" shows as
+/// "xexe.jpg".
+pub(crate) fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// "photo.jpg" → ("photo", ".jpg"); no extension → (name, "").
@@ -1360,6 +1381,7 @@ mod tests {
             ("nul\0in\nname.txt", "nulinname.txt"),
             ("a..b.txt", "a..b.txt"),
             ("  spaced  ", "spaced"),
+            ("x\u{202e}gpj.exe", "xgpj.exe"),
         ] {
             assert_eq!(safe_name(offered), safe, "{offered:?}");
         }

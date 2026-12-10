@@ -20,7 +20,7 @@ use std::{
 use tokio::{
     io::{AsyncWriteExt, ReadHalf, WriteHalf},
     net::{TcpListener, TcpStream},
-    sync::{broadcast, mpsc, oneshot},
+    sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot},
     time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
@@ -35,6 +35,11 @@ pub const PAIRING_WINDOW: Duration = Duration::from_secs(120);
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 /// Outgoing messages queued per session before `send_to` waits.
 const SEND_QUEUE: usize = 64;
+/// Connections not yet known to come from a paired device. Each may hold a
+/// 1 MiB frame, so this bounds what a stranger on the network can cost.
+const UNTRUSTED: usize = 64;
+/// Longest peer-supplied device name kept, in characters.
+const NAME_MAX: usize = 64;
 
 /// Asks the local user whether the pairing code matches.
 pub type Approver = Arc<dyn Fn(Prompt) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -117,6 +122,8 @@ pub struct Daemon {
     pub registry: Registry,
     pub name: String,
     pairing: Mutex<PairingMode>,
+    /// Held by the one pairing request being answered.
+    pairing_busy: tokio::sync::Mutex<()>,
     sessions: Mutex<HashMap<String, Session>>,
     events: broadcast::Sender<Event>,
     pub battery: battery::Readings,
@@ -144,6 +151,7 @@ impl Daemon {
             registry,
             name,
             pairing: Mutex::default(),
+            pairing_busy: tokio::sync::Mutex::default(),
             sessions: Mutex::default(),
             events: broadcast::channel(64).0,
             battery: battery::Readings::default(),
@@ -393,11 +401,23 @@ impl Daemon {
 /// answered through `approver` while `Daemon::pairing` is on.
 pub async fn serve(daemon: Arc<Daemon>, listener: TcpListener, approver: Approver) -> Result<()> {
     let acceptor = TlsAcceptor::from(tls::server_config(&daemon.identity)?);
+    let untrusted = Arc::new(Semaphore::new(UNTRUSTED));
     loop {
-        let (tcp, addr) = listener.accept().await?;
+        // Out of file descriptors, say: wait, never stop listening.
+        let (tcp, addr) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                warn!("accept failed: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = untrusted.clone().try_acquire_owned() else {
+            continue; // Dropping the socket refuses it.
+        };
         let (daemon, acceptor, approver) = (daemon.clone(), acceptor.clone(), approver.clone());
         tokio::spawn(async move {
-            match handle(&daemon, tcp, acceptor, approver).await {
+            match handle(&daemon, tcp, acceptor, approver, permit).await {
                 Ok(()) => {}
                 // The peer hanging up is the normal way a connection ends.
                 Err(error) if is_hangup(&error) => info!(%addr, "peer disconnected: {error:#}"),
@@ -418,6 +438,7 @@ async fn handle(
     tcp: TcpStream,
     acceptor: TlsAcceptor,
     approver: Approver,
+    permit: OwnedSemaphorePermit,
 ) -> Result<()> {
     tcp.set_nodelay(true)?;
     let mut stream = timeout(IDLE_TIMEOUT, acceptor.accept(tcp))
@@ -454,7 +475,16 @@ async fn handle(
             wire::send(&mut stream, own_id, &first.message_id, &declined).await?;
             return Ok(());
         }
-        let request: v1::PairingRequest = wire::unpack(&first)?;
+        // One request at a time: a second phone (or a flood) is declined.
+        let Ok(_busy) = daemon.pairing_busy.try_lock() else {
+            let declined = v1::PairingResponse::default();
+            wire::send(&mut stream, own_id, &first.message_id, &declined).await?;
+            return Ok(());
+        };
+        let mut request: v1::PairingRequest = wire::unpack(&first)?;
+        if let Some(device) = &mut request.device {
+            device.name = display_name(&device.name);
+        }
         let name = request.device.clone().unwrap_or_default().name;
         let outcome = async {
             let pairing = pairing::respond(
@@ -467,6 +497,8 @@ async fn handle(
             );
             let peer = timeout(PAIRING_TIMEOUT, pairing).await??;
             if let Some(peer) = &peer {
+                // Pairing mode may have ended (another phone, the time) meanwhile.
+                ensure!(daemon.pairing(), "pairing mode ended");
                 daemon.registry.trust(&peer_id, &peer.name)?;
             }
             anyhow::Ok(peer.is_some())
@@ -500,6 +532,7 @@ async fn handle(
             warn!(peer = %peer_id, "data connection from an unpaired device; closed");
             return Ok(());
         }
+        drop(permit);
         let open: v1::TransferOpen = wire::unpack(&first)?;
         files::serve(daemon, &peer_id, open, stream).await;
         return Ok(());
@@ -511,6 +544,7 @@ async fn handle(
             warn!(peer = %peer_id, "stream from an unpaired device; closed");
             return Ok(());
         }
+        drop(permit);
         let open: v1::StreamOpen = wire::unpack(&first)?;
         capture::serve(daemon, &peer_id, open, stream).await;
         return Ok(());
@@ -523,8 +557,10 @@ async fn handle(
         return Ok(());
     }
 
+    drop(permit);
     let hello: v1::Hello = wire::unpack(&first)?;
-    let peer = hello.device.unwrap_or_default();
+    let mut peer = hello.device.unwrap_or_default();
+    peer.name = display_name(&peer.name);
     ensure!(
         peer.device_id == peer_id,
         "device id does not match certificate"
@@ -564,10 +600,25 @@ async fn write_queue(
     mut queue: mpsc::Receiver<v1::Envelope>,
 ) -> Result<()> {
     while let Some(envelope) = queue.recv().await {
-        wire::write(&mut writer, &envelope).await?;
+        // A peer that stops reading must not stall every sender: ending the
+        // writer closes the queue, and with it the session.
+        timeout(IDLE_TIMEOUT, wire::write(&mut writer, &envelope))
+            .await
+            .context("peer stopped reading")??;
     }
     writer.shutdown().await?;
     Ok(())
+}
+
+/// A peer-chosen device name, safe to show and log: no control or direction
+/// characters (which could disguise it), at most `NAME_MAX` characters.
+pub fn display_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control() && !crate::files::is_direction_mark(*c))
+        .take(NAME_MAX)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn error(code: v1::ErrorCode, message: &str) -> v1::Error {
@@ -609,8 +660,7 @@ async fn session(
         let answer = if kind == v1::Ping::full_name() {
             wire::pack(own_id, id, &v1::Pong {})
         } else if kind == v1::Revoke::full_name() {
-            daemon.registry.revoke(peer_id)?;
-            daemon.emit(Event::DevicesChanged);
+            daemon.unpair(peer_id)?;
             info!(peer = %peer_id, "peer revoked the pairing");
             return Ok(());
         } else {

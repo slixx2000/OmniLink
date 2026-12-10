@@ -204,6 +204,13 @@ async fn pump<S: AsyncRead + Unpin>(
             Ok(Ok(0)) => return "stopped on the phone".into(),
             Ok(Ok(read)) => read,
         };
+        // The registry is a file: look at it once a second, not per read.
+        if checked.elapsed() >= Duration::from_secs(1) {
+            checked = Instant::now();
+            if !daemon.registry.is_trusted(device) {
+                return "unpaired".into();
+            }
+        }
         let Some(frame) = frame else {
             if let Err(error) = source.writer.write_all(&buffer[..read]).await {
                 return format!("the {what}'s output went away: {error}");
@@ -224,13 +231,6 @@ async fn pump<S: AsyncRead + Unpin>(
             }
         }
         partial.drain(..whole);
-        // The registry is a file: look at it once a second, not per chunk.
-        if checked.elapsed() >= Duration::from_secs(1) {
-            checked = Instant::now();
-            if !daemon.registry.is_trusted(device) {
-                return "unpaired".into();
-            }
-        }
     }
 }
 
