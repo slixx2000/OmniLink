@@ -1141,7 +1141,7 @@ line of it, so Reply is a button that opens that prompt.
         (picked by the user
         2026-12-10)
 
-  4.11  Animated ASCII chameleon   None (OmniLink's own look)    building
+  4.11  Animated ASCII chameleon   None (OmniLink's own look)    done
         on waiting and connecting
         screens, phone and
         desktop app (picked by the
@@ -1161,7 +1161,7 @@ per-device authorization and visible indicator as 3.8.
   ----- ------------------------- ----------------------------- -------------
   5.1   Phone as webcam           V4L2 virtual camera           done
 
-  5.2   Phone as microphone       PipeWire source               building
+  5.2   Phone as microphone       PipeWire source               done
 
   5.3   SMS and call handling     Notifications, menu           done
         from desktop (new; not in                               
