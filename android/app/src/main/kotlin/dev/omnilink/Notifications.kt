@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -291,7 +292,9 @@ fun StatusBarNotification.toPosted(): Posted {
         title = title?.toString().orEmpty(),
         text = text?.toString().orEmpty(),
         postTime = postTime,
-        actions = n.actions.orEmpty().mapIndexed { i, action ->
+        // An action the app wants only from an unlocked phone (a bank's Approve, say) is left on the phone.
+        actions = n.actions.orEmpty().mapIndexedNotNull { i, action ->
+            if (Build.VERSION.SDK_INT >= 31 && action.isAuthenticationRequired) return@mapIndexedNotNull null
             val inputs = action.remoteInputs.orEmpty()
             PostedAction(i, action.title?.toString().orEmpty(), inputs.isNotEmpty(), inputs.any { it.allowFreeFormInput })
         },

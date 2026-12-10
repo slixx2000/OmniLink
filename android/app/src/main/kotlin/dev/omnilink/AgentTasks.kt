@@ -252,9 +252,8 @@ fun taskLine(task: AgentTask): String = if (task.detail.isEmpty()) task.status.l
 class ShareAgentActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent.action == Intent.ACTION_SEND) {
-            (application as OmniLinkApp).agentTasks.share(intent.getCharSequenceExtra(Intent.EXTRA_TEXT))
-        }
-        finish()
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+        if (intent.action != Intent.ACTION_SEND || text == null) return finish()
+        confirmShare("Ask the agent on your computer?", text) { (application as OmniLinkApp).agentTasks.share(text) }
     }
 }
