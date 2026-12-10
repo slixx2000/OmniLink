@@ -31,7 +31,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |
 | Keybindings (Omarchy) | | Super+Ctrl+Alt+P ring, +I last screenshot, +V copied link, +A pick a file |
 
-The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md).
+The full backlog with statuses is section 20 of [docs/project-plan.md](docs/project-plan.md). Ideas for after the first release, open to volunteers, are in [docs/future-features.md](docs/future-features.md).
 
 ### Ideas that would be cool (not picked yet)
 

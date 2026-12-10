@@ -1173,7 +1173,19 @@ per-device authorization and visible indicator as 3.8.
 
   5.5   Browse the phone's photos Desktop app                   done
         from the desktop (new)   
+
+  5.6   Phone screen mirroring:   Desktop window                picked
+        the phone's screen in a
+        window on the desktop
+        (picked by the user
+        2026-12-10)
   ---------------------------------------------------------------------------
+
+**Road to the first release** (decided 2026-12-10): 5.6 is the last
+feature before it. After 5.6: a round of UI/UX work on the phone and
+desktop apps, then optimization (battery, memory, startup, binary and APK
+size), then the release itself (M6). Ideas not picked for it are in
+`docs/future-features.md`, open to volunteers.
 
 **Phase 6 (after the core is stable) --- third-party plugins**
 
