@@ -88,11 +88,7 @@ impl Api {
 
     /// Revokes a paired device; a connected one is told and disconnected.
     fn unpair(&self, id: &str) -> fdo::Result<()> {
-        match self.daemon.unpair(id) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
-            Err(error) => Err(failed(error)),
-        }
+        paired(id, self.daemon.unpair(id))
     }
 
     /// Pairing requests are declined unless pairing mode is on.
@@ -166,24 +162,20 @@ impl Api {
     /// InvalidArgs for a device not paired.
     fn presence_lock(&self, id: &str) -> fdo::Result<bool> {
         let on = self.daemon.registry.presence_lock(id);
-        on.ok_or_else(|| fdo::Error::InvalidArgs(format!("no paired device {id}")))
+        on.ok_or_else(|| not_paired(id))
     }
 
     /// Turns the presence lock on or off for a paired device (InvalidArgs
     /// otherwise). Off cancels a pending lock.
     fn set_presence_lock(&self, id: &str, on: bool) -> fdo::Result<()> {
-        match presence::set(&self.daemon, id, on) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
-            Err(error) => Err(failed(error)),
-        }
+        paired(id, presence::set(&self.daemon, id, on))
     }
 
     /// Whether the device may move the pointer and press keys here
     /// (feature 3.8). InvalidArgs for a device not paired.
     fn remote_input(&self, id: &str) -> fdo::Result<bool> {
         let on = self.daemon.registry.remote_input(id);
-        on.ok_or_else(|| fdo::Error::InvalidArgs(format!("no paired device {id}")))
+        on.ok_or_else(|| not_paired(id))
     }
 
     /// Whether the device is controlling this computer with remote input
@@ -192,35 +184,27 @@ impl Api {
     fn controlling(&self, id: &str) -> fdo::Result<bool> {
         match self.daemon.registry.is_trusted(id) {
             true => Ok(self.daemon.input.controlling(id)),
-            false => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
+            false => Err(not_paired(id)),
         }
     }
 
     /// Allows or forbids remote input for a paired device (InvalidArgs
     /// otherwise). A connected device is told at once.
     async fn set_remote_input(&self, id: &str, on: bool) -> fdo::Result<()> {
-        match input::set(&self.daemon, id, on).await {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
-            Err(error) => Err(failed(error)),
-        }
+        paired(id, input::set(&self.daemon, id, on).await)
     }
 
     /// Whether the device may start this computer's AI agent with a prompt
     /// (feature 4.7). InvalidArgs for a device not paired.
     fn agent_tasks(&self, id: &str) -> fdo::Result<bool> {
         let on = self.daemon.registry.agent_tasks(id);
-        on.ok_or_else(|| fdo::Error::InvalidArgs(format!("no paired device {id}")))
+        on.ok_or_else(|| not_paired(id))
     }
 
     /// Allows or forbids agent tasks for a paired device (InvalidArgs
     /// otherwise). A connected device is told at once.
     async fn set_agent_tasks(&self, id: &str, on: bool) -> fdo::Result<()> {
-        match tasks::set(&self.daemon, id, on).await {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
-            Err(error) => Err(failed(error)),
-        }
+        paired(id, tasks::set(&self.daemon, id, on).await)
     }
 
     /// Whether an agent task the device started on its current session is
@@ -229,7 +213,7 @@ impl Api {
     fn agent_task_running(&self, id: &str) -> fdo::Result<bool> {
         match self.daemon.registry.is_trusted(id) {
             true => Ok(self.daemon.tasks.running(id)),
-            false => Err(fdo::Error::InvalidArgs(format!("no paired device {id}"))),
+            false => Err(not_paired(id)),
         }
     }
 
@@ -457,6 +441,19 @@ fn invalid(error: anyhow::Error) -> fdo::Error {
 
 fn failed(error: anyhow::Error) -> fdo::Error {
     fdo::Error::Failed(format!("{error:#}"))
+}
+
+fn not_paired(id: &str) -> fdo::Error {
+    fdo::Error::InvalidArgs(format!("no paired device {id}"))
+}
+
+/// A change to a device's setting: `Ok(false)` means it is not paired.
+fn paired(id: &str, changed: anyhow::Result<bool>) -> fdo::Result<()> {
+    match changed {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(not_paired(id)),
+        Err(error) => Err(failed(error)),
+    }
 }
 
 /// Closes a pairing request's notification.

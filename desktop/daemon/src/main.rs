@@ -66,11 +66,7 @@ Usage:
 ";
 
 fn data_dir() -> Result<PathBuf> {
-    let base = match env::var_os("XDG_DATA_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".local/share"),
-    };
-    Ok(base.join("omnilink"))
+    Ok(omnilinkd::files::xdg("XDG_DATA_HOME", ".local/share").join("omnilink"))
 }
 
 /// `omnilinkd send-file` and `send-screenshot`.

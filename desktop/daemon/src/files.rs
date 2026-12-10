@@ -975,6 +975,15 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// An XDG base directory: `$var` if set, else `fallback` under the home
+/// directory (`xdg("XDG_STATE_HOME", ".local/state")`).
+pub fn xdg(var: &str, fallback: &str) -> PathBuf {
+    match env::var_os(var) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => home().join(fallback),
+    }
+}
+
 /// `KEY="$HOME/dir"` or `KEY="/dir"` from a `user-dirs.dirs` file.
 fn parse_user_dir(contents: &str, key: &str, home: &Path) -> Option<PathBuf> {
     contents.lines().find_map(|line| {

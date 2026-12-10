@@ -16,21 +16,19 @@ use serde_json::{Value, json};
 const PHONE: &str = "\u{f011c}"; // nf-md-cellphone
 const BOLT: &str = "\u{f140b}"; // nf-md-lightning_bolt
 
+#[derive(Default)]
 pub struct Phone {
     pub id: String,
     pub name: String,
     pub connected: bool,
     pub battery: Option<Reading>,
     pub clipboard: bool,
-    pub remote_input: bool,
     pub controlling: bool,
     /// Its microphone is a microphone here now (feature 5.2).
     pub microphone: bool,
     /// Its camera is a camera here now (feature 5.1).
     pub camera: bool,
-    pub agent_tasks: bool,
     pub agent_task: bool,
-    pub presence_lock: bool,
 }
 
 /// Asks the daemon on `bus`; no bus or no daemon gives `class: stopped`.
@@ -46,62 +44,31 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
     let (dest, path, iface) = (Some(dbus::NAME), dbus::PATH, Some(dbus::INTERFACE));
     let reply = bus.call_method(dest, path, iface, "Devices", &()).await?;
     let devices: Vec<(String, String, bool)> = reply.body().deserialize()?;
+    // A daemon older than a method, or a phone gone meanwhile: false.
+    let flag = async |method: &str, id: &str| -> bool {
+        match bus.call_method(dest, path, iface, method, &id).await {
+            Ok(reply) => reply.body().deserialize().unwrap_or(false),
+            Err(_) => false,
+        }
+    };
     let mut phones = Vec::new();
     for (id, name, connected) in devices {
-        let (mut battery, mut clipboard) = (None, false);
-        let (mut controlling, mut agent_task, mut microphone, mut camera) =
-            (false, false, false, false);
+        let mut phone = Phone {
+            connected,
+            ..Phone::default()
+        };
         if connected {
             let reply = bus.call_method(dest, path, iface, "Battery", &id).await?;
             let (known, percent, charging): (bool, u32, bool) = reply.body().deserialize()?;
-            battery = known.then_some(Reading { percent, charging });
+            phone.battery = known.then_some(Reading { percent, charging });
             let reply = bus.call_method(dest, path, iface, "Clipboard", &id).await?;
-            clipboard = reply.body().deserialize()?;
-            // A daemon older than 3.8's indicator: not controlling.
-            if let Ok(reply) = bus.call_method(dest, path, iface, "Controlling", &id).await {
-                controlling = reply.body().deserialize().unwrap_or(false);
-            }
-            if let Ok(reply) = bus.call_method(dest, path, iface, "Microphone", &id).await {
-                microphone = reply.body().deserialize().unwrap_or(false);
-            }
-            if let Ok(reply) = bus.call_method(dest, path, iface, "Camera", &id).await {
-                camera = reply.body().deserialize().unwrap_or(false);
-            }
-            let running = bus.call_method(dest, path, iface, "AgentTaskRunning", &id);
-            if let Ok(reply) = running.await {
-                agent_task = reply.body().deserialize().unwrap_or(false);
-            }
+            phone.clipboard = reply.body().deserialize()?;
+            phone.controlling = flag("Controlling", &id).await;
+            phone.microphone = flag("Microphone", &id).await;
+            phone.camera = flag("Camera", &id).await;
+            phone.agent_task = flag("AgentTaskRunning", &id).await;
         }
-        // A daemon older than the setting, or a phone unpaired meanwhile: off.
-        let remote_input = match bus.call_method(dest, path, iface, "RemoteInput", &id).await {
-            Ok(reply) => reply.body().deserialize().unwrap_or(false),
-            Err(_) => false,
-        };
-        let presence_lock = match bus
-            .call_method(dest, path, iface, "PresenceLock", &id)
-            .await
-        {
-            Ok(reply) => reply.body().deserialize().unwrap_or(false),
-            Err(_) => false,
-        };
-        let agent_tasks = match bus.call_method(dest, path, iface, "AgentTasks", &id).await {
-            Ok(reply) => reply.body().deserialize().unwrap_or(false),
-            Err(_) => false,
-        };
-        phones.push(Phone {
-            id,
-            name,
-            connected,
-            battery,
-            clipboard,
-            remote_input,
-            controlling,
-            microphone,
-            camera,
-            agent_tasks,
-            agent_task,
-            presence_lock,
-        });
+        phones.push(Phone { id, name, ..phone });
     }
     Ok(phones)
 }
@@ -120,13 +87,10 @@ pub fn render(phones: Option<&[Phone]>) -> Value {
                     "percentage": phone.battery.map(|r| r.percent),
                     "charging": phone.battery.is_some_and(|r| r.charging),
                     "clipboard": phone.clipboard,
-                    "remote_input": phone.remote_input,
                     "controlling": phone.controlling,
                     "microphone": phone.microphone,
                     "camera": phone.camera,
-                    "agent_tasks": phone.agent_tasks,
                     "agent_task": phone.agent_task,
-                    "presence_lock": phone.presence_lock,
                 })
             })
             .collect();
@@ -178,13 +142,10 @@ mod tests {
             connected,
             battery: battery.map(|(percent, charging)| Reading { percent, charging }),
             clipboard: connected,
-            remote_input: !connected,
             controlling: connected,
             microphone: connected,
             camera: !connected,
-            agent_tasks: connected,
             agent_task: !connected,
-            presence_lock: !connected,
         }
     }
 
@@ -237,13 +198,11 @@ mod tests {
             render(Some(&two))["phones"],
             json!([
                 {"id": "id-Old", "name": "Old", "connected": false, "percentage": null,
-                 "charging": false, "clipboard": false, "remote_input": true,
-                 "controlling": false, "microphone": false, "camera": true, "agent_tasks": false, "agent_task": true,
-                 "presence_lock": true},
+                 "charging": false, "clipboard": false,
+                 "controlling": false, "microphone": false, "camera": true, "agent_task": true},
                 {"id": "id-Pixel", "name": "Pixel", "connected": true, "percentage": 85,
-                 "charging": true, "clipboard": true, "remote_input": false,
-                 "controlling": true, "microphone": true, "camera": false, "agent_tasks": true, "agent_task": false,
-                 "presence_lock": false},
+                 "charging": true, "clipboard": true,
+                 "controlling": true, "microphone": true, "camera": false, "agent_task": false},
             ])
         );
     }
