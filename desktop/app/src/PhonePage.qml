@@ -521,7 +521,7 @@ Item {
       }
       Body {
         font.pixelSize: 13
-        text: qsTr("The phone can open this computer's AI agent with a prompt while this is on. The agent asks here before it acts.")
+        text: qsTr("The phone can ask to open this computer's AI agent with a prompt while this is on. Each task waits for you to choose Run in a notification here: the agent then acts without asking first, as good as running commands on this computer.")
       }
       Mono {
         visible: page.agentTask

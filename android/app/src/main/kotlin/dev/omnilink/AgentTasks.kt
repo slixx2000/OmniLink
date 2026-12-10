@@ -32,7 +32,7 @@ import kotlinx.coroutines.sync.withLock
 const val MAX_PROMPT_BYTES = 16 * 1024
 
 /** A start that gets neither AgentTaskStarted nor an Error in this long is marked failed. */
-const val START_TIMEOUT_MS = 15_000L
+const val START_TIMEOUT_MS = 75_000L // the computer asks its user Run or Reject for up to 60 s
 
 /** How many tasks started from this phone are remembered, newest first. */
 const val KEPT_TASKS = 10
@@ -41,7 +41,7 @@ private const val CHANNEL_ID = "agent-tasks"
 
 /**
  * Agentic actions from the phone (feature 4.7): starts a task for a computer's default AI agent, which opens in
- * a terminal window there and asks before acting. The computer decides whether this phone may ("Allow agent
+ * a terminal window there once the computer's user chooses Run (the agent then acts unattended). The computer decides whether this phone may ("Allow agent
  * tasks" there, off by default, never while locked) and says so in AgentTaskState after every Hello and on each
  * change, like remote input, so the phone has no switch. Tasks started from here are kept in memory only.
  */
@@ -105,7 +105,7 @@ class AgentTasks(private val app: OmniLinkApp) {
         val target = app.paired.value.firstOrNull { states[it.id] is LinkState.Connected && allowed(it.id) }
             ?: return app.toast("No connected computer allows agent tasks")
         start(target.id, prompt)
-        app.toast("Starting the agent on ${target.name}")
+        app.toast("Asking ${target.name} to start the agent")
     }
 
     fun forget(deviceId: String) = book.forget(deviceId)
@@ -132,7 +132,7 @@ class AgentTasks(private val app: OmniLinkApp) {
 }
 
 enum class TaskStatus(val label: String) {
-    STARTING("starting"),
+    STARTING("waiting for Run on the computer"),
     RUNNING("running"),
     DONE("finished"),
     FAILED("failed"),
