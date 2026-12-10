@@ -1,5 +1,6 @@
 package dev.omnilink
 
+import android.app.Activity
 import android.content.Intent
 import android.provider.Settings
 import androidx.annotation.DrawableRes
@@ -93,6 +94,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     LINKS("links", R.drawable.ic_links, "Link sharing", "Open links on the other device.", false),
     FIND("find", R.drawable.ic_find_phone, "Find my phone", "The computer makes this phone ring.", false),
     CAMERA("camera", R.drawable.ic_webcam, "Webcam", "This phone as the computer's camera.", false),
+    SCREEN("screen", R.drawable.ic_screen_mirror, "Screen mirroring", "This phone's screen in a window on the computer.", false),
     MICROPHONE("microphone", R.drawable.ic_microphone, "Microphone", "This phone as the computer's microphone.", false),
     INPUT("input", R.drawable.ic_touchpad, "Remote input", "This phone as the computer's touchpad or presentation remote.", false),
     BATTERY("battery", R.drawable.ic_battery, "Battery", "This phone's battery level on the computer.", false);
@@ -105,7 +107,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         AGENTS -> device.agentUsage
         PHOTOS -> device.sendPhotos
         SMS -> device.sendSms
-        FILES, LINKS, FIND, BATTERY, MICROPHONE, CAMERA -> true
+        FILES, LINKS, FIND, BATTERY, MICROPHONE, CAMERA, SCREEN -> true
         // The computer allows it, not the phone: see forDevice.
         INPUT -> false
     }
@@ -118,13 +120,13 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         AGENTS -> app.setAgentUsage(device.id, on)
         PHOTOS -> app.setSendPhotos(device.id, on)
         SMS -> app.setSendSms(device.id, on)
-        FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA -> Unit
+        FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA, SCREEN -> Unit
     }
 
     /** One computer's status word and its colour, as the detail screen shows it. */
     fun forDevice(device: PairedDevice, access: Boolean, remoteAllowed: Boolean = false) = when {
         this == INPUT -> if (remoteAllowed) "allowed" to Mint else "not allowed" to Dim
-        this == MICROPHONE || this == CAMERA -> "starts from this phone" to Dim
+        this == MICROPHONE || this == CAMERA || this == SCREEN -> "starts from this phone" to Dim
         // Dim: not a choice, so it should not draw the eye like a switch the user turned on.
         !switchable -> "always on" to Dim
         this == CALLS && !Calls.supported -> "needs Android 12" to Dim
@@ -173,7 +175,7 @@ private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boo
     when {
         plugin == Plugin.INPUT && paired.isEmpty() -> Dot("no computer paired", Dim)
         plugin == Plugin.INPUT -> if (allowed == 0) Dot("allow it on the computer", Dim) else Dot("allowed by $allowed of ${paired.size}", Mint)
-        plugin == Plugin.MICROPHONE || plugin == Plugin.CAMERA -> Dot("starts from this phone", Dim)
+        plugin == Plugin.MICROPHONE || plugin == Plugin.CAMERA || plugin == Plugin.SCREEN -> Dot("starts from this phone", Dim)
         !plugin.switchable -> Dot("always on", Dim)
         plugin == Plugin.CALLS && !Calls.supported -> Dot("needs Android 12", Dim)
         paired.isEmpty() -> Dot("no computer paired", Dim)
@@ -331,6 +333,13 @@ fun PluginScreen(
                         "needs the v4l2loopback module set up once (see the README).",
                 )
             }
+            Plugin.SCREEN -> CaptureSection(
+                app, app.screen, "screen",
+                "While it is on, that computer shows everything on this screen in a window, as it happens, notifications " +
+                    "included. Android asks each time and shows that it is casting; stop it here, on its notification, " +
+                    "from Android's casting indicator, or by closing the window on the computer. The computer only " +
+                    "watches: it cannot touch the phone. The picture keeps the shape the phone had when it started.",
+            )
             Plugin.INPUT -> InputSection(app, onRemote)
             Plugin.BATTERY -> Explain(
                 "always on",
@@ -569,6 +578,15 @@ private fun CaptureSection(app: OmniLinkApp, capture: Capture, what: String, exp
         asking?.let { if (granted) capture.start(it) }
         asking = null
     }
+    // The screen: Android's own dialog, every time.
+    val share = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val device = asking
+        asking = null
+        if (device != null && result.resultCode == Activity.RESULT_OK && result.data != null) {
+            app.screen.consent = result.data
+            capture.start(device)
+        }
+    }
     SectionLabel("computers")
     if (paired.isEmpty()) Text("Pair a computer first.", color = Dim, style = MaterialTheme.typography.bodyMedium)
     Rows(paired) { device ->
@@ -587,12 +605,15 @@ private fun CaptureSection(app: OmniLinkApp, capture: Capture, what: String, exp
             } else {
                 OutlinedButton(
                     onClick = {
-                        if (capture.permitted()) capture.start(device.id)
-                        else { asking = device.id; ask.launch(capture.permission) }
+                        when {
+                            capture is Screen -> { asking = device.id; share.launch(capture.consentIntent()) }
+                            capture.permitted() -> capture.start(device.id)
+                            else -> { asking = device.id; ask.launch(capture.permission!!) }
+                        }
                     },
                     enabled = connected && streaming == null,
                     shape = MaterialTheme.shapes.small,
-                ) { Text("Use") }
+                ) { Text(if (capture is Screen) "Share" else "Use") }
             }
         }
     }

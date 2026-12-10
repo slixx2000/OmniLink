@@ -65,6 +65,8 @@ pub enum Event {
     MicrophoneActive(String, bool),
     /// The same for its camera (feature 5.1).
     CameraActive(String, bool),
+    /// The same for its screen in a window here (feature 5.6).
+    ScreenActive(String, bool),
     /// This device left and the screen was locked (`presence`).
     PresenceLocked(String),
     /// Bytes of a file transfer moved so far, either direction, about four

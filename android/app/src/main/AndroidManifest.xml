@@ -21,6 +21,7 @@
     <!-- The phone as the computer's camera (feature 5.1), asked for on first use. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- SMS from a computer (feature 5.3), asked for when the user allows a computer. -->
     <uses-permission android:name="android.permission.SEND_SMS" />
@@ -141,6 +142,10 @@
             android:name=".CameraService"
             android:exported="false"
             android:foregroundServiceType="camera" />
+        <service
+            android:name=".ScreenService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <service
             android:name=".MicrophoneService"
             android:exported="false"
