@@ -17,6 +17,16 @@ class ThemeTest {
             }
         }
         assertTrue(contrast(edge, ink) >= 3f)
+        assertTrue("cards set apart: ${contrast(panel, ink)}", contrast(panel, ink) >= 1.13f)
+    }
+
+    @Test
+    fun theGoldenRuleTakesTheMintToTheCream() {
+        val cream = Palette.golden(Color(0xFF7CE3B6))
+        val want = Color(0xFFFBFFBA)
+        for ((a, b) in listOf(cream.red to want.red, cream.green to want.green, cream.blue to want.blue)) {
+            assertEquals(b, a, 1.5f / 255)
+        }
     }
 
     @Test

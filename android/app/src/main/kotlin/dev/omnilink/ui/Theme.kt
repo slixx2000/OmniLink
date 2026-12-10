@@ -70,8 +70,9 @@ data class Palette(
             val fg = hex(foreground) ?: return null
             val accentColor = hex(accent) ?: return null
             if (contrast(fg, bg) < 4.5f) return null // not a usable theme
-            val panel = lerp(bg, fg, 0.06f)
-            val raised = lerp(bg, fg, 0.10f)
+            // The Graphite rules, applied to any theme: cards set apart by their surface alone (1.14:1, as in Graphite).
+            val panel = step(bg, fg, 1.14f, from = 0.06f)
+            val raised = step(bg, fg, 1.25f, from = 0.10f)
             val mintTint = lerp(bg, accentColor, 0.18f)
             val surfaces = listOf(bg, panel, raised, mintTint)
             // Moved toward the text until it reads on every surface.
@@ -87,11 +88,31 @@ data class Palette(
                 dim = readable(lerp(fg, bg, 0.35f)),
                 amber = readable(Default.amber),
                 coral = readable(hex(red) ?: Default.coral),
-                cream = fg,
-                creamTint = raised,
+                // The second accent: the theme's accent by the golden rule, so plugin icons are not plain text.
+                cream = readable(golden(accentColor)),
+                creamTint = lerp(bg, readable(golden(accentColor)), 0.10f),
                 mintTint = mintTint,
                 edge = (6..20).map { lerp(bg, fg, it / 20f) }.firstOrNull { contrast(it, bg) >= 3f } ?: fg,
             )
+        }
+
+        /** The first mix of [bg] toward [fg], from [from] up to 20%, that sets it apart from [bg] by [ratio]. */
+        private fun step(bg: Color, fg: Color, ratio: Float, from: Float): Color =
+            (0..14).map { lerp(bg, fg, from + it / 100f) }.firstOrNull { contrast(it, bg) >= ratio } ?: lerp(bg, fg, from + 0.14f)
+
+        /** The golden rule: hue +270°, brightness +61%, saturation −40%. Takes the mint #7ce3b6 to the cream #fbffba. */
+        fun golden(color: Color): Color {
+            val (r, g, b) = Triple(color.red, color.green, color.blue)
+            val max = maxOf(r, g, b)
+            val delta = max - minOf(r, g, b)
+            val hue = when {
+                delta == 0f -> 0f
+                max == r -> 60f * (((g - b) / delta).mod(6f))
+                max == g -> 60f * ((b - r) / delta + 2f)
+                else -> 60f * ((r - g) / delta + 4f)
+            }
+            val saturation = if (max == 0f) 0f else delta / max
+            return Color.hsv((hue + 270f) % 360f, saturation * 0.6f, minOf(1f, max * 1.61f))
         }
 
         private fun hex(value: String): Color? =

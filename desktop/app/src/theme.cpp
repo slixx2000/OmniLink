@@ -91,7 +91,16 @@ void Theme::refreshRounding() {
 
 // Cards and hairlines are a step from the background toward the text, so
 // they work on light Omarchy themes as well as dark ones.
-QString Theme::card() const { return m_omarchy ? mix(m_background, m_text, 0.06) : Panel; }
+// As on the phone (Palette.from): the first step that sets a card apart by its
+// surface alone (1.14:1), so cards need no border on any theme.
+QString Theme::card() const {
+    if (!m_omarchy)
+        return Panel;
+    QString result = mix(m_background, m_text, 0.06);
+    for (int step = 7; step <= 20 && contrast(result, m_background) < 1.14; ++step)
+        result = mix(m_background, m_text, step / 100.0);
+    return result;
+}
 QString Theme::line() const { return m_omarchy ? mix(m_background, m_text, 0.16) : Line; }
 QString Theme::dim() const { return m_omarchy ? readable(mix(m_text, m_background, 0.35)) : Dim; }
 
