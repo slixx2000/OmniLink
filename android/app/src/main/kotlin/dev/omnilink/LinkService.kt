@@ -1,5 +1,6 @@
 package dev.omnilink
 
+import dev.omnilink.protocol.v1.DesktopTheme
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -122,6 +123,7 @@ class LinkService : Service() {
             app.camera.attach(id, link)
             app.photos.attach(id, link)
             app.sms.attach(id, link, scope)
+            link.on(Types.DESKTOP_THEME) { app.desktopTheme(DesktopTheme.parseFrom(it.payload)) }
             // A refused agent task start is shown on that task. Anything else, e.g. the desktop refusing clipboard
             // text or a link while its screen is locked, there is nothing to do but note.
             link.on(Types.ERROR) { envelope ->

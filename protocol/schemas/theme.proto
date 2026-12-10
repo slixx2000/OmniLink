@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Feature 4.10: the phone app follows the computer's desktop theme.
+// Desktop -> phone, right after AgentTaskState on every session and again
+// whenever the theme changes. Colours are "#rrggbb" (lower case). An empty
+// background, foreground or accent means the desktop has no theme to share
+// (not Omarchy, or no readable colors.toml): the phone uses its own palette.
+// Colours are not sensitive, so there is no opt-in on the desktop; the
+// phone decides whether to use them (a setting, on by default).
+message DesktopTheme {
+  // The theme's name, e.g. "matte-black"; may be empty.
+  string name = 1;
+  string background = 2;
+  string foreground = 3;
+  string accent = 4;
+  // For errors; may be empty, then the phone keeps its own.
+  string red = 5;
+}

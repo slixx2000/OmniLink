@@ -3757,3 +3757,53 @@ async fn presence_lock_over_dbus() {
     assert_eq!(locked, id);
     assert_eq!(screen_locks(&fake), 1);
 }
+
+#[tokio::test]
+async fn desktop_theme_follows_omarchy() {
+    let current = temp_dir();
+    std::fs::create_dir_all(current.join("theme")).unwrap();
+    let colors = |accent: &str| {
+        format!(
+            "background = \"#121212\"\nforeground = \"#bebebe\"\naccent = \"{accent}\"\nred = \"#d35f5f\"\n"
+        )
+    };
+    std::fs::write(current.join("theme/colors.toml"), colors("#e68e0d")).unwrap();
+    std::fs::write(current.join("theme.name"), "matte-black\n").unwrap();
+    let poll = Duration::from_millis(50);
+    let dir = temp_dir();
+    let daemon = Arc::new(
+        Daemon::new(
+            Identity::load_or_create(&dir).unwrap(),
+            Registry::new(dir.join("devices.json")),
+            "desktop".into(),
+        )
+        .with_desktop(Arc::new(FakeDesktop::default()))
+        .with_theme(current.clone(), poll),
+    );
+    daemon.set_pairing(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(server::serve(
+        daemon.clone(),
+        listener,
+        approver(Arc::default(), true),
+    ));
+    tokio::spawn(omnilinkd::theme::watch(daemon.clone()));
+
+    // Every session starts with the theme.
+    let mut phone = Phone::connect(addr).await;
+    assert_eq!(phone.conn.theme.name, "matte-black");
+    assert_eq!(phone.conn.theme.accent, "#e68e0d");
+
+    // A theme switch reaches the connected phone, once.
+    std::fs::write(current.join("theme/colors.toml"), colors("#7ce3b6")).unwrap();
+    let theme: v1::DesktopTheme = phone.receive().await;
+    assert_eq!(theme.accent, "#7ce3b6");
+    tokio::time::sleep(poll * 4).await;
+    phone.got_nothing(&daemon).await;
+
+    // No theme left: the empty theme, which means "use your own".
+    std::fs::remove_file(current.join("theme/colors.toml")).unwrap();
+    let theme: v1::DesktopTheme = phone.receive().await;
+    assert_eq!(theme, v1::DesktopTheme::default());
+}

@@ -33,6 +33,7 @@ pub struct Connection {
     pub remote_input: v1::RemoteInputState,
     /// What the daemon said about agent tasks right after that.
     pub agent_tasks: v1::AgentTaskState,
+    pub theme: v1::DesktopTheme,
 }
 
 impl Connection {
@@ -58,6 +59,7 @@ impl Connection {
             peer_cert,
             remote_input: Default::default(),
             agent_tasks: Default::default(),
+            theme: Default::default(),
         })
     }
 
@@ -82,8 +84,8 @@ impl Connection {
     }
 
     /// Starts a session with an already-paired peer. The daemon follows its
-    /// Hello with `RemoteInputState` and `AgentTaskState`, kept in
-    /// `remote_input` and `agent_tasks`.
+    /// Hello with `RemoteInputState`, `AgentTaskState` and `DesktopTheme`,
+    /// kept in `remote_input`, `agent_tasks` and `theme`.
     pub async fn open_session(&mut self, registry: &Registry) -> Result<v1::DeviceInfo> {
         ensure!(registry.is_trusted(&self.peer_id), "peer is not paired");
         let hello = v1::Hello {
@@ -98,6 +100,7 @@ impl Connection {
         );
         self.remote_input = self.receive(registry).await?;
         self.agent_tasks = self.receive(registry).await?;
+        self.theme = self.receive(registry).await?;
         Ok(peer)
     }
 

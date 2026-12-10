@@ -1,5 +1,8 @@
 package dev.omnilink
 
+import dev.omnilink.protocol.v1.DesktopTheme
+import dev.omnilink.ui.Palette
+import dev.omnilink.ui.palette
 import android.app.Application
 import android.content.Intent
 import android.os.Build
@@ -59,6 +62,8 @@ class OmniLinkApp : Application() {
     private val appearance by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
     /** Meters drawn as the chameleon's tongue (4.8), or plain. */
     val tongueMeters by lazy { MutableStateFlow(appearance.getBoolean("tongueMeters", true)) }
+    /** The app takes the computer's desktop theme (4.10), or keeps OmniLink's own. */
+    val followTheme by lazy { MutableStateFlow(appearance.getBoolean("followTheme", true)) }
     val clipboard = Clipboard(this)
     val links = Links(this)
     val notifications = Notifications(this)
@@ -97,6 +102,7 @@ class OmniLinkApp : Application() {
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyMap())
         paired.value = trust.list()
         calls.start()
+        applyTheme()
     }
 
     /**
@@ -192,6 +198,27 @@ class OmniLinkApp : Application() {
         appearance.edit().putBoolean("tongueMeters", on).apply()
         tongueMeters.value = on
         agents.updateWidget()
+    }
+
+    fun setFollowTheme(on: Boolean) {
+        appearance.edit().putBoolean("followTheme", on).apply()
+        followTheme.value = on
+        applyTheme()
+    }
+
+    /** A computer's DesktopTheme; an empty one means it has none. */
+    // ponytail: one theme, the last one received; with several computers the most recently connected wins.
+    fun desktopTheme(theme: DesktopTheme) {
+        val colors = listOf(theme.background, theme.foreground, theme.accent, theme.red).joinToString(",")
+        appearance.edit().putString("desktopTheme", colors).apply()
+        applyTheme()
+    }
+
+    private fun applyTheme() {
+        val colors = appearance.getString("desktopTheme", "")!!.split(",")
+        val followed = if (followTheme.value && colors.size == 4) Palette.from(colors[0], colors[1], colors[2], colors[3]) else null
+        // Compose state, safe to write from the reader thread.
+        palette = followed ?: Palette.Default
     }
 
     fun setClipboardSync(deviceId: String, enabled: Boolean) {

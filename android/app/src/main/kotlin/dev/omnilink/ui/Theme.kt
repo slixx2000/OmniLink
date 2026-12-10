@@ -5,8 +5,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -15,23 +21,105 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.omnilink.R
 
-// Contrast against Ink (the background) in brackets; all text colours pass 4.5:1 on every surface.
-val Ink = Color(0xFF0D1110)
-val Panel = Color(0xFF151B19) // cards
-val Raised = Color(0xFF1C2421) // dialogs, fields
-val Line = Color(0xFF2A3430) // hairlines, decorative only
-val Mint = Color(0xFF7CE3B6) // accent, the logo's mint (12.2:1)
-val Paper = Color(0xFFE6EDE9) // text (16.0:1)
-val Dim = Color(0xFF8FA39A) // secondary text (7.1:1, 6.0:1 on Raised)
-val Amber = Color(0xFFF2C66D) // connecting (11.8:1)
-val Coral = Color(0xFFFF8A80) // errors, disconnected (8.3:1)
-// The second accent, used sparingly: plugin glyphs and the drawer's selected item. From the mint by the golden
-// rule (hue +270°, brightness +61%, saturation −40%), so it sits with the mint instead of fighting it
-// (18.2:1 on Ink, 16.7:1 on Panel, 14.2:1 on CreamTint).
-val Cream = Color(0xFFFBFFBA)
-val CreamTint = Color(0xFF252921) // Ink with 10% Cream
-val MintTint = Color(0xFF173A2F) // a pressed touchpad button (Paper 10.5:1, Mint 8.0:1, Dim 4.7:1 on it)
-private val Edge = Color(0xFF617069) // control outlines (3.0:1 or more, the non-text minimum)
+/**
+ * Every colour the app draws with. [Default] is OmniLink's own; [from] follows a computer's desktop theme (4.10).
+ * Contrast against Ink (the background) in brackets for [Default]; all text colours pass 4.5:1 on every surface,
+ * and [from] keeps that by moving a colour toward the text until it does.
+ */
+data class Palette(
+    val ink: Color,
+    val panel: Color, // cards
+    val raised: Color, // dialogs, fields
+    val line: Color, // hairlines, decorative only
+    val mint: Color, // accent, the logo's mint (12.2:1)
+    val paper: Color, // text (16.0:1)
+    val dim: Color, // secondary text (7.1:1, 6.0:1 on Raised)
+    val amber: Color, // connecting (11.8:1)
+    val coral: Color, // errors, disconnected (8.3:1)
+    // The second accent, used sparingly: plugin glyphs and the drawer's selected item. From the mint by the golden
+    // rule (hue +270°, brightness +61%, saturation −40%), so it sits with the mint instead of fighting it
+    // (18.2:1 on Ink, 16.7:1 on Panel, 14.2:1 on CreamTint). A followed theme uses its text colour.
+    val cream: Color,
+    val creamTint: Color, // Ink with 10% Cream
+    val mintTint: Color, // a pressed touchpad button (Paper 10.5:1, Mint 8.0:1, Dim 4.7:1 on it)
+    val edge: Color, // control outlines (3.0:1 or more, the non-text minimum)
+) {
+    val light get() = ink.luminance() > 0.4f
+
+    companion object {
+        val Default = Palette(
+            ink = Color(0xFF0D1110),
+            panel = Color(0xFF151B19),
+            raised = Color(0xFF1C2421),
+            line = Color(0xFF2A3430),
+            mint = Color(0xFF7CE3B6),
+            paper = Color(0xFFE6EDE9),
+            dim = Color(0xFF8FA39A),
+            amber = Color(0xFFF2C66D),
+            coral = Color(0xFFFF8A80),
+            cream = Color(0xFFFBFFBA),
+            creamTint = Color(0xFF252921),
+            mintTint = Color(0xFF173A2F),
+            edge = Color(0xFF617069),
+        )
+
+        /** A computer's theme ("#rrggbb" colours, [red] may be empty), or null if it has none. */
+        fun from(background: String, foreground: String, accent: String, red: String): Palette? {
+            val bg = hex(background) ?: return null
+            val fg = hex(foreground) ?: return null
+            val accentColor = hex(accent) ?: return null
+            if (contrast(fg, bg) < 4.5f) return null // not a usable theme
+            val panel = lerp(bg, fg, 0.06f)
+            val raised = lerp(bg, fg, 0.10f)
+            val mintTint = lerp(bg, accentColor, 0.18f)
+            val surfaces = listOf(bg, panel, raised, mintTint)
+            // Moved toward the text until it reads on every surface.
+            fun readable(color: Color) = (0..20).map { lerp(color, fg, it / 20f) }
+                .firstOrNull { c -> surfaces.all { contrast(c, it) >= 4.5f } } ?: fg
+            return Palette(
+                ink = bg,
+                panel = panel,
+                raised = raised,
+                line = lerp(bg, fg, 0.16f),
+                mint = readable(accentColor),
+                paper = fg,
+                dim = readable(lerp(fg, bg, 0.35f)),
+                amber = readable(Default.amber),
+                coral = readable(hex(red) ?: Default.coral),
+                cream = fg,
+                creamTint = raised,
+                mintTint = mintTint,
+                edge = (6..20).map { lerp(bg, fg, it / 20f) }.firstOrNull { contrast(it, bg) >= 3f } ?: fg,
+            )
+        }
+
+        private fun hex(value: String): Color? =
+            if (Regex("#[0-9a-fA-F]{6}").matches(value)) Color(0xFF000000 or value.substring(1).toLong(16)) else null
+
+        /** WCAG contrast ratio. */
+        fun contrast(a: Color, b: Color): Float {
+            val (x, y) = a.luminance() to b.luminance()
+            return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
+        }
+    }
+}
+
+/** The palette in use; [dev.omnilink.OmniLinkApp] swaps it when the followed theme changes. Compose state, so the UI redraws. */
+var palette by mutableStateOf(Palette.Default)
+
+val Ink get() = palette.ink
+val Panel get() = palette.panel
+val Raised get() = palette.raised
+val Line get() = palette.line
+val Mint get() = palette.mint
+val Paper get() = palette.paper
+val Dim get() = palette.dim
+val Amber get() = palette.amber
+val Coral get() = palette.coral
+val Cream get() = palette.cream
+val CreamTint get() = palette.creamTint
+val MintTint get() = palette.mintTint
+private val Edge get() = palette.edge
 
 /** Headings, labels, codes, addresses and status lines. */
 val Mono = FontFamily(
@@ -39,7 +127,7 @@ val Mono = FontFamily(
     Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
 )
 
-private val colors = darkColorScheme(
+private fun colors(p: Palette) = (if (p.light) lightColorScheme() else darkColorScheme()).copy(
     primary = Mint,
     onPrimary = Ink,
     primaryContainer = MintTint,
@@ -96,4 +184,4 @@ private val shapes = Shapes(
 
 @Composable
 fun OmniLinkTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = colors, typography = type, shapes = shapes, content = content)
+    MaterialTheme(colorScheme = colors(palette), typography = type, shapes = shapes, content = content)

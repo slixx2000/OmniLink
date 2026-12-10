@@ -71,6 +71,7 @@ object Types {
     const val PHOTO_REQUEST = "olp.v1.PhotoRequest"
     const val SEND_SMS = "olp.v1.SendSms"
     const val SMS_SENT = "olp.v1.SmsSent"
+    const val DESKTOP_THEME = "olp.v1.DesktopTheme"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

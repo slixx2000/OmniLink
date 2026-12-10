@@ -117,6 +117,7 @@ import dev.omnilink.ui.MenuButton
 import dev.omnilink.ui.Mint
 import dev.omnilink.ui.Mono
 import dev.omnilink.ui.OmniLinkTheme
+import dev.omnilink.ui.palette
 import dev.omnilink.ui.Page
 import dev.omnilink.ui.Panel
 import dev.omnilink.ui.Paper
@@ -154,6 +155,13 @@ class MainActivity : ComponentActivity() {
         // Not after a restore: the intent would take the user back there on every rotation.
         if (savedInstanceState == null) opened(intent)
         setContent {
+            // Bar icons that read on the theme's background, whatever the system setting.
+            val light = palette.light
+            LaunchedEffect(light) {
+                val bars = if (light) SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                else SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                enableEdgeToEdge(bars, bars)
+            }
             OmniLinkTheme {
                 Surface(Modifier.fillMaxSize()) { App(app, requested) }
             }

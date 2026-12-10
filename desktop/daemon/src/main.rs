@@ -323,6 +323,7 @@ async fn main() -> Result<ExitCode> {
 
     let daemon = Arc::new(Daemon::new(identity, registry, name));
     tokio::spawn(clipboard::watch(daemon.clone()));
+    tokio::spawn(omnilinkd::theme::watch(daemon.clone()));
     // Without a session bus (CI, a bare SSH login) the daemon still runs; it
     // just cannot pair unless started with --pair, which answers here instead.
     let session = zbus::connection::Builder::session();

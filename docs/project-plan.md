@@ -1135,6 +1135,17 @@ line of it, so Reply is a button that opens that prompt.
         networks that block mDNS; base)                         
         picked by the user                                      
         2026-12-09                                              
+
+  4.10  The phone app follows the  Omarchy's current theme       building
+        computer's desktop theme   (`colors.toml`)
+        (picked by the user
+        2026-12-10)
+
+  4.11  Animated ASCII chameleon   None (OmniLink's own look)    picked
+        on waiting and connecting
+        screens, phone and
+        desktop app (picked by the
+        user 2026-12-10)
   ---------------------------------------------------------------------------
 
 4.6 sends numbers only (usage, limits, balances, model names), never
