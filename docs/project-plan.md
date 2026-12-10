@@ -1174,7 +1174,7 @@ per-device authorization and visible indicator as 3.8.
   5.5   Browse the phone's photos Desktop app                   done
         from the desktop (new)   
 
-  5.6   Phone screen mirroring:   Desktop window                picked
+  5.6   Phone screen mirroring:   Desktop window                done  
         the phone's screen in a
         window on the desktop
         (picked by the user
