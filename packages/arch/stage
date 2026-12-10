@@ -1,0 +1,24 @@
+#!/bin/sh
+# Lays OmniLink out under a package root. Shared by every Arch package
+# (packages/arch, packages/aur/*): run from a checkout or a release archive,
+# which have the same layout.
+#   stage PKGDIR PKGNAME DAEMON APP
+set -eu
+pkgdir=$1 pkgname=$2 daemon=$3 app=$4
+install -Dm755 "$daemon" "$pkgdir/usr/bin/omnilinkd"
+install -Dm755 "$app" "$pkgdir/usr/bin/omnilink"
+install -Dm755 packages/bin/omnilink-notify "$pkgdir/usr/bin/omnilink-notify"
+install -Dm644 packages/systemd/omnilink.service "$pkgdir/usr/lib/systemd/user/omnilink.service"
+install -Dm644 -t "$pkgdir/usr/share/applications" packages/desktop-entry/*.desktop
+install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" packages/icons/hicolor/scalable/apps/*.svg
+install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+# What omnilink-setup links or merges into each user's config, in the
+# checkout's layout so bin/install works unchanged from there.
+share="$pkgdir/usr/share/omnilink"
+install -Dm755 bin/install "$share/bin/install"
+install -Dm644 -t "$share/packages/hypr" packages/hypr/omnilink.lua
+install -Dm644 -t "$share/packages/omarchy" packages/omarchy/omarchy-menu.jsonc
+install -d "$share/desktop/integrations"
+cp -r desktop/integrations/omarchy "$share/desktop/integrations/"
+ln -s /usr/share/omnilink/bin/install "$pkgdir/usr/bin/omnilink-setup"

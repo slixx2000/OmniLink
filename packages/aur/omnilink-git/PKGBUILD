@@ -1,0 +1,46 @@
+# Maintainer: MAINTAINER
+#
+# OmniLink built from the latest main on GitHub. Then, as each user:
+# omnilink-setup (omnilink-setup --remove undoes it).
+# Source of truth: packages/aur/omnilink-git in https://github.com/slixx2000/OmniLink
+pkgname=omnilink-git
+_name=omnilink
+pkgver=0.1.0.r21.776e39b
+pkgrel=1
+pkgdesc='Local-first link between Linux and Android: files, clipboard, notifications, media, remote input'
+arch=(x86_64)
+url='https://github.com/slixx2000/OmniLink'
+license=(MIT)
+depends=(qt6-base qt6-declarative dbus libnotify wl-clipboard xdg-utils)
+makedepends=(cargo cmake git protobuf)
+optdepends=('omarchy: bar widget, menu and keybindings'
+            'qrencode: pairing QR code'
+            'ffmpeg: webcam and screen mirroring'
+            'v4l2loopback-dkms: the phone as a webcam'
+            'libpulse: the phone as a microphone (pactl)')
+provides=(omnilink)
+conflicts=(omnilink)
+options=(!lto !debug)
+install=omnilink.install
+source=("$_name::git+https://github.com/slixx2000/OmniLink.git")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd "$_name"
+  printf '%s.r%s.%s' \
+    "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml)" \
+    "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$_name/desktop"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked -p omnilinkd
+  cd app
+  bin/build
+}
+
+package() {
+  cd "$_name"
+  packages/arch/stage "$pkgdir" "$pkgname" "$srcdir/target/release/omnilinkd" desktop/app/build/omnilink
+}
