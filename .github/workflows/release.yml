@@ -95,12 +95,27 @@ jobs:
           chown -R builder .
           su builder -c 'cd packages/arch && PKGDEST=$PWD/out makepkg --noconfirm'
           cp packages/arch/out/*.pkg.tar.zst .
+      - name: AUR packages
+        # omnilink-bin gets this build's version and the archive's checksum; both get a .SRCINFO.
+        run: |
+          version=$(printf '%s.r%s.%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml)" \
+            "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)")
+          sum=$(sha256sum omnilink-linux-x86_64.tar.gz | cut -d' ' -f1)
+          mkdir aur && cp -r packages/aur/* aur/
+          sed -i -e "s/^pkgver=.*/pkgver=$version/" -e "s/^sha256sums=(SKIP)/sha256sums=($sum)/" aur/omnilink-bin/PKGBUILD
+          chown -R builder aur
+          for p in aur/*/; do su builder -c "cd $p && makepkg --printsrcinfo > .SRCINFO"; done
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
             omnilink-linux-x86_64.tar.gz
             *.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aur
+          path: aur
+          include-hidden-files: true  # .SRCINFO
 
   publish:
     needs: [android, linux]
@@ -122,3 +137,34 @@ jobs:
             gh release create nightly $files --prerelease --target "$GITHUB_SHA" \
               --title "Nightly" --notes "Built from main at $GITHUB_SHA. Not a stable release."
           fi
+
+  aur:
+    # Pushes packages/aur to the AUR once the release it points at exists.
+    # Needs the repository secret AUR_SSH_KEY (the AUR account's private key); skipped without it.
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aur
+          path: aur
+      - name: Push
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          if [ -z "$AUR_SSH_KEY" ]; then echo "No AUR_SSH_KEY secret: not publishing to the AUR."; exit 0; fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          # The AUR's published host key (SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4), pinned.
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND='ssh -i ~/.ssh/aur -o IdentitiesOnly=yes'
+          git config --global user.name "${{ github.actor }}"
+          git config --global user.email "${{ github.actor }}@users.noreply.github.com"
+          for p in omnilink-bin omnilink-git; do
+            git clone -q "ssh://aur@aur.archlinux.org/$p.git" "push/$p"
+            cp aur/$p/PKGBUILD aur/$p/.SRCINFO aur/$p/omnilink.install "push/$p/"
+            git -C "push/$p" add -A
+            if git -C "push/$p" diff --cached --quiet; then echo "$p: unchanged"; continue; fi
+            git -C "push/$p" commit -qm "Update to $(sed -n 's/^\tpkgver = //p' aur/$p/.SRCINFO) from ${GITHUB_SHA::7}"
+            git -C "push/$p" push -q origin HEAD:master
+          done
