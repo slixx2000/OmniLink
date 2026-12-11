@@ -14,12 +14,22 @@ RowLayout {
   ColumnLayout {
     Layout.fillWidth: true
     spacing: 4
-    Mono {
-      text: title
-      font.pixelSize: 24
-      font.bold: true
-      elide: Text.ElideRight
+    RowLayout {
       Layout.fillWidth: true
+      spacing: 10
+      Mono {
+        text: "❯"
+        color: theme.accentText
+        font.pixelSize: 24
+        font.bold: true
+      }
+      Mono {
+        text: title
+        font.pixelSize: 24
+        font.bold: true
+        elide: Text.ElideRight
+        Layout.fillWidth: true
+      }
     }
     Mono {
       visible: text !== ""

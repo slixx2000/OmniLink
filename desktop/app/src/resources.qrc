@@ -20,6 +20,8 @@
         <file>PluginsPage.qml</file>
         <file>QuickTiles.qml</file>
         <file>Section.qml</file>
+        <file>SmsCard.qml</file>
+        <file>TermField.qml</file>
         <file>SettingsPage.qml</file>
         <file>StoppedPage.qml</file>
         <file>Tiles.js</file>

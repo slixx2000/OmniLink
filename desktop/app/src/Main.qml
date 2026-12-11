@@ -25,6 +25,8 @@ ApplicationWindow {
   property string page: "phones"
   property string phoneId: ""
   property bool helpVisible: false
+  // SMS sent from this window: never written to disk.
+  property var smsLog: []
   property alias tongueMeters: settings.tongueMeters
   property alias tiles: settings.tiles
 
@@ -118,20 +120,28 @@ ApplicationWindow {
 
             background: Rectangle {
               radius: Math.min(6, theme.radius)
-              color: entry.current ? theme.card : entry.hovered ? Qt.alpha(theme.line, 0.5) : "transparent"
-              border.color: entry.visualFocus ? theme.text : entry.current ? theme.line : "transparent"
+              color: entry.current ? Qt.alpha(theme.accent, 0.14) : entry.hovered ? Qt.alpha(theme.line, 0.5) : "transparent"
+              border.color: entry.visualFocus ? theme.text : entry.current ? theme.accent : "transparent"
             }
             contentItem: RowLayout {
               spacing: 12
               LineIcon {
                 Layout.leftMargin: 12
                 name: entry.modelData.icon
-                color: entry.current ? theme.highlight : theme.dim
+                color: entry.current ? theme.accentText : theme.dim
               }
               Mono {
                 Layout.fillWidth: true
                 text: entry.modelData.label
                 color: entry.current ? theme.text : theme.dim
+              }
+              // The key that opens this page.
+              Mono {
+                Layout.rightMargin: 12
+                text: entry.index + 1
+                color: entry.current ? theme.accentText : theme.dim
+                opacity: entry.current ? 1 : 0.6
+                font.pixelSize: 12
               }
             }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
