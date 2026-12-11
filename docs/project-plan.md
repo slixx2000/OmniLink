@@ -1261,7 +1261,7 @@ widget in Phase 2 rather than waiting for Phase 4.
         desktop (added by the
         user 2026-12-11)
 
-  7.6   Dictation: hold a button  The virtual keyboard (3.8)    candidate
+  7.6   Dictation: hold a button  The virtual keyboard (3.8)    building
         on the phone and speak;
         Android's on-device
         recognizer turns it into
