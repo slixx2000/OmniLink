@@ -106,6 +106,7 @@ enum class QuickAction(
     TOUCHPAD("touchpad", R.drawable.ic_touchpad, "Touchpad", TileGroup.CONTROL),
     PRESENT("present", R.drawable.ic_presentation, "Presentation", TileGroup.CONTROL),
     WORKSPACES("workspaces", R.drawable.ic_workspaces, "Workspaces", TileGroup.CONTROL),
+    DICTATE("dictate", R.drawable.ic_keyboard, "Dictate", TileGroup.CONTROL),
     AGENT("agent", R.drawable.ic_agent_tasks, "Ask agent", TileGroup.CONTROL),
     PHOTO_THEME("photo-theme", R.drawable.ic_photo_theme, "Theme from photo", TileGroup.CONTROL),
     SCREEN("screen", R.drawable.ic_screen_mirror, "Mirror screen", TileGroup.CAPTURE, toggle = true),
@@ -332,7 +333,7 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
             QuickAction.FLICK -> TileState(if (reachable) "to ${device.name}" else "not connected", false, true) {
                 pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
-            QuickAction.TOUCHPAD, QuickAction.PRESENT, QuickAction.WORKSPACES -> {
+            QuickAction.TOUCHPAD, QuickAction.PRESENT, QuickAction.WORKSPACES, QuickAction.DICTATE -> {
                 val allowed = remote[id]?.allowed == true
                 TileState(
                     when { !reachable -> "not connected"; !allowed -> "not allowed"; else -> "on ${device.name}" }, false, reachable && allowed,
