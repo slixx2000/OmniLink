@@ -125,7 +125,7 @@ class LinkService : Service() {
             app.screen.attach(id, link)
             app.photos.attach(id, link)
             app.sms.attach(id, link, scope)
-            link.on(Types.DESKTOP_THEME) { app.desktopTheme(DesktopTheme.parseFrom(it.payload)) }
+            link.on(Types.DESKTOP_THEME) { app.desktopTheme(id, DesktopTheme.parseFrom(it.payload)) }
             // A refused agent task start is shown on that task. Anything else, e.g. the desktop refusing clipboard
             // text or a link while its screen is locked, there is nothing to do but note.
             link.on(Types.ERROR) { envelope ->

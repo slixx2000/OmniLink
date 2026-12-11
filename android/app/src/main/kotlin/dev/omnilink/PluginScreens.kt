@@ -804,17 +804,22 @@ fun ExcludedScreen(notifications: Notifications, back: @Composable () -> Unit) {
 // ---- Settings and About ------------------------------------------------------------------------
 
 @Composable
-fun SettingsScreen(app: OmniLinkApp, menu: @Composable () -> Unit) {
+fun SettingsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onPhotoTheme: (deviceId: String) -> Unit) {
     // The key store is slow on first use, so the id is read off the main thread.
     val id by produceState<String?>(null) { value = withContext(Dispatchers.IO) { runCatching { app.deviceId }.getOrNull() } }
     val tongue by app.tongueMeters.collectAsState()
     val follow by app.followTheme.collectAsState()
+    val paired by app.paired.collectAsState()
+    val links by app.linkStates.collectAsState()
+    // The theme photo goes to the first connected computer, else the first paired one.
+    val themed = paired.firstOrNull { links[it.id] is LinkState.Connected } ?: paired.firstOrNull()
     Page("Settings", menu) {
         SectionLabel("notification access")
         AccessCard(app)
         SectionLabel("appearance")
-        Rows(listOf(0, 1)) {
+        Rows(if (themed == null) listOf(0, 1) else listOf(0, 2, 1)) {
             if (it == 0) ToggleRow("Match the computer's theme", "Takes the colours of your computer's desktop theme, such as Omarchy's, and changes with it.", follow, onChange = app::setFollowTheme)
+            else if (it == 2 && themed != null) NavRow("Make the computer's theme from a photo", "Its colours and wallpaper, from a photo you take or choose, on ${themed.name}.") { onPhotoTheme(themed.id) }
             else ToggleRow("Chameleon meters", "Draws progress and usage as the chameleon's tongue, here and in the widget.", tongue, onChange = app::setTongueMeters)
         }
         SectionLabel("this phone")
