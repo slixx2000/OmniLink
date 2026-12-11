@@ -103,6 +103,7 @@ enum class QuickAction(
     SEND_FILE("file", R.drawable.ic_send_file, "Send file", TileGroup.SEND),
     TOUCHPAD("touchpad", R.drawable.ic_touchpad, "Touchpad", TileGroup.CONTROL),
     PRESENT("present", R.drawable.ic_presentation, "Presentation", TileGroup.CONTROL),
+    WORKSPACES("workspaces", R.drawable.ic_workspaces, "Workspaces", TileGroup.CONTROL),
     AGENT("agent", R.drawable.ic_agent_tasks, "Ask agent", TileGroup.CONTROL),
     SCREEN("screen", R.drawable.ic_screen_mirror, "Mirror screen", TileGroup.CAPTURE, toggle = true),
     WEBCAM("webcam", R.drawable.ic_webcam, "Webcam", TileGroup.CAPTURE, toggle = true),
@@ -317,11 +318,11 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
                 on = false, enabled = targets.isNotEmpty(),
             ) { context.startActivity(SendClipboardActivity.intent(context)) }
             QuickAction.SEND_FILE -> TileState(if (reachable) "to ${device.name}" else "not connected", false, reachable) { pickFile.launch(arrayOf("*/*")) }
-            QuickAction.TOUCHPAD, QuickAction.PRESENT -> {
+            QuickAction.TOUCHPAD, QuickAction.PRESENT, QuickAction.WORKSPACES -> {
                 val allowed = remote[id]?.allowed == true
                 TileState(
                     when { !reachable -> "not connected"; !allowed -> "not allowed"; else -> "on ${device.name}" }, false, reachable && allowed,
-                ) { onRoute(if (action == QuickAction.PRESENT) "present/$id" else "touchpad/$id") }
+                ) { onRoute("${action.key}/$id") }
             }
             QuickAction.AGENT -> {
                 val allowed = agents[id]?.allowed == true

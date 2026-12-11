@@ -115,6 +115,7 @@ class LinkService : Service() {
             app.calls.attach(id, link)
             app.find.attach(id, link)
             app.remoteInput.attach(id, link)
+            app.workspaces.attach(id, link)
             app.agents.attach(id, link)
             app.agentTasks.attach(id, link)
             // In this service's scope, so a transfer outlives the screen that started it.

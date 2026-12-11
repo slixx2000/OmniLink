@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -99,7 +101,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     CAMERA("camera", R.drawable.ic_webcam, "Webcam", "This phone as the computer's camera.", false),
     SCREEN("screen", R.drawable.ic_screen_mirror, "Screen mirroring", "This phone's screen in a window on the computer.", false),
     MICROPHONE("microphone", R.drawable.ic_microphone, "Microphone", "This phone as the computer's microphone.", false),
-    INPUT("input", R.drawable.ic_touchpad, "Remote input", "This phone as the computer's touchpad or presentation remote.", false),
+    INPUT("input", R.drawable.ic_touchpad, "Remote input", "This phone as the computer's touchpad, presentation remote or workspace map.", false),
     BATTERY("battery", R.drawable.ic_battery, "Battery", "This phone's battery level on the computer.", false);
 
     fun enabled(device: PairedDevice) = when (this) {
@@ -194,7 +196,7 @@ fun PluginScreen(
     plugin: Plugin,
     back: @Composable () -> Unit,
     onExcluded: () -> Unit,
-    onRemote: (deviceId: String, presentation: Boolean) -> Unit,
+    onRemote: (route: String) -> Unit,
 ) {
     val paired by app.paired.collectAsState()
     val access by app.notifications.access.collectAsState()
@@ -529,9 +531,10 @@ private fun AgentCard(agent: Agent, receivedAt: Long, now: Long, tongue: Boolean
     }
 }
 
-/** Each computer: whether it allows remote input, and the way to its touchpad and presentation remote. */
+/** Each computer: whether it allows remote input, and the way to its touchpad, presentation remote and workspace map. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InputSection(app: OmniLinkApp, onRemote: (deviceId: String, presentation: Boolean) -> Unit) {
+private fun InputSection(app: OmniLinkApp, onRemote: (route: String) -> Unit) {
     val paired by app.paired.collectAsState()
     SectionLabel("computers")
     if (paired.isEmpty()) Text("Pair a computer first.", color = Dim, style = MaterialTheme.typography.bodyMedium)
@@ -541,10 +544,10 @@ private fun InputSection(app: OmniLinkApp, onRemote: (deviceId: String, presenta
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(device.name, style = MaterialTheme.typography.titleSmall)
                 if (why == null) Dot("allowed", Mint) else Text(why, color = Dim, style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(false to "touchpad", true to "presentation").forEach { (presentation, label) ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 2) {
+                    listOf("touchpad" to "touchpad", "present" to "presentation", "workspaces" to "workspaces").forEach { (screen, label) ->
                         OutlinedButton(
-                            onClick = { onRemote(device.id, presentation) },
+                            onClick = { onRemote("$screen/${device.id}") },
                             modifier = Modifier.weight(1f),
                             shape = MaterialTheme.shapes.small,
                             border = BorderStroke(1.dp, Line),
@@ -560,7 +563,9 @@ private fun InputSection(app: OmniLinkApp, onRemote: (deviceId: String, presenta
             "allowed while the computer is locked, so this phone has no switch. Touchpad: one finger moves the " +
             "pointer, a tap clicks, a two-finger tap right-clicks, two fingers scroll, and double-tap, hold and move " +
             "drags. Presentation: next and previous slide, start and end the show; while it is open the volume " +
-            "keys turn slides (down = next). Both keep the screen on.",
+            "keys turn slides (down = next). Both keep the screen on. Workspaces: the computer's workspaces and " +
+            "windows, live; tap a window to focus it, hold one for more, or hold and drag it onto another workspace " +
+            "(move) or window (swap). Window titles are only sent while that screen is open.",
     )
 }
 
