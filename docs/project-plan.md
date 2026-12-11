@@ -1210,6 +1210,76 @@ the built-in features as plugins so the UI does not change shape later.
 A bar widget needs only the daemon's D-Bus API, so 2.1 can ship its
 widget in Phase 2 rather than waiting for Phase 4.
 
+**Phase 7 (after the first release) --- the phone as part of the desk**
+
+  ---------------------------------------------------------------------------
+  \#    Feature                   Omarchy hook                  Status
+  ----- ------------------------- ----------------------------- -------------
+  7.1   Second display: an        Hyprland headless output      candidate
+        Android tablet or phone   (`hyprctl output create
+        as an extra monitor;      headless`), placed like any
+        the desktop streams the   monitor; touch back through
+        output as H.264 (the      the virtual pointer (3.8)
+        reverse of 5.6), the
+        phone decodes it full
+        screen (added by the
+        user 2026-12-11)
+
+  7.2   Workspace map: the        Hyprland event socket         candidate
+        phone shows the           (`socket2`) and `clients -j`
+        workspaces and their      for state, the control
+        windows live; tap to      socket for dispatchers
+        focus, drag to move or
+        swap, long-press to
+        float, fullscreen or
+        close (added by the
+        user 2026-12-11)
+
+  7.3   Gesture shortcuts:        Hyprland dispatchers, mapped  candidate
+        multi-finger swipes and   in a config file on the
+        pinches on the touchpad   computer
+        (3.8) and shapes drawn
+        on the phone run named
+        actions (switch
+        workspace, screenshot,
+        lock, play/pause) (added
+        by the user 2026-12-11)
+
+  7.4   Theme from a photo: the   `colors.toml` written as a    candidate
+        phone's camera picks a    user theme, then Omarchy's
+        palette and the desktop   theme switch; the phone
+        switches to it (the       follows back through 4.10
+        chameleon takes the
+        colour of what it sees)
+        (added by the user
+        2026-12-11)
+
+  7.5   Flick to send: swipe a    File transfer (2.3); the bar  candidate
+        photo or file off the     widget animates the arrival
+        top of the phone screen
+        and it lands on the
+        desktop (added by the
+        user 2026-12-11)
+
+  7.6   Dictation: hold a button  The virtual keyboard (3.8)    candidate
+        on the phone and speak;
+        Android's on-device
+        recognizer turns it into
+        text, typed where the
+        desktop's cursor is
+        (added by the user
+        2026-12-11)
+  ---------------------------------------------------------------------------
+
+7.1 (when touch is sent back), 7.2, 7.3 and 7.6 control the desktop and
+need the same per-device authorization and indicator as 3.8. 7.3's
+gestures send only an action's name, never a command line: the computer's
+config decides what each one runs. 7.6 must use the on-device recognizer
+(`SpeechRecognizer.createOnDeviceSpeechRecognizer`, Android 13+), never a
+cloud one. Outside Hyprland, 7.1 needs a compositor that can create a
+virtual output (GNOME and KDE through the ScreenCast portal's virtual
+monitor source).
+
 ### 20.4 How each feature is built
 
 One feature at a time. A feature is `done` only when all of these hold,
