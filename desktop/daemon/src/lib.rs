@@ -32,6 +32,7 @@ pub mod tasks;
 pub mod theme;
 pub mod tls;
 pub mod wire;
+pub mod workspaces;
 
 use olp::v1;
 
