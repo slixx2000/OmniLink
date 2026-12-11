@@ -1245,7 +1245,7 @@ widget in Phase 2 rather than waiting for Phase 4.
         lock, play/pause) (added
         by the user 2026-12-11)
 
-  7.4   Theme from a photo: the   `colors.toml` written as a    candidate
+  7.4   Theme from a photo: the   `colors.toml` written as a    building
         phone's camera picks a    user theme, then Omarchy's
         palette and the desktop   theme switch; the phone
         switches to it (the       follows back through 4.10

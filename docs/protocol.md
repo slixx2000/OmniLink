@@ -281,6 +281,14 @@ Feature 7.2 (`workspaces.proto`): the desktop's workspaces and windows, live on 
 - **Source.** On Hyprland, `j/monitors`, `j/workspaces` and `j/clients` on its control socket, re-read on every line from its event socket (`.socket2.sock`).
 - **Commands.** `WorkspaceCommand`: focus a window, show a workspace, move a window to a workspace (focus stays), swap two windows, toggle floating, toggle fullscreen, close a window (as its close button would). Refused with `Error{INVALID}` (at most once a second, shared with remote input) unless allowed, every window named is in the desktop's current map, and a workspace id is from 1 to 100. Hyprland's dispatchers take Lua (`hl.dsp.focus({ window = "address:0x…" })`), so the desktop builds each one from an address it listed itself and a number, never from other text the phone sent.
 
+## Theme from a photo
+
+Feature 7.4 (`files.proto`, `FileOffer.theme`): a photo from the phone becomes the desktop's theme, colours and wallpaper. The phone picks the colours (`PhotoTheme.colors`, 1 to 8 `#rrggbb`, most prominent first) and sends the photo as an ordinary file transfer (2.3) with `theme` set.
+
+- **Refusals.** `FileResponse{accepted: false, reason}` unless remote input is allowed for the phone (reason `off` or `locked`, as in `RemoteInputState`; changing the theme is control of the desktop), the desktop has themes (`unsupported`: no `omarchy-theme-set`), the colours are valid, and the file is at most 20 MiB.
+- **Applying.** The file goes to a private place, never the download folder. Once it is complete and its checksum matches, the desktop builds a full Omarchy `colors.toml` from the colours (mode from the most prominent colour; `foreground` on `background` at least 7:1, the accent and the terminal colours at least 3:1), writes the theme `~/.config/omarchy/themes/omnilink-photo/` (`colors.toml`, `backgrounds/1-photo.jpg`; replacing the previous photo theme, never another theme) and runs `omarchy-theme-set "Omnilink Photo"`. Only then does it send `FileDone`: `ok: false` with the error if the theme could not be applied.
+- **Back to the phone.** The new theme reaches the phone as a `DesktopTheme` change (4.10), named "Omnilink Photo".
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.

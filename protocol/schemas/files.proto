@@ -48,6 +48,20 @@ message FileOffer {
   // A photo the phone just took (feature 5.4). The desktop saves these in
   // its own photo folder rather than with other downloads.
   bool photo = 6;
+  // Set when the file is a photo to make the desktop's theme from (feature
+  // 7.4); then it is a JPEG and never lands in the download folder.
+  PhotoTheme theme = 7;
+}
+
+// Feature 7.4: the colours the phone picked from the photo, "#rrggbb" in
+// lower case, most prominent first, 1 to 8 of them. The desktop builds a
+// whole theme from them (contrast is its job) with the photo as the
+// wallpaper and switches to it once the file is complete; FileDone says
+// whether that worked. Changing the desktop's theme is control of the
+// desktop, so the offer is refused unless remote input (3.8) is allowed for
+// the phone, and where the desktop has no themes (not Omarchy).
+message PhotoTheme {
+  repeated string colors = 1;
 }
 
 message FileResponse {
