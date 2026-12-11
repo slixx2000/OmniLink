@@ -55,6 +55,35 @@ the screen", "suspend", a script). Only commands the user wrote in a config
 file on the computer can run, each with a name; the phone sends the name,
 never a command line. Per-phone authorization like agent tasks (4.7).
 
+## Flick from anywhere on the phone
+
+Flick to send (plan item 7.5) opens from its own tile or the share sheet.
+These would make it reachable from the gallery and other apps. Android does
+not let an app watch or add gestures inside another app (that would take an
+accessibility service reading the screen, which is too invasive), so each
+works through a door Android does offer:
+
+- **Direct Share shortcut.** "Flick to <computer>" with the chameleon in the
+  top row of every share sheet (sharing shortcuts through `ShortcutManager`),
+  one per connected computer. Gallery: Share, the chameleon, flick. No new
+  permission. The smallest of these.
+- **"Flick latest" Quick Settings tile.** From any app, pull down the shade
+  and tap it: the flick screen opens with the newest photos, ready to fling.
+  Reading them needs READ_MEDIA_IMAGES, which photo sync (5.4) already asks
+  for when it is turned on; without it the tile could fall back to the photo
+  picker.
+- **Drop zone at the top edge.** Long-press a photo in the gallery and drag
+  it: a glowing chameleon target slides down from the top edge; drop it there
+  and it flies to the computer. Android passes drags between apps
+  (`DragEvent`, `requestDragAndDropPermissions`), but the gallery must let a
+  photo be dragged out (Samsung's Gallery does in split screen and pop-up
+  view), and the target is an overlay window, so it needs "Display over other
+  apps", granted once by the user. Try it on real phones before promising it.
+- **After taking a photo.** A quiet notification with the thumbnail and a
+  "Flick to <computer>" action. Not a gesture, but the shortest way from the
+  shutter to the computer. It must not collide with photo sync (5.4), which
+  already sends new photos when it is on.
+
 ## Third-party plugins
 
 Plan item 6.1: a sandboxed runtime (possibly WebAssembly), per-plugin
