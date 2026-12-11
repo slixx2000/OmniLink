@@ -773,6 +773,7 @@ impl Run<'_> {
             debug!(peer = %key.0, "FileDone not sent: {error:#}");
         }
         if let Ok(Some(path)) = result {
+            daemon.emit(Event::FileReceived(key.0.clone()));
             announce(daemon, &key.0, &path).await;
         }
     }

@@ -2421,6 +2421,57 @@ async fn received_file_is_announced_with_open_and_show() {
     assert!(fake.downloads.join("secret.pdf").exists());
 }
 
+#[tokio::test]
+async fn only_a_placed_file_is_signalled_as_received() {
+    use futures_util::StreamExt;
+    let fake = Arc::new(FakeDesktop::default());
+    let Some(desktop) = NotifyingDesktop::start_with(Duration::from_secs(30), fake.clone()).await
+    else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let addr = desktop.addr;
+    let rule = format!("type='signal',interface='{IFACE}'");
+    let mut signals = zbus::MessageStream::for_match_rule(rule.as_str(), &desktop.client, None)
+        .await
+        .unwrap();
+
+    // A checksum mismatch and a cancel end without FileReceived; a placed
+    // file ends with it, carrying the phone's id and nothing else.
+    let mut bad = offer("t1", "a.bin", b"hello");
+    bad.sha256 = sha256(b"something else");
+    phone.conn.send(&bad).await.unwrap();
+    assert!(phone.receive::<v1::FileResponse>().await.accepted);
+    upload(&phone, addr, "t1", b"hello", 0).await;
+    assert!(!phone.receive::<v1::FileDone>().await.ok);
+    offer_accepted(&mut phone, "t2", "b.bin", b"hello", 0).await;
+    phone
+        .send(&v1::FileCancel {
+            transfer_id: "t2".into(),
+        })
+        .await;
+    offer_accepted(&mut phone, "t3", "c.bin", b"hello", 0).await;
+    upload(&phone, addr, "t3", b"hello", 0).await;
+
+    let mut seen = Vec::new();
+    let received = timeout(Duration::from_secs(10), async {
+        loop {
+            let message = signals.next().await.unwrap().unwrap();
+            let member = message.header().member().unwrap().to_string();
+            match member.as_str() {
+                "TransferEnded" => seen.push(member),
+                "FileReceived" => return message,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("FileReceived not emitted");
+    assert_eq!(seen.len(), 3, "FileReceived before the placed file's end");
+    let args: (String,) = received.body().deserialize().unwrap();
+    assert_eq!(args.0, phone.id);
+}
+
 /// Signals of the D-Bus API until `TransferEnded` for `id`: the progress
 /// seen and (ok, error).
 async fn transfer_signals(
