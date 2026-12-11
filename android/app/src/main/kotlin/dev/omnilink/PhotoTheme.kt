@@ -344,11 +344,11 @@ fun PhotoThemeScreen(app: OmniLinkApp, device: PairedDevice, onBack: () -> Unit)
                     else camera.launch(Manifest.permission.CAMERA)
                 },
                 modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Line),
-            ) { Text("take a photo", maxLines = 1) }
+            ) { Text("camera", maxLines = 1) }
             OutlinedButton(
                 onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Line),
-            ) { Text("choose a photo", maxLines = 1) }
+            ) { Text("gallery", maxLines = 1) }
         }
         photo?.exceptionOrNull()?.let { Text("Cannot read that photo: ${it.message ?: it.javaClass.simpleName}", color = Coral, style = MaterialTheme.typography.bodyMedium) }
         if (ready != null) {
