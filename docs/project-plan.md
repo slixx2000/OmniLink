@@ -1225,7 +1225,7 @@ widget in Phase 2 rather than waiting for Phase 4.
         screen (added by the
         user 2026-12-11)
 
-  7.2   Workspace map: the        Hyprland event socket         candidate
+  7.2   Workspace map: the        Hyprland event socket         building
         phone shows the           (`socket2`) and `clients -j`
         workspaces and their      for state, the control
         windows live; tap to      socket for dispatchers
