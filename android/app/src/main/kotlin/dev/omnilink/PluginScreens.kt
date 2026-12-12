@@ -92,6 +92,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     CALLS("calls", R.drawable.ic_pause_for_calls, "Pause media during calls", "The computer's music pauses while this phone rings or is in a call.", true),
     SMS("sms", R.drawable.ic_sms, "SMS", "Text from the computer through this phone.", true),
     AGENTS("agents", R.drawable.ic_agent_usage, "AI agents", "Your AI coding agents' usage on the computer, and tasks for them from this phone.", true),
+    COMPUTER("computer", R.drawable.ic_computers, "Computer status", "The computer's battery and whether it is locked, here and on a widget.", true),
     PHOTOS("photos", R.drawable.ic_photos, "Photos", "Photos you take go to the computer, which can also browse them.", true),
     FILES("files", R.drawable.ic_files, "File transfer", "Send files either way, screenshots included.", false),
     LINKS("links", R.drawable.ic_links, "Link sharing", "Open links on the other device.", false),
@@ -108,6 +109,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         MEDIA -> device.mediaControl
         CALLS -> device.pauseForCalls
         AGENTS -> device.agentUsage
+        COMPUTER -> device.computerStatus
         PHOTOS -> device.sendPhotos
         SMS -> device.sendSms
         FILES, LINKS, FIND, BATTERY, MICROPHONE, CAMERA, SCREEN -> true
@@ -121,6 +123,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         MEDIA -> app.setMediaControl(device.id, on)
         CALLS -> app.setPauseForCalls(device.id, on)
         AGENTS -> app.setAgentUsage(device.id, on)
+        COMPUTER -> app.setComputerStatus(device.id, on)
         PHOTOS -> app.setSendPhotos(device.id, on)
         SMS -> app.setSendSms(device.id, on)
         FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA, SCREEN -> Unit
@@ -283,6 +286,7 @@ fun PluginScreen(
                     "notifications, where you can reply to a text or answer or decline a call.",
             )
             Plugin.AGENTS -> AgentsSection(app)
+            Plugin.COMPUTER -> ComputerSection(app)
             Plugin.PHOTOS -> {
                 SectionLabel("can browse your photos")
                 Rows(paired) { device ->
@@ -395,6 +399,27 @@ private fun MediaSection(app: OmniLinkApp) {
         "how it works",
         "With media control on, a computer shows its current player here and as a media notification, so its " +
             "controls are also in the notification shade and on the lock screen. Nothing plays on this phone.",
+    )
+}
+
+/** Each computer's battery and lock state, for those with this on. */
+@Composable
+private fun ComputerSection(app: OmniLinkApp) {
+    val paired by app.paired.collectAsState()
+    val readings by app.computer.readings.collectAsState()
+    paired.filter { it.computerStatus }.forEach { device ->
+        SectionLabel(device.name)
+        Text(
+            readings[device.id]?.let { computerSummary(it.status) } ?: "Waiting for ${device.name} to send its status.",
+            color = Dim,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+    Explain(
+        "how it works",
+        "With this on, a computer sends its battery level, whether it is charging and whether its screen is locked, " +
+            "within a few seconds of a change. The last state stays here and on the home-screen widget while the " +
+            "computer is away; turning this off forgets it.",
     )
 }
 

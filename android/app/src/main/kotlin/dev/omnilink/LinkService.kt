@@ -116,6 +116,7 @@ class LinkService : Service() {
             app.find.attach(id, link)
             app.remoteInput.attach(id, link)
             app.agents.attach(id, link)
+            app.computer.attach(id, link)
             app.agentTasks.attach(id, link)
             // In this service's scope, so a transfer outlives the screen that started it.
             app.files.attach(id, link, scope)

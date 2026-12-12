@@ -81,6 +81,7 @@ class OmniLinkApp : Application() {
     val find = Find(this)
     val remoteInput = RemoteInput(this)
     val agents = Agents(this)
+    val computer = Computer(this)
     val agentTasks = AgentTasks(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
@@ -269,6 +270,12 @@ class OmniLinkApp : Application() {
         paired.value = trust.list()
     }
 
+    fun setComputerStatus(deviceId: String, enabled: Boolean) {
+        trust.setComputerStatus(deviceId, enabled)
+        paired.value = trust.list()
+        if (!enabled) computer.forget(deviceId)
+    }
+
     fun setAgentUsage(deviceId: String, enabled: Boolean) {
         trust.setAgentUsage(deviceId, enabled)
         paired.value = trust.list()
@@ -279,6 +286,7 @@ class OmniLinkApp : Application() {
         notifications.forget(deviceId)
         agents.forget(deviceId)
         agentTasks.forget(deviceId)
+        computer.forget(deviceId)
         media.forget(deviceId)
         find.forget(deviceId)
         trust.revoke(deviceId)
