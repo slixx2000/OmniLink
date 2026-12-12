@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Workspace map (feature 7.2): the desktop's monitors, workspaces and
+// windows, live on the phone, which can focus, move, swap, float,
+// fullscreen and close windows. Seeing window titles and arranging windows
+// is control of the desktop, so it rides on remote input's authorization
+// (3.8): only while the last RemoteInputState sent said allowed. All
+// messages are unsolicited (empty request_id).
+
+// Phone to desktop: on = true while the phone's map screen is open, false
+// when it closes. Per session; a new session starts unwatched.
+message WorkspaceMapWatch {
+  bool on = 1;
+}
+
+// Desktop to phone: the whole map, when watching starts and whenever it
+// changes (at most 4 a second) while watched. Positions and sizes are
+// logical pixels in the desktop's layout (monitor scale applied), so a
+// window's place on its monitor is its x/y minus the monitor's.
+message WorkspaceMap {
+  // Empty when the lists are valid. Otherwise why there is no map, and
+  // the lists are empty: "off" or "locked" (remote input not allowed, the
+  // same reasons as RemoteInputState) or "unsupported" (the desktop's
+  // compositor has no workspace map; today only Hyprland has one).
+  string unavailable = 1;
+  repeated Monitor monitors = 2;
+  repeated Workspace workspaces = 3;
+  repeated Window windows = 4;
+}
+
+message Monitor {
+  string name = 1;
+  int32 x = 2;
+  int32 y = 3;
+  int32 width = 4;
+  int32 height = 5;
+  // The workspace this monitor shows.
+  int32 active_workspace = 6;
+  // The monitor with keyboard focus.
+  bool focused = 7;
+}
+
+// Ordinary workspaces only (positive ids); special (scratchpad) ones are
+// left out, and so are their windows.
+message Workspace {
+  int32 id = 1;
+  string name = 2;
+  string monitor = 3;
+}
+
+message Window {
+  // The compositor's id for the window ("0x55b772f23e50"); the phone sends
+  // it back in WorkspaceCommand.
+  string address = 1;
+  int32 workspace = 2;
+  int32 x = 3;
+  int32 y = 4;
+  int32 width = 5;
+  int32 height = 6;
+  // The app id (Wayland app_id / X11 class), e.g. "firefox".
+  string app = 7;
+  string title = 8;
+  bool floating = 9;
+  bool fullscreen = 10;
+  // The window with keyboard focus.
+  bool focused = 11;
+}
+
+// Phone to desktop. Refused with Error{INVALID} (at most once a second,
+// shared with RemoteInput's refusals) unless remote input is allowed, the
+// window is in the desktop's current map and the workspace id is from 1 to
+// 100. The phone sees the result in the next WorkspaceMap.
+message WorkspaceCommand {
+  oneof action {
+    // Focus a window (switching to its workspace).
+    string focus_window = 1;
+    // Show a workspace on its monitor (created if empty).
+    int32 focus_workspace = 2;
+    // Move a window to a workspace; focus stays where it is.
+    MoveWindow move = 3;
+    // Swap two windows' places in the layout.
+    SwapWindows swap = 4;
+    string toggle_floating = 5;
+    string toggle_fullscreen = 6;
+    // Ask a window to close, as its close button would: the app may still
+    // ask about unsaved work.
+    string close_window = 7;
+  }
+}
+
+message MoveWindow {
+  string window = 1;
+  int32 workspace = 2;
+}
+
+message SwapWindows {
+  string window = 1;
+  string other = 2;
+}

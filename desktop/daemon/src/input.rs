@@ -181,8 +181,13 @@ pub struct RemoteInput {
 
 impl RemoteInput {
     /// Whether the last state sent to the device said allowed.
-    fn allowed(&self, device_id: &str) -> bool {
+    pub(crate) fn allowed(&self, device_id: &str) -> bool {
         self.gate.get(device_id).is_some_and(|state| state.allowed)
+    }
+
+    /// The last state sent to the device (the workspace map shares it).
+    pub(crate) fn last_state(&self, device_id: &str) -> Option<v1::RemoteInputState> {
+        self.gate.get(device_id)
     }
 
     /// Whether the device is controlling the desktop now (D-Bus
@@ -230,6 +235,7 @@ pub async fn refresh(daemon: &Daemon, device_id: &str) {
         if !state.allowed {
             release(daemon, device_id);
         }
+        daemon.workspaces.wake();
         info!(peer = %device_id, allowed = state.allowed, reason = %state.reason, "remote input");
     };
     let state = state(daemon, device_id);
@@ -285,16 +291,7 @@ pub(crate) fn poll(daemon: &Arc<Daemon>) {
 pub fn received(daemon: &Arc<Daemon>, device_id: &str, message: v1::RemoteInput) -> Result<()> {
     let input = &daemon.input;
     if !input.allowed(device_id) {
-        let mut refused = input.refused.lock().unwrap();
-        let now = Instant::now();
-        let recent = refused
-            .get(device_id)
-            .is_some_and(|last| now.duration_since(*last) < REFUSAL_INTERVAL);
-        if recent {
-            return Ok(());
-        }
-        refused.insert(device_id.into(), now);
-        bail!("remote input is not allowed; wait for RemoteInputState{{allowed: true}}");
+        return refuse(daemon, device_id);
     }
     let event = event(message)?;
     if let Input::Button(button, pressed) = event {
@@ -311,6 +308,21 @@ pub fn received(daemon: &Arc<Daemon>, device_id: &str, message: v1::RemoteInput)
         .context("could not inject input")?;
     indicate(daemon, device_id);
     Ok(())
+}
+
+/// Refuses input (or a workspace command) from a device that may not use
+/// it: an error, unless it was refused within `REFUSAL_INTERVAL`.
+pub(crate) fn refuse(daemon: &Daemon, device_id: &str) -> Result<()> {
+    let mut refused = daemon.input.refused.lock().unwrap();
+    let now = Instant::now();
+    let recent = refused
+        .get(device_id)
+        .is_some_and(|last| now.duration_since(*last) < REFUSAL_INTERVAL);
+    if recent {
+        return Ok(());
+    }
+    refused.insert(device_id.into(), now);
+    bail!("remote input is not allowed; wait for RemoteInputState{{allowed: true}}");
 }
 
 fn event(message: v1::RemoteInput) -> Result<Input> {
@@ -359,7 +371,7 @@ pub fn forget(daemon: &Daemon, device_id: &str) {
 }
 
 /// Shows that the device is in control, or keeps it shown.
-fn indicate(daemon: &Arc<Daemon>, device_id: &str) {
+pub(crate) fn indicate(daemon: &Arc<Daemon>, device_id: &str) {
     let shown = &daemon.input.shown;
     if shown
         .lock()

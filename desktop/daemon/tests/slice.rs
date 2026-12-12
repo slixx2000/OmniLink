@@ -78,6 +78,11 @@ struct FakeDesktop {
     /// Screen windows opened (their titles), and what the latest one shows.
     screens: Mutex<Vec<String>>,
     screen: Mutex<Option<tokio::io::DuplexStream>>,
+    /// The workspace map (None: unsupported), how to say it changed, and
+    /// the commands run.
+    workspaces: Mutex<Option<v1::WorkspaceMap>>,
+    workspaces_changed: Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
+    workspace_commands: Mutex<Vec<omnilinkd::workspaces::Command>>,
 }
 
 impl Default for FakeDesktop {
@@ -107,6 +112,9 @@ impl Default for FakeDesktop {
             screens: Mutex::default(),
             screen: Mutex::default(),
             rotations: Mutex::default(),
+            workspaces: Mutex::default(),
+            workspaces_changed: Mutex::default(),
+            workspace_commands: Mutex::default(),
         }
     }
 }
@@ -132,6 +140,18 @@ impl FakeDesktop {
     /// Closes every running agent's window: they exit with status 0.
     fn end_agents(&self) {
         self.agents.lock().unwrap().clear();
+    }
+
+    /// Replaces the workspace map and says it changed.
+    fn set_workspaces(&self, map: Option<v1::WorkspaceMap>) {
+        *self.workspaces.lock().unwrap() = map;
+        if let Some(changed) = &*self.workspaces_changed.lock().unwrap() {
+            let _ = changed.try_send(());
+        }
+    }
+
+    fn workspace_commands(&self) -> Vec<omnilinkd::workspaces::Command> {
+        std::mem::take(&mut *self.workspace_commands.lock().unwrap())
     }
 
     fn lock(&self, locked: bool) {
@@ -251,6 +271,28 @@ impl Desktop for FakeDesktop {
             .rejects_tasks
             .load(std::sync::atomic::Ordering::Relaxed);
         Box::pin(async move { run })
+    }
+
+    fn workspaces(&self) -> Pending<'_, anyhow::Result<Option<v1::WorkspaceMap>>> {
+        let map = self.workspaces.lock().unwrap().clone();
+        Box::pin(async move { Ok(map) })
+    }
+
+    fn watch_workspaces(&self) -> Option<tokio::sync::mpsc::Receiver<()>> {
+        let (changed, changes) = tokio::sync::mpsc::channel(1);
+        *self.workspaces_changed.lock().unwrap() = Some(changed);
+        Some(changes)
+    }
+
+    fn workspace_command<'a>(
+        &'a self,
+        command: &'a omnilinkd::workspaces::Command,
+    ) -> Pending<'a, anyhow::Result<()>> {
+        self.workspace_commands
+            .lock()
+            .unwrap()
+            .push(command.clone());
+        Box::pin(async { Ok(()) })
     }
 
     fn start_agent(&self, prompt: &str) -> anyhow::Result<tokio::process::Child> {
@@ -3924,4 +3966,179 @@ async fn the_phones_screen_shows_in_a_window() {
     while events.recv().await.unwrap() != off {}
     assert_eq!(stream.read(&mut [0u8; 1]).await.unwrap_or(0), 0);
     assert!(!desktop.captures.active(&phone.id, v1::StreamKind::Screen));
+}
+
+fn workspace_map(title: &str) -> v1::WorkspaceMap {
+    v1::WorkspaceMap {
+        unavailable: String::new(),
+        monitors: vec![v1::Monitor {
+            name: "eDP-1".into(),
+            width: 2048,
+            height: 1152,
+            active_workspace: 1,
+            focused: true,
+            ..Default::default()
+        }],
+        workspaces: vec![v1::Workspace {
+            id: 1,
+            name: "1".into(),
+            monitor: "eDP-1".into(),
+        }],
+        windows: vec![v1::Window {
+            address: "0xabc".into(),
+            workspace: 1,
+            width: 800,
+            height: 600,
+            app: "foot".into(),
+            title: title.into(),
+            focused: true,
+            ..Default::default()
+        }],
+    }
+}
+
+fn unavailable(reason: &str) -> v1::WorkspaceMap {
+    v1::WorkspaceMap {
+        unavailable: reason.into(),
+        ..Default::default()
+    }
+}
+
+fn workspace_command(action: v1::workspace_command::Action) -> v1::WorkspaceCommand {
+    v1::WorkspaceCommand {
+        action: Some(action),
+    }
+}
+
+#[tokio::test]
+async fn workspace_map_follows_the_desktop_while_remote_input_is_allowed() {
+    use omnilinkd::workspaces::{Address, Command};
+    use v1::workspace_command::Action;
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    fake.set_workspaces(Some(workspace_map("vim")));
+    let mut phone = Phone::connect(addr).await;
+    let watch = |on| v1::WorkspaceMapWatch { on };
+
+    // Remote input off: no map, and commands are refused.
+    phone.conn.send(&watch(true)).await.unwrap();
+    assert_eq!(
+        phone.receive::<v1::WorkspaceMap>().await,
+        unavailable("off")
+    );
+    phone
+        .conn
+        .send(&workspace_command(Action::FocusWorkspace(1)))
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    // The phone never sends a map.
+    phone.conn.send(&workspace_map("x")).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
+
+    // Allowed, on a new session, which starts unwatched.
+    assert!(desktop.registry.set_remote_input(&phone.id, true).unwrap());
+    phone.reconnect(addr).await;
+    assert!(phone.conn.remote_input.allowed);
+    fake.set_workspaces(Some(workspace_map("vim")));
+    phone.got_nothing(&desktop).await;
+    phone.conn.send(&watch(true)).await.unwrap();
+    assert_eq!(
+        phone.receive::<v1::WorkspaceMap>().await,
+        workspace_map("vim")
+    );
+
+    // A change arrives; a burst of them is coalesced.
+    fake.set_workspaces(Some(workspace_map("vim: saved")));
+    assert_eq!(
+        phone.receive::<v1::WorkspaceMap>().await,
+        workspace_map("vim: saved")
+    );
+    for i in 0..10 {
+        fake.set_workspaces(Some(workspace_map(&format!("frame {i}"))));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut maps = 0;
+    loop {
+        maps += 1;
+        let map: v1::WorkspaceMap = phone.receive().await;
+        if map == workspace_map("frame 9") {
+            break;
+        }
+    }
+    assert!(maps <= 2, "{maps} maps for a burst of 100 ms");
+    // An event without a change sends nothing.
+    fake.set_workspaces(Some(workspace_map("frame 9")));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    phone.got_nothing(&desktop).await;
+
+    // Commands reach the desktop and show the phone is in control.
+    let move_to = |window: &str, workspace| {
+        workspace_command(Action::Move(v1::MoveWindow {
+            window: window.into(),
+            workspace,
+        }))
+    };
+    phone.send(&move_to("0xabc", 3)).await;
+    phone
+        .send(&workspace_command(Action::FocusWorkspace(2)))
+        .await;
+    let window = Address::parse("0xabc").unwrap();
+    assert_eq!(
+        fake.workspace_commands(),
+        [Command::Move(window, 3), Command::FocusWorkspace(2)]
+    );
+    assert!(desktop.input.controlling(&phone.id));
+    // Lua in an address, a window not on the desktop, a workspace out of range.
+    for bad in [
+        move_to(r#"0xabc" }) os.execute("x") --"#, 3),
+        move_to("0xdead", 3),
+        move_to("0xabc", 101),
+    ] {
+        phone.conn.send(&bad).await.unwrap();
+        let error: v1::Error = phone.receive().await;
+        assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    }
+    assert!(fake.workspace_commands().is_empty());
+
+    // Locked: the titles go, once, and commands are refused.
+    fake.lock(true);
+    assert!(!phone.receive::<v1::RemoteInputState>().await.allowed);
+    assert_eq!(
+        phone.receive::<v1::WorkspaceMap>().await,
+        unavailable("locked")
+    );
+    phone
+        .conn
+        .send(&workspace_command(Action::FocusWorkspace(1)))
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    fake.lock(false);
+    assert!(phone.receive::<v1::RemoteInputState>().await.allowed);
+    assert_eq!(
+        phone.receive::<v1::WorkspaceMap>().await,
+        workspace_map("frame 9")
+    );
+
+    // Off a compositor with a map; and nothing after watching stops.
+    fake.set_workspaces(None);
+    assert_eq!(
+        phone.receive::<v1::WorkspaceMap>().await,
+        unavailable("unsupported")
+    );
+    phone.send(&watch(false)).await;
+    fake.set_workspaces(Some(workspace_map("gone")));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    phone.got_nothing(&desktop).await;
+    assert!(
+        fake.workspaces_changed
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_closed()
+    );
 }

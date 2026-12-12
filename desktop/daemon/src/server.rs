@@ -5,7 +5,7 @@ use crate::{
     pairing::{self, Prompt},
     presence,
     registry::Registry,
-    tasks, tls, wire,
+    tasks, tls, wire, workspaces,
 };
 use anyhow::{Context, Result, ensure};
 use olp::{Message, Name, v1};
@@ -142,6 +142,7 @@ pub struct Daemon {
     pub captures: capture::Captures,
     pub presence: presence::Presence,
     pub theme: crate::theme::Theme,
+    pub workspaces: workspaces::Workspaces,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -170,6 +171,7 @@ impl Daemon {
             captures: capture::Captures::default(),
             presence: presence::Presence::default(),
             theme: crate::theme::Theme::default(),
+            workspaces: workspaces::Workspaces::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -380,6 +382,7 @@ impl Daemon {
         input::forget(self, device_id);
         agents::forget(self, device_id);
         tasks::forget(self, device_id);
+        workspaces::forget(self, device_id);
         presence::forget(self, device_id);
         Ok(removed)
     }
@@ -398,6 +401,7 @@ impl Daemon {
         media::restart(self, device_id);
         agents::forget(self, device_id);
         tasks::restart(self, device_id);
+        workspaces::forget(self, device_id);
         let session = Session {
             name: name.into(),
             outgoing,
@@ -446,6 +450,7 @@ impl Daemon {
             input::forget(self, device_id);
             agents::forget(self, device_id);
             tasks::forget(self, device_id);
+            workspaces::forget(self, device_id);
             presence::left(self, device_id);
         }
     }
@@ -803,6 +808,14 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::RemoteInput::full_name() {
         input::received(daemon, peer_id, wire::unpack(envelope)?)?;
+        return Ok(true);
+    }
+    if kind == v1::WorkspaceMapWatch::full_name() {
+        workspaces::watch(daemon, peer_id, wire::unpack(envelope)?);
+        return Ok(true);
+    }
+    if kind == v1::WorkspaceCommand::full_name() {
+        workspaces::command(daemon, peer_id, wire::unpack(envelope)?).await?;
         return Ok(true);
     }
     if kind == v1::CallState::full_name() {

@@ -213,7 +213,7 @@ class MainActivity : ComponentActivity() {
 
 // Routes, kept as a string so rememberSaveable restores them. The drawer's destinations are top level;
 // "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin,
-// "touchpad/<id>" and "present/<id>" under the remote input plugin; "ask/<id>" (the Ask agent quick action) under Home.
+// "touchpad/<id>", "present/<id>" and "workspaces/<id>" under the remote input plugin; "ask/<id>" (the Ask agent quick action) under Home.
 private const val HOME = "home"
 private const val PAIR = "pair"
 private const val PLUGINS = "plugins"
@@ -224,13 +224,16 @@ private const val PLUGIN = "plugin/"
 private const val EXCLUDED = "excluded"
 private const val TOUCHPAD = "touchpad/"
 private const val PRESENT = "present/"
+private const val WORKSPACES = "workspaces/"
 private const val TILES = "tiles"
 private const val ASK = "ask/"
+
+private fun remote(route: String) = route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) || route.startsWith(WORKSPACES)
 
 private fun up(route: String) = when {
     route.startsWith(PLUGIN) -> PLUGINS
     route == EXCLUDED -> PLUGIN + Plugin.NOTIFICATIONS.key
-    route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) -> PLUGIN + Plugin.INPUT.key
+    remote(route) -> PLUGIN + Plugin.INPUT.key
     else -> HOME
 }
 
@@ -255,7 +258,7 @@ private val destinations = listOf(
 /** Which drawer entry a route belongs to. */
 private fun section(route: String) = when {
     route.startsWith(DEVICE) -> HOME
-    route.startsWith(PLUGIN) || route == EXCLUDED || route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) -> PLUGINS
+    route.startsWith(PLUGIN) || route == EXCLUDED || remote(route) -> PLUGINS
     else -> route
 }
 
@@ -295,9 +298,8 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                 // The code prompt takes the whole screen while it is up, whatever was showing.
                 Crossfade(if (pairing != null) "code" else route, label = "screen") { target ->
                     // On a tablet, a foldable or in landscape, a readable column in the middle; the remotes use it all.
-                    val remote = target.startsWith(TOUCHPAD) || target.startsWith(PRESENT)
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                        Box(if (remote) Modifier.fillMaxSize() else Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(if (remote(target)) Modifier.fillMaxSize() else Modifier.widthIn(max = 640.dp).fillMaxSize()) {
                             val id = target.substringAfter('/')
                             val device = paired.find { it.id == id }
                             val plugin = Plugin.entries.find { it.key == id }
@@ -306,12 +308,11 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                                 target == PAIR -> PairScreen(app, menu) { route = HOME }
                                 target == PLUGINS -> PluginsScreen(app, menu) { route = PLUGIN + it.key }
                                 target.startsWith(PLUGIN) && plugin != null ->
-                                    PluginScreen(app, plugin, { BackButton { route = PLUGINS } }, { route = EXCLUDED }) { deviceId, presentation ->
-                                        route = (if (presentation) PRESENT else TOUCHPAD) + deviceId
-                                    }
+                                    PluginScreen(app, plugin, { BackButton { route = PLUGINS } }, { route = EXCLUDED }) { route = it }
                                 target == EXCLUDED -> ExcludedScreen(app.notifications) { BackButton { route = up(EXCLUDED) } }
                                 target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device) { route = up(target) }
                                 target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
+                                target.startsWith(WORKSPACES) && device != null -> WorkspacesScreen(app, device) { route = up(target) }
                                 target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }
                                 target.startsWith(ASK) && device != null ->
                                     Page("Ask agent", { BackButton { route = HOME } }) { AgentTaskCard(app, device, focus = true) }

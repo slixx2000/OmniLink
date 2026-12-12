@@ -80,6 +80,7 @@ class OmniLinkApp : Application() {
     val sms = Sms(this)
     val find = Find(this)
     val remoteInput = RemoteInput(this)
+    val workspaces = Workspaces(this)
     val agents = Agents(this)
     val agentTasks = AgentTasks(this)
 

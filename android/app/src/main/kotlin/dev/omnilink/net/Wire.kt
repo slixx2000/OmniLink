@@ -72,6 +72,9 @@ object Types {
     const val SEND_SMS = "olp.v1.SendSms"
     const val SMS_SENT = "olp.v1.SmsSent"
     const val DESKTOP_THEME = "olp.v1.DesktopTheme"
+    const val WORKSPACE_MAP_WATCH = "olp.v1.WorkspaceMapWatch"
+    const val WORKSPACE_MAP = "olp.v1.WorkspaceMap"
+    const val WORKSPACE_COMMAND = "olp.v1.WorkspaceCommand"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

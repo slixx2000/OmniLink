@@ -15,6 +15,7 @@
 use crate::{
     input::{Injector, Input},
     server::{Daemon, Event},
+    workspaces,
 };
 use anyhow::{Context, Result, ensure};
 use olp::v1;
@@ -164,6 +165,26 @@ pub trait Desktop: Send + Sync {
     /// 5.6); the stream ends when the user closes it.
     fn screen<'a>(&'a self, _title: &'a str) -> Pending<'a, Result<crate::capture::Source>> {
         Box::pin(async { anyhow::bail!("there is no screen to show it on") })
+    }
+
+    /// The monitors, workspaces and windows now (feature 7.2). None: this
+    /// compositor has no map (the default); an error: it did not answer.
+    fn workspaces(&self) -> Pending<'_, Result<Option<v1::WorkspaceMap>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Something that yields whenever the map may have changed, for as long
+    /// as it is held. None by default.
+    fn watch_workspaces(&self) -> Option<tokio::sync::mpsc::Receiver<()>> {
+        None
+    }
+
+    /// Runs a checked workspace command.
+    fn workspace_command<'a>(
+        &'a self,
+        _command: &'a workspaces::Command,
+    ) -> Pending<'a, Result<()>> {
+        Box::pin(async { anyhow::bail!("there is no workspace map here") })
     }
 }
 
@@ -595,23 +616,90 @@ impl Desktop for Wayland {
             }
         })
     }
+
+    fn workspaces(&self) -> Pending<'_, Result<Option<v1::WorkspaceMap>>> {
+        Box::pin(async {
+            let Some(socket) = hyprland_socket(".socket.sock") else {
+                return Ok(None);
+            };
+            let mut answers = Vec::new();
+            for request in ["j/monitors", "j/workspaces", "j/clients", "j/activewindow"] {
+                let answer = hyprctl(&socket, request).await;
+                answers.push(answer.with_context(|| format!("Hyprland did not answer {request}"))?);
+            }
+            workspaces::hyprland_map(&answers[0], &answers[1], &answers[2], &answers[3]).map(Some)
+        })
+    }
+
+    fn watch_workspaces(&self) -> Option<tokio::sync::mpsc::Receiver<()>> {
+        let socket = hyprland_socket(".socket2.sock")?;
+        let (changed, changes) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(1);
+            loop {
+                let started = Instant::now();
+                let follow = async {
+                    let stream = tokio::net::UnixStream::connect(&socket).await?;
+                    // Events may have been missed while disconnected.
+                    let _ = changed.try_send(());
+                    let mut lines = BufReader::new(stream).split(b'\n');
+                    while lines.next_segment().await?.is_some() {
+                        // A full channel already holds a change.
+                        let _ = changed.try_send(());
+                    }
+                    anyhow::Ok(())
+                };
+                tokio::select! {
+                    _ = changed.closed() => return,
+                    ended = follow => debug!("Hyprland's event socket closed: {ended:?}"),
+                }
+                if started.elapsed() > Duration::from_secs(60) {
+                    backoff = Duration::from_secs(1);
+                }
+                tokio::select! {
+                    _ = changed.closed() => return,
+                    _ = sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        });
+        Some(changes)
+    }
+
+    fn workspace_command<'a>(
+        &'a self,
+        command: &'a workspaces::Command,
+    ) -> Pending<'a, Result<()>> {
+        Box::pin(async move {
+            let socket = hyprland_socket(".socket.sock").context("not on Hyprland")?;
+            let request = format!("dispatch {}", workspaces::lua(command));
+            let answer = hyprctl(&socket, &request).await;
+            match answer.context("Hyprland did not answer")?.trim() {
+                "ok" => Ok(()),
+                other => anyhow::bail!("Hyprland: {other}"),
+            }
+        })
+    }
 }
 
 /// Whether a lock screen holds the session, from Hyprland's control socket
 /// (`hyprctl locked`; Omarchy's lock is a session lock). None off Hyprland,
 /// or for any answer but "true"/"false", and then the slower ways are asked.
 async fn hyprland_locked() -> Option<bool> {
-    let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
-    let instance = env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
-    let socket = Path::new(&runtime)
-        .join("hypr")
-        .join(instance)
-        .join(".socket.sock");
+    let socket = hyprland_socket(".socket.sock")?;
     match hyprctl(&socket, "locked").await?.trim() {
         "true" => Some(true),
         "false" => Some(false),
         _ => None,
     }
+}
+
+/// One of Hyprland's sockets: `.socket.sock` (requests) or
+/// `.socket2.sock` (events). None off Hyprland.
+fn hyprland_socket(name: &str) -> Option<PathBuf> {
+    let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())?;
+    let instance = env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    Some(Path::new(&runtime).join("hypr").join(instance).join(name))
 }
 
 /// One request on Hyprland's control socket: it answers and closes.
@@ -621,7 +709,7 @@ async fn hyprctl(socket: &Path, request: &str) -> Option<String> {
         let mut stream = tokio::net::UnixStream::connect(socket).await.ok()?;
         stream.write_all(request.as_bytes()).await.ok()?;
         let mut reply = String::new();
-        stream.take(4096).read_to_string(&mut reply).await.ok()?;
+        stream.take(4 << 20).read_to_string(&mut reply).await.ok()?;
         Some(reply)
     };
     tokio::time::timeout(Duration::from_secs(1), call)
