@@ -144,7 +144,9 @@ fun TouchpadScreen(app: OmniLinkApp, device: PairedDevice, onDictate: () -> Unit
     DisposableEffect(device.id) { onDispose { emit(gestures.cancel()) } }
 
     Column(Modifier.fillMaxSize()) {
-        TopBar("Touchpad · ${device.name}", { BackButton(onBack) }) {
+        TopBar("Touchpad · ${device.name}") { BackButton(onBack) }
+        // Under the bar, not in it: there they left the title no room.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
             IconButton(onClick = onDictate, modifier = Modifier.semantics { contentDescription = "Dictate" }) {
                 Icon(painterResource(R.drawable.ic_microphone), contentDescription = null, tint = Mint)
             }
@@ -178,8 +180,9 @@ fun TouchpadScreen(app: OmniLinkApp, device: PairedDevice, onDictate: () -> Unit
                                 val y = change.position.y / density
                                 val t = change.uptimeMillis
                                 if (shapes) {
-                                    // One finger draws; any other is ignored.
-                                    when {
+                                    // One finger draws; any other is ignored. Nothing is drawn while
+                                    // input is not allowed, so the reason stays readable.
+                                    if (allowed) when {
                                         change.changedToDownIgnoreConsumed() -> if (drawing.value == null) {
                                             drawing.value = id
                                             trace.clear()
@@ -220,7 +223,7 @@ fun TouchpadScreen(app: OmniLinkApp, device: PairedDevice, onDictate: () -> Unit
                     drawPath(path, Mint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
             }
-            if (trace.isEmpty()) {
+            if (trace.isEmpty() || why != null) {
                 Text(
                     why ?: if (shapes) {
                         "Draw with one finger:\na circle, a check mark or a Z"

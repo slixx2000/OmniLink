@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -69,21 +68,16 @@ fun Page(
 }
 
 @Composable
-fun TopBar(title: String, nav: @Composable () -> Unit) = TopBar(title, nav) {}
-
-/** A top bar with [actions] at its end. */
-@Composable
-fun TopBar(title: String, nav: @Composable () -> Unit, actions: @Composable RowScope.() -> Unit) {
+fun TopBar(title: String, nav: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         nav()
         Text(
             title,
-            Modifier.weight(1f).padding(start = 4.dp, end = 16.dp).semantics { heading() },
+            Modifier.padding(start = 4.dp, end = 16.dp).semantics { heading() },
             style = MaterialTheme.typography.titleLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        actions()
     }
 }
 
