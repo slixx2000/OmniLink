@@ -213,7 +213,8 @@ class MainActivity : ComponentActivity() {
 
 // Routes, kept as a string so rememberSaveable restores them. The drawer's destinations are top level;
 // "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin,
-// "touchpad/<id>", "present/<id>" and "workspaces/<id>" under the remote input plugin; "ask/<id>" (the Ask agent quick action) under Home.
+// "touchpad/<id>", "present/<id>" and "workspaces/<id>" under the remote input plugin; "ask/<id>" (the Ask agent quick
+// action) and "phototheme/<id>" (feature 7.4, also from Settings) under Home.
 private const val HOME = "home"
 private const val PAIR = "pair"
 private const val PLUGINS = "plugins"
@@ -227,6 +228,7 @@ private const val PRESENT = "present/"
 private const val WORKSPACES = "workspaces/"
 private const val TILES = "tiles"
 private const val ASK = "ask/"
+private const val PHOTO_THEME = "phototheme/"
 
 private fun remote(route: String) = route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) || route.startsWith(WORKSPACES)
 
@@ -316,7 +318,8 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                                 target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }
                                 target.startsWith(ASK) && device != null ->
                                     Page("Ask agent", { BackButton { route = HOME } }) { AgentTaskCard(app, device, focus = true) }
-                                target == SETTINGS -> SettingsScreen(app, menu)
+                                target.startsWith(PHOTO_THEME) && device != null -> PhotoThemeScreen(app, device) { route = HOME }
+                                target == SETTINGS -> SettingsScreen(app, menu) { route = PHOTO_THEME + it }
                                 target == ABOUT -> AboutScreen(app, version, menu)
                                 target.startsWith(DEVICE) && device != null ->
                                     DeviceScreen(app, device, states[id], onBack = { route = HOME }) { route = PLUGIN + it.key }

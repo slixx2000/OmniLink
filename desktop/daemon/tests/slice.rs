@@ -83,6 +83,12 @@ struct FakeDesktop {
     workspaces: Mutex<Option<v1::WorkspaceMap>>,
     workspaces_changed: Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
     workspace_commands: Mutex<Vec<omnilinkd::workspaces::Command>>,
+    /// Where photo themes are received; None: no themes here.
+    theme_dir: Option<PathBuf>,
+    /// Photo themes applied: (colors.toml, the photo's bytes).
+    themes: Mutex<Vec<(String, Vec<u8>)>>,
+    /// Applying a photo theme fails with this.
+    theme_error: Mutex<Option<String>>,
 }
 
 impl Default for FakeDesktop {
@@ -115,6 +121,9 @@ impl Default for FakeDesktop {
             workspaces: Mutex::default(),
             workspaces_changed: Mutex::default(),
             workspace_commands: Mutex::default(),
+            theme_dir: Some(dir.join("theme")),
+            themes: Mutex::default(),
+            theme_error: Mutex::default(),
         }
     }
 }
@@ -204,6 +213,26 @@ impl Desktop for FakeDesktop {
 
     fn photo_dir(&self) -> PathBuf {
         self.downloads.with_file_name("Photos")
+    }
+
+    fn photo_theme_dir(&self) -> Option<PathBuf> {
+        self.theme_dir.clone()
+    }
+
+    fn apply_photo_theme<'a>(
+        &'a self,
+        colors: &'a str,
+        photo: &'a std::path::Path,
+    ) -> Pending<'a, anyhow::Result<()>> {
+        let photo = std::fs::read(photo).unwrap();
+        self.themes.lock().unwrap().push((colors.into(), photo));
+        let error = self.theme_error.lock().unwrap().clone();
+        Box::pin(async move {
+            match error {
+                Some(error) => anyhow::bail!(error),
+                None => Ok(()),
+            }
+        })
     }
 
     fn can_ask(&self) -> bool {
@@ -1770,6 +1799,7 @@ fn offer(id: &str, name: &str, data: &[u8]) -> v1::FileOffer {
         sha256: sha256(data),
         mime_type: String::new(),
         photo: false,
+        theme: None,
     }
 }
 
@@ -1962,6 +1992,142 @@ async fn photo_from_phone_goes_to_the_photo_folder() {
     assert_eq!(listing(&photos), ["IMG_0001.jpg"]);
     assert_eq!(std::fs::read(photos.join("IMG_0001.jpg")).unwrap(), data);
     assert!(listing(&fake.downloads).is_empty());
+}
+
+// ---------- Theme from a photo (7.4) ----------
+
+fn theme_offer(id: &str, data: &[u8], colors: &[&str]) -> v1::FileOffer {
+    v1::FileOffer {
+        theme: Some(v1::PhotoTheme {
+            colors: colors.iter().map(|c| c.to_string()).collect(),
+        }),
+        ..offer(id, "IMG_0002.jpg", data)
+    }
+}
+
+/// The next message that is not a `RemoteInputState` (the lock poll may
+/// send one at any time while the settings change).
+async fn next_skipping_state<M: olp::Message + olp::Name + Default>(phone: &mut Phone) -> M {
+    use olp::Name;
+    loop {
+        let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+        if envelope.message_type != v1::RemoteInputState::full_name() {
+            return wire::unpack(&envelope).unwrap();
+        }
+    }
+}
+
+async fn theme_refused(phone: &mut Phone, offer: v1::FileOffer) -> String {
+    phone.conn.send(&offer).await.unwrap();
+    let response: v1::FileResponse = next_skipping_state(phone).await;
+    assert!(!response.accepted);
+    response.reason
+}
+
+/// Offers, uploads and returns the FileDone.
+async fn theme_sent(phone: &mut Phone, addr: SocketAddr, id: &str, data: &[u8]) -> v1::FileDone {
+    phone
+        .conn
+        .send(&theme_offer(id, data, &["#2b1d3a", "#f08a4b"]))
+        .await
+        .unwrap();
+    let response: v1::FileResponse = next_skipping_state(phone).await;
+    assert!(response.accepted, "{}", response.reason);
+    upload(phone, addr, id, data, 0).await;
+    next_skipping_state(phone).await
+}
+
+#[tokio::test]
+async fn a_photo_becomes_the_theme_when_remote_input_is_allowed() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    let mut jpeg = vec![0xff, 0xd8, 0xff];
+    jpeg.extend(bytes(200_000));
+    let colors = ["#2b1d3a", "#f08a4b"];
+
+    assert_eq!(
+        theme_refused(&mut phone, theme_offer("t1", &jpeg, &colors)).await,
+        "off"
+    );
+    omnilinkd::input::set(&desktop, &phone.id, true)
+        .await
+        .unwrap();
+    fake.lock(true);
+    assert_eq!(
+        theme_refused(&mut phone, theme_offer("t2", &jpeg, &colors)).await,
+        "locked"
+    );
+    fake.lock(false);
+    for bad in [&[][..], &["#ABCDEF"], &["red"], &["#000000"; 9]] {
+        let reason = theme_refused(&mut phone, theme_offer("t3", &jpeg, bad)).await;
+        assert_eq!(reason, "invalid colours", "{bad:?}");
+    }
+    let huge = v1::FileOffer {
+        size: 20 * 1024 * 1024 + 1,
+        ..theme_offer("t4", &jpeg, &colors)
+    };
+    assert_eq!(
+        theme_refused(&mut phone, huge).await,
+        "the photo is too large"
+    );
+    assert!(fake.themes.lock().unwrap().is_empty());
+
+    let done = theme_sent(&mut phone, addr, "t5", &jpeg).await;
+    assert!(done.ok, "{}", done.error);
+    let (toml, photo) = fake.themes.lock().unwrap().pop().unwrap();
+    assert_eq!(photo, jpeg);
+    assert!(toml.starts_with("# Made by OmniLink from a photo\n"));
+    for key in [
+        "mode",
+        "accent",
+        "selection",
+        "background",
+        "foreground",
+        "brown",
+        "bright_magenta",
+    ] {
+        assert!(
+            toml.contains(&format!("\n{key} = \"")),
+            "{key} missing: {toml}"
+        );
+    }
+    // Nowhere the user would see it, and gone once applied.
+    assert!(listing(&fake.downloads).is_empty());
+    assert!(listing(&fake.downloads.with_file_name("Photos")).is_empty());
+    assert!(listing(fake.theme_dir.as_ref().unwrap()).is_empty());
+
+    // Not a JPEG: no theme.
+    let done = theme_sent(&mut phone, addr, "t6", &bytes(1000)).await;
+    assert!(!done.ok);
+    assert_eq!(done.error, "theme not applied: the photo is not a JPEG");
+    assert!(fake.themes.lock().unwrap().is_empty());
+
+    // The desktop could not switch.
+    *fake.theme_error.lock().unwrap() = Some("Theme 'x' does not exist".into());
+    let done = theme_sent(&mut phone, addr, "t7", &jpeg).await;
+    assert!(!done.ok);
+    assert_eq!(done.error, "theme not applied: Theme 'x' does not exist");
+    assert!(listing(fake.theme_dir.as_ref().unwrap()).is_empty());
+}
+
+#[tokio::test]
+async fn no_photo_theme_without_themes() {
+    let fake = Arc::new(FakeDesktop {
+        theme_dir: None,
+        ..Default::default()
+    });
+    let (desktop, addr) = start_with(
+        Some(approver(Arc::default(), true)),
+        fake.clone(),
+        presence::GRACE,
+    )
+    .await;
+    let mut phone = Phone::connect(addr).await;
+    omnilinkd::input::set(&desktop, &phone.id, true)
+        .await
+        .unwrap();
+    let offer = theme_offer("t1", b"\xff\xd8\xff", &["#ffffff"]);
+    assert_eq!(theme_refused(&mut phone, offer).await, "unsupported");
 }
 
 #[tokio::test]

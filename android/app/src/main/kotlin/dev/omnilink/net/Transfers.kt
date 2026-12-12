@@ -10,6 +10,7 @@ import dev.omnilink.protocol.v1.fileCancel
 import dev.omnilink.protocol.v1.fileDone
 import dev.omnilink.protocol.v1.fileOffer
 import dev.omnilink.protocol.v1.fileResponse
+import dev.omnilink.protocol.v1.photoTheme
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
@@ -47,6 +48,8 @@ interface FileSource : Closeable {
     val mimeType: String
     /** A photo just taken (feature 5.4), which the desktop keeps apart. */
     val photo: Boolean get() = false
+    /** The colours to make the desktop's theme from, with this photo as its wallpaper (feature 7.4); null for a plain file. */
+    val theme: List<String>? get() = null
     fun open(offset: Long): InputStream
 }
 
@@ -145,8 +148,7 @@ class Transfers(
     private fun sending(id: String) = outgoing[id] ?: throw IllegalArgumentException("unknown transfer $id")
 
     /** Starts sending [source], which this then owns and closes. Returns the transfer id. */
-    fun send(source: FileSource): String {
-        val id = UUID.randomUUID().toString()
+    fun send(source: FileSource, id: String = UUID.randomUUID().toString()): String {
         val out = Outgoing()
         out.job = scope.launch(Dispatchers.IO, CoroutineStart.LAZY) { upload(id, source, out) }
         outgoing[id] = out
@@ -184,14 +186,7 @@ class Transfers(
             val (size, sha) = source.open(0).use(::measure)
             progress = progress.copy(size = size)
             report(progress)
-            val offer = fileOffer {
-                transferId = id
-                name = source.name
-                this.size = size
-                sha256 = ByteString.copyFrom(sha)
-                mimeType = source.mimeType
-                photo = source.photo
-            }
+            val offer = offerFor(id, source, size, sha)
             var attempt = 1
             while (true) {
                 out.offered = true
@@ -356,6 +351,17 @@ class Transfers(
             }
         }
     }
+}
+
+/** The offer for [source], measured as [size] bytes with SHA-256 [sha]. */
+fun offerFor(id: String, source: FileSource, size: Long, sha: ByteArray): FileOffer = fileOffer {
+    transferId = id
+    name = source.name
+    this.size = size
+    sha256 = ByteString.copyFrom(sha)
+    mimeType = source.mimeType
+    photo = source.photo
+    source.theme?.let { theme = photoTheme { colors += it } }
 }
 
 /** The receiver's answer: resume from the [held] bytes, unless the rest does not fit in [free] bytes. */

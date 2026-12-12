@@ -16,6 +16,12 @@
 //! partial's length as the offset. Then "Received <name> from <phone>" is
 //! posted with Open and Show.
 //!
+//! A photo to make the theme from (`FileOffer.theme`, feature 7.4) is
+//! refused unless remote input is allowed for the phone and the desktop has
+//! themes; it goes to `Desktop::photo_theme_dir`, becomes the theme
+//! (`photo_theme`, `Desktop::apply_photo_theme`) before `FileDone`, and is
+//! deleted.
+//!
 //! Desktop → phone: D-Bus `SendFile` and `SendScreenshot` (`send`). Both
 //! directions emit `Event::TransferProgress` (about 4 a second) and
 //! `Event::TransferEnded`.
@@ -25,7 +31,7 @@
 //! it never touches a transfer that moved on without it.
 
 use crate::{
-    dbus, link, notify,
+    dbus, input, link, notify, photo_theme,
     server::{Daemon, Event, IDLE_TIMEOUT},
     wire,
 };
@@ -63,6 +69,8 @@ pub const RESUME_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// why: a phone that cancels or fails closes the connection first. The phone
 /// waits as long for the daemon's (`CANCEL_GRACE_MS`).
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
+/// The largest photo a theme is made from (feature 7.4).
+pub const MAX_THEME_PHOTO: u64 = 20 * 1024 * 1024;
 /// Free space a received file must leave on the disk.
 pub const RESERVE: u64 = 100 * 1024 * 1024;
 const CHUNK: usize = 256 * 1024;
@@ -109,6 +117,8 @@ struct Transfer {
     path: PathBuf,
     size: u64,
     sha256: Vec<u8>,
+    /// Incoming photo to make the theme from (feature 7.4): its colours.
+    theme: Option<Vec<String>>,
     stage: Stage,
     /// New with every stage, so a timer or task from an earlier one does
     /// nothing.
@@ -201,11 +211,15 @@ pub async fn offered(
         return resume(daemon, &key, request_id).await;
     }
 
-    let dir = match offer.photo {
-        true => daemon.desktop.photo_dir(),
-        false => daemon.desktop.download_dir(),
+    let theme = offer.theme.map(|theme| theme.colors);
+    let (dir, name) = match &theme {
+        Some(colors) => match theme_dir(daemon, device, colors, offer.size).await {
+            Ok(dir) => (dir, "photo.jpg".to_string()),
+            Err(reason) => return refuse(daemon, device, request_id, id, reason.into()).await,
+        },
+        None if offer.photo => (daemon.desktop.photo_dir(), offer.name.clone()),
+        None => (daemon.desktop.download_dir(), offer.name.clone()),
     };
-    let name = offer.name.clone();
     // Files arriving at once share the free space: count the others' too.
     // ponytail: counts their whole size, also what is already written; track
     // bytes done if that ever refuses a file that would have fit.
@@ -222,22 +236,7 @@ pub async fn offered(
     let prepared = tokio::task::spawn_blocking(move || prepare(&dir, &name, size)).await?;
     let (name, partial) = match prepared {
         Ok(prepared) => prepared,
-        Err(reason) => {
-            info!(peer = %device, transfer = %id, "file refused: {reason}");
-            daemon.emit(Event::TransferEnded {
-                transfer_id: id.clone(),
-                device_id: device.into(),
-                ok: false,
-                error: reason.clone(),
-            });
-            let response = v1::FileResponse {
-                transfer_id: id,
-                accepted: false,
-                offset: 0,
-                reason,
-            };
-            return daemon.reply_to(device, request_id, &response).await;
-        }
+        Err(reason) => return refuse(daemon, device, request_id, id, reason).await,
     };
     info!(peer = %device, transfer = %id, size, "receiving a file");
     let token = daemon.files.token();
@@ -247,6 +246,7 @@ pub async fn offered(
         path: partial,
         size: offer.size,
         sha256: offer.sha256,
+        theme,
         stage: Stage::Accepted(0),
         token,
     };
@@ -264,6 +264,81 @@ pub async fn offered(
         reason: String::new(),
     };
     daemon.reply_to(device, request_id, &response).await
+}
+
+/// Answers a `FileOffer` with a refusal.
+async fn refuse(
+    daemon: &Daemon,
+    device: &str,
+    request_id: &str,
+    id: String,
+    reason: String,
+) -> Result<()> {
+    info!(peer = %device, transfer = %id, "file refused: {reason}");
+    daemon.emit(Event::TransferEnded {
+        transfer_id: id.clone(),
+        device_id: device.into(),
+        ok: false,
+        error: reason.clone(),
+    });
+    let response = v1::FileResponse {
+        transfer_id: id,
+        accepted: false,
+        offset: 0,
+        reason,
+    };
+    daemon.reply_to(device, request_id, &response).await
+}
+
+/// Where a photo to make the theme from is received, or why it is refused:
+/// changing the theme is control of the desktop, so remote input must be
+/// allowed for the phone ("off", "locked"), the desktop must have themes
+/// ("unsupported"), and the colours and size must be sane.
+async fn theme_dir(
+    daemon: &Daemon,
+    device: &str,
+    colors: &[String],
+    size: u64,
+) -> Result<PathBuf, &'static str> {
+    let dir = daemon.desktop.photo_theme_dir();
+    let setting = daemon.registry.remote_input(device);
+    let supported = std::future::ready(dir.is_some());
+    if let Some(reason) = input::refusal(daemon, setting, supported).await {
+        return Err(reason);
+    }
+    if !photo_theme::valid(colors) {
+        return Err("invalid colours");
+    }
+    if size > MAX_THEME_PHOTO {
+        return Err("the photo is too large");
+    }
+    dir.ok_or(input::UNSUPPORTED)
+}
+
+/// A received photo becomes the theme (feature 7.4); the file is deleted
+/// whatever happens.
+async fn apply_theme(daemon: &Daemon, photo: &Path, colors: &[String]) -> Result<(), String> {
+    let applied = async {
+        let mut magic = [0u8; 3];
+        File::open(photo)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .map_err(|error| describe(&error))?;
+        if magic != [0xff, 0xd8, 0xff] {
+            return Err("the photo is not a JPEG".to_string());
+        }
+        let toml = photo_theme::colors_toml(colors);
+        let applied = daemon.desktop.apply_photo_theme(&toml, photo).await;
+        applied.map_err(|error| format!("{error:#}"))
+    };
+    let result = applied
+        .await
+        .map_err(|error| format!("theme not applied: {error}"));
+    let _ = fs::remove_file(photo);
+    match &result {
+        Ok(()) => info!("theme made from a photo"),
+        Err(error) => warn!("{error}"),
+    }
+    result
 }
 
 /// `FileResponse` from a connected device, to one of our offers.
@@ -647,19 +722,23 @@ impl Run<'_> {
         let result = match outcome {
             Outcome::Done(hash) if hash != sha256 => Err("checksum mismatch".to_string()),
             Outcome::Done(_) => {
-                let name = daemon
+                let found = daemon
                     .files
                     .active
                     .lock()
                     .unwrap()
                     .get(key)
-                    .map(|t| t.name.clone());
-                let Some(name) = name else { return };
-                let partial = partial.to_path_buf();
-                tokio::task::spawn_blocking(move || place(&partial, &name))
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|placed| placed.map_err(|error| describe(&error)))
+                    .map(|t| (t.name.clone(), t.theme.clone()));
+                let Some((name, theme)) = found else { return };
+                if let Some(colors) = theme {
+                    apply_theme(daemon, partial, &colors).await.map(|()| None)
+                } else {
+                    let partial = partial.to_path_buf();
+                    tokio::task::spawn_blocking(move || place(&partial, &name))
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|placed| placed.map(Some).map_err(|error| describe(&error)))
+                }
             }
             Outcome::Failed(error) => Err(error),
             Outcome::Broken(why) => {
@@ -693,7 +772,7 @@ impl Run<'_> {
         if let Err(error) = daemon.send_to(&key.0, &done).await {
             debug!(peer = %key.0, "FileDone not sent: {error:#}");
         }
-        if let Ok(path) = result {
+        if let Ok(Some(path)) = result {
             announce(daemon, &key.0, &path).await;
         }
     }
@@ -1116,6 +1195,7 @@ pub async fn send(daemon: &Arc<Daemon>, device: &str, path: &Path) -> Result<Str
         path: path.to_path_buf(),
         size: 0,
         sha256: Vec::new(),
+        theme: None,
         stage: Stage::Hashing,
         token,
     };
@@ -1179,6 +1259,7 @@ async fn offer(daemon: Arc<Daemon>, key: Key, token: u64, file: File) {
             // a phone ever needs it.
             mime_type: String::new(),
             photo: false,
+            theme: None,
         };
         let envelope = wire::pack(&daemon.identity.device_id, "", &offer);
         // Offered before it is queued, so even an instant answer finds it.

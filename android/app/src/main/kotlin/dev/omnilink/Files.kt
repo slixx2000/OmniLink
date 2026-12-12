@@ -37,6 +37,7 @@ import dev.omnilink.protocol.v1.FileOffer
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +70,10 @@ class Files(private val app: OmniLinkApp) {
     /** Transfers in progress, by "<device id>/<transfer id>", oldest first. */
     val active = MutableStateFlow<Map<String, Shown>>(emptyMap())
     private val posted = ConcurrentHashMap<String, Long>()
+    /** Transfer ids of photos sent as a theme (feature 7.4). */
+    private val themed = ConcurrentHashMap.newKeySet<String>()
+    /** Each computer's latest theme photo (7.4) as it goes, by device id; the photo theme screen shows it. */
+    val themeSends = MutableStateFlow<Map<String, Progress>>(emptyMap())
     private val manager get() = app.getSystemService(NotificationManager::class.java)
 
     fun attach(deviceId: String, link: Link, scope: CoroutineScope) {
@@ -115,6 +120,15 @@ class Files(private val app: OmniLinkApp) {
         transfers[deviceId]?.send(open(uri, photo = true))
     }
 
+    /** Sends [jpeg] to [deviceId] to make its theme from [colors] (feature 7.4). Returns the transfer id, or null if not connected. */
+    fun sendTheme(deviceId: String, jpeg: ByteArray, colors: List<String>): String? {
+        val transfer = transfers[deviceId] ?: return null
+        // Marked before it starts, so its first report is already seen as a theme's.
+        val id = UUID.randomUUID().toString()
+        themed += id
+        return transfer.send(ThemeSource(jpeg, colors), id)
+    }
+
     fun cancel(deviceId: String, transferId: String) = transfers[deviceId]?.cancel(transferId)
 
     private fun open(uri: Uri, photo: Boolean = false): FileSource {
@@ -137,6 +151,11 @@ class Files(private val app: OmniLinkApp) {
         val key = "$deviceId/${p.transferId}"
         val computer = name(deviceId)
         val outcome = p.outcome
+        val theme = p.transferId in themed
+        if (theme) {
+            themeSends.update { it + (deviceId to p) }
+            if (outcome != null) themed.remove(p.transferId)
+        }
         if (outcome == null) {
             active.update { it + (key to Shown(deviceId, computer, p)) }
             // At most two updates a second: Android drops a busy app's notification updates.
@@ -152,6 +171,8 @@ class Files(private val app: OmniLinkApp) {
         manager.cancel(TAG, key.hashCode())
         val (title, text) = when (outcome) {
             Outcome.Cancelled -> return
+            Outcome.Sent if theme -> "Theme applied on $computer" to "Made from your photo"
+            is Outcome.Failed if theme -> "Could not change $computer's theme" to themeRefusal(outcome.reason)
             Outcome.Sent -> "Sent ${p.name} to $computer" to "Done"
             is Outcome.Received -> return received(key, computer, p, Uri.parse(outcome.location))
             is Outcome.Failed -> (if (p.incoming) "Could not receive ${p.name}" else "Could not send ${p.name}") to outcome.reason
@@ -243,6 +264,14 @@ private class ContentSource(
         ParcelFileDescriptor.AutoCloseInputStream(pfd.dup()).also { it.channel.position(offset) }
 
     override fun close() = pfd.close()
+}
+
+/** A theme photo (7.4), re-encoded in memory. */
+private class ThemeSource(private val jpeg: ByteArray, override val theme: List<String>) : FileSource {
+    override val name = "theme-photo.jpg"
+    override val mimeType = "image/jpeg"
+    override fun open(offset: Long): InputStream = jpeg.inputStream(offset.toInt(), jpeg.size - offset.toInt())
+    override fun close() {}
 }
 
 /** Pending entries in the Downloads collection under Download/OmniLink. Needs no permission on Android 10+. */

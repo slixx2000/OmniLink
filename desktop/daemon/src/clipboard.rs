@@ -66,6 +66,8 @@ const UTF8_TEXT: &str = "text/plain;charset=utf-8";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 /// Omarchy's: opens the default agent in a terminal with a prompt.
 const AGENT_LAUNCHER: &str = "omarchy-agent-prompt";
+/// Omarchy's: switches to a theme by name.
+const THEME_SET: &str = "omarchy-theme-set";
 /// Omarchy's: asks for a line of text in its menu and prints it.
 const ASK: &str = "omarchy-menu-input";
 /// A question left unanswered this long is withdrawn.
@@ -95,6 +97,20 @@ pub trait Desktop: Send + Sync {
     fn screenshot_dir(&self) -> PathBuf;
     /// Where photos from the phone are saved (`files::photo_dir` for real).
     fn photo_dir(&self) -> PathBuf;
+    /// Where a photo to make the theme from is received (feature 7.4), a
+    /// private folder; None where the desktop has no themes (the default).
+    fn photo_theme_dir(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Makes the theme from `colors` (a whole `colors.toml`) with the JPEG
+    /// at `photo` as its wallpaper, and switches to it.
+    fn apply_photo_theme<'a>(
+        &'a self,
+        _colors: &'a str,
+        _photo: &'a Path,
+    ) -> Pending<'a, Result<()>> {
+        Box::pin(async { anyhow::bail!("this desktop has no themes") })
+    }
     /// Takes a notification we closed off the screen where closing is not
     /// enough (`Wayland` on Omarchy). Nothing by default.
     fn dismiss_notification<'a>(&'a self, _summary: &'a str) -> Pending<'a, ()> {
@@ -459,6 +475,59 @@ impl Desktop for Wayland {
 
     fn photo_dir(&self) -> PathBuf {
         crate::files::photo_dir()
+    }
+
+    /// Only Omarchy has themes to switch.
+    fn photo_theme_dir(&self) -> Option<PathBuf> {
+        let cache = crate::files::xdg("XDG_CACHE_HOME", ".cache");
+        on_path(THEME_SET).then(|| cache.join("omnilink/photo-theme"))
+    }
+
+    /// Writes the theme where `omarchy-theme-set` looks for the user's own
+    /// (`$HOME/.config/omarchy/themes`, not XDG) and runs it, in a scope of
+    /// its own since it restarts apps. Its output goes to a file next to the
+    /// photo, not a pipe: it leaves background work running that could hold
+    /// a pipe open.
+    fn apply_photo_theme<'a>(
+        &'a self,
+        colors: &'a str,
+        photo: &'a Path,
+    ) -> Pending<'a, Result<()>> {
+        Box::pin(async move {
+            // Two phones at once would share the staging folder.
+            static APPLYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _applying = APPLYING.lock().await;
+            let home = env::var_os("HOME").filter(|home| !home.is_empty());
+            let omarchy = PathBuf::from(home.context("no home folder")?).join(".config/omarchy");
+            let (colors, source) = (colors.to_string(), photo.to_path_buf());
+            tokio::task::spawn_blocking(move || {
+                crate::photo_theme::install(&omarchy, &colors, &source)
+            })
+            .await?
+            .context("could not write the theme")?;
+            let log_path = photo.with_file_name("theme-set.log");
+            let log = std::fs::File::create(&log_path)?;
+            let mut child = self
+                .detached(THEME_SET)
+                .arg(crate::photo_theme::NAME)
+                .stdout(log.try_clone()?)
+                .stderr(log)
+                .spawn()
+                .context(THEME_SET)?;
+            let status = timeout(Duration::from_secs(60), child.wait())
+                .await
+                .context("omarchy-theme-set timed out")??;
+            let output = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&log_path);
+            if !status.success() {
+                let last = output.lines().rev().find(|line| !line.trim().is_empty());
+                anyhow::bail!(
+                    "{}",
+                    last.map_or_else(|| status.to_string(), str::to_string)
+                );
+            }
+            Ok(())
+        })
     }
 
     /// Omarchy's notification server leaves a card on screen when its sender

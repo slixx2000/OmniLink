@@ -105,6 +105,7 @@ enum class QuickAction(
     PRESENT("present", R.drawable.ic_presentation, "Presentation", TileGroup.CONTROL),
     WORKSPACES("workspaces", R.drawable.ic_workspaces, "Workspaces", TileGroup.CONTROL),
     AGENT("agent", R.drawable.ic_agent_tasks, "Ask agent", TileGroup.CONTROL),
+    PHOTO_THEME("photo-theme", R.drawable.ic_photo_theme, "Theme from photo", TileGroup.CONTROL),
     SCREEN("screen", R.drawable.ic_screen_mirror, "Mirror screen", TileGroup.CAPTURE, toggle = true),
     WEBCAM("webcam", R.drawable.ic_webcam, "Webcam", TileGroup.CAPTURE, toggle = true),
     MICROPHONE("microphone", R.drawable.ic_microphone, "Microphone", TileGroup.CAPTURE, toggle = true),
@@ -323,6 +324,9 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
                 TileState(
                     when { !reachable -> "not connected"; !allowed -> "not allowed"; else -> "on ${device.name}" }, false, reachable && allowed,
                 ) { onRoute("${action.key}/$id") }
+            }
+            QuickAction.PHOTO_THEME -> TileState(if (reachable) "on ${device.name}" else "not connected", false, reachable) {
+                onRoute("phototheme/$id")
             }
             QuickAction.AGENT -> {
                 val allowed = agents[id]?.allowed == true

@@ -216,9 +216,13 @@ class OmniLinkApp : Application() {
         applyTheme()
     }
 
+    /** Each computer's latest DesktopTheme this process has seen, by device id; an empty one means it has none. */
+    val desktopThemes = MutableStateFlow<Map<String, DesktopTheme>>(emptyMap())
+
     /** A computer's DesktopTheme; an empty one means it has none. */
     // ponytail: one theme, the last one received; with several computers the most recently connected wins.
-    fun desktopTheme(theme: DesktopTheme) {
+    fun desktopTheme(deviceId: String, theme: DesktopTheme) {
+        desktopThemes.update { it + (deviceId to theme) }
         val colors = listOf(theme.background, theme.foreground, theme.accent, theme.red).joinToString(",")
         appearance.edit().putString("desktopTheme", colors).apply()
         applyTheme()
