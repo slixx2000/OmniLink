@@ -1,5 +1,5 @@
 use crate::{
-    agents, battery, capture, clipboard, device_info, files,
+    agents, battery, capture, clipboard, computer, device_info, files,
     identity::{Identity, fingerprint},
     input, link, media, notifications,
     pairing::{self, Prompt},
@@ -142,6 +142,7 @@ pub struct Daemon {
     pub input: input::RemoteInput,
     pub gestures: crate::gestures::Gestures,
     pub agents: agents::Agents,
+    pub computer: computer::Computer,
     pub tasks: tasks::Tasks,
     pub captures: capture::Captures,
     pub presence: presence::Presence,
@@ -172,6 +173,7 @@ impl Daemon {
             input: input::RemoteInput::default(),
             gestures: crate::gestures::Gestures::default(),
             agents: agents::Agents::default(),
+            computer: computer::Computer::default(),
             tasks: tasks::Tasks::default(),
             captures: capture::Captures::default(),
             presence: presence::Presence::default(),
@@ -192,6 +194,12 @@ impl Daemon {
     /// Omarchy's directory every `agents::POLL` (tests).
     pub fn with_agents(mut self, dir: PathBuf, poll: Duration) -> Self {
         (self.agents.dir, self.agents.poll) = (dir, poll);
+        self
+    }
+
+    /// Reads the power supplies in `dir` every `poll` (tests).
+    pub fn with_computer(mut self, dir: PathBuf, poll: Duration) -> Self {
+        (self.computer.dir, self.computer.poll) = (dir, poll);
         self
     }
 
@@ -393,6 +401,7 @@ impl Daemon {
         media::forget(self, device_id);
         input::forget(self, device_id);
         agents::forget(self, device_id);
+        computer::forget(self, device_id);
         tasks::forget(self, device_id);
         workspaces::forget(self, device_id);
         presence::forget(self, device_id);
@@ -412,6 +421,7 @@ impl Daemon {
         clipboard::forget(self, device_id);
         media::restart(self, device_id);
         agents::forget(self, device_id);
+        computer::forget(self, device_id);
         tasks::restart(self, device_id);
         workspaces::forget(self, device_id);
         let session = Session {
@@ -461,6 +471,7 @@ impl Daemon {
             media::forget(self, device_id);
             input::forget(self, device_id);
             agents::forget(self, device_id);
+            computer::forget(self, device_id);
             tasks::forget(self, device_id);
             workspaces::forget(self, device_id);
             presence::left(self, device_id);
@@ -841,6 +852,10 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::AgentUsageSync::full_name() {
         agents::sync(daemon, peer_id, wire::unpack(envelope)?).await;
+        return Ok(true);
+    }
+    if kind == v1::ComputerStatusSync::full_name() {
+        computer::sync(daemon, peer_id, wire::unpack(envelope)?).await;
         return Ok(true);
     }
     // Never answered, or two peers could trade Errors forever.

@@ -11,6 +11,7 @@ pub mod battery;
 pub mod capture;
 pub mod client;
 pub mod clipboard;
+pub mod computer;
 pub mod dbus;
 pub mod discovery;
 pub mod files;
