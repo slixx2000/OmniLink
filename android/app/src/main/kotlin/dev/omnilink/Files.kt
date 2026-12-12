@@ -69,6 +69,9 @@ class Files(private val app: OmniLinkApp) {
     private val transfers = ConcurrentHashMap<String, Transfers>()
     /** Transfers in progress, by "<device id>/<transfer id>", oldest first. */
     val active = MutableStateFlow<Map<String, Shown>>(emptyMap())
+    /** Ended transfers' last state, by the same key, for screens that show results (the flick screen). */
+    // ponytail: kept for the process's life, one small entry per transfer; prune if processes live for weeks.
+    val ended = MutableStateFlow<Map<String, Progress>>(emptyMap())
     private val posted = ConcurrentHashMap<String, Long>()
     /** Transfer ids of photos sent as a theme (feature 7.4). */
     private val themed = ConcurrentHashMap.newKeySet<String>()
@@ -129,6 +132,15 @@ class Files(private val app: OmniLinkApp) {
         return transfer.send(ThemeSource(jpeg, colors), id)
     }
 
+    /**
+     * Sends one file to [deviceId] quietly (the flick screen shows what happens) and returns its transfer id.
+     * Blocking, like [send]; throws if the computer is not connected or the file cannot be read.
+     */
+    fun sendTo(uri: Uri, deviceId: String): String {
+        val transfer = transfers[deviceId]?.takeIf { deviceId in connected() } ?: throw IOException("${name(deviceId)} is not connected")
+        return transfer.send(open(uri))
+    }
+
     fun cancel(deviceId: String, transferId: String) = transfers[deviceId]?.cancel(transferId)
 
     private fun open(uri: Uri, photo: Boolean = false): FileSource {
@@ -167,6 +179,7 @@ class Files(private val app: OmniLinkApp) {
             return
         }
         active.update { it - key }
+        ended.update { it + (key to p) }
         posted.remove(key)
         manager.cancel(TAG, key.hashCode())
         val (title, text) = when (outcome) {
@@ -336,7 +349,7 @@ class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as OmniLinkApp
-        val uris = shared(intent).filter { shareable(it.scheme, it.authority, packageName) }
+        val uris = sharedUris(intent).filter { shareable(it.scheme, it.authority, packageName) }
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
         when {
             uris.isNotEmpty() -> {
@@ -357,12 +370,14 @@ class ShareActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION") // The typed getters are API 33.
-    private fun shared(intent: Intent): List<Uri> = when (intent.action) {
-        Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM))
-        Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-        else -> emptyList()
-    }
+}
+
+/** The files a share intent carries. */
+@Suppress("DEPRECATION") // The typed getters are API 33.
+fun sharedUris(intent: Intent): List<Uri> = when (intent.action) {
+    Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM))
+    Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+    else -> emptyList()
 }
 
 /**

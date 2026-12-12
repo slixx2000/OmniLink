@@ -3,6 +3,7 @@ package dev.omnilink
 import android.Manifest
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -101,6 +102,7 @@ enum class QuickAction(
 ) {
     SEND_CLIPBOARD("clipboard", R.drawable.ic_send_clipboard, "Send clipboard", TileGroup.SEND),
     SEND_FILE("file", R.drawable.ic_send_file, "Send file", TileGroup.SEND),
+    FLICK("flick", R.drawable.ic_flick, "Flick to computer", TileGroup.SEND),
     TOUCHPAD("touchpad", R.drawable.ic_touchpad, "Touchpad", TileGroup.CONTROL),
     PRESENT("present", R.drawable.ic_presentation, "Presentation", TileGroup.CONTROL),
     WORKSPACES("workspaces", R.drawable.ic_workspaces, "Workspaces", TileGroup.CONTROL),
@@ -284,6 +286,13 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) thread { app.files.send(uris, listOf(id)) }
     }
+    // The system photo picker: no permission, and its grant lasts while the app runs.
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        if (uris.isNotEmpty()) {
+            app.flick = FlickSession(uris)
+            onRoute("flick/$id")
+        }
+    }
     val share = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             app.screen.consent = result.data
@@ -319,6 +328,10 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
                 on = false, enabled = targets.isNotEmpty(),
             ) { context.startActivity(SendClipboardActivity.intent(context)) }
             QuickAction.SEND_FILE -> TileState(if (reachable) "to ${device.name}" else "not connected", false, reachable) { pickFile.launch(arrayOf("*/*")) }
+            // Open while away too: the cards can be lined up, and a flick says the computer is away.
+            QuickAction.FLICK -> TileState(if (reachable) "to ${device.name}" else "not connected", false, true) {
+                pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            }
             QuickAction.TOUCHPAD, QuickAction.PRESENT, QuickAction.WORKSPACES -> {
                 val allowed = remote[id]?.allowed == true
                 TileState(

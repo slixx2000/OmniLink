@@ -77,6 +77,9 @@ pub enum Event {
     ScreenActive(String, bool),
     /// This device left and the screen was locked (`presence`).
     PresenceLocked(String),
+    /// A file from this device was placed in the download (or photo) folder
+    /// (feature 7.5: the bar widget animates the arrival).
+    FileReceived(String),
     /// Bytes of a file transfer moved so far, either direction, about four
     /// times a second per transfer and once at the end.
     TransferProgress {

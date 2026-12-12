@@ -71,6 +71,9 @@ class OmniLinkApp : Application() {
     val links = Links(this)
     val notifications = Notifications(this)
     val files = Files(this)
+    /** The files on the flick screen (7.5), picked or shared; set before the screen opens. */
+    // ponytail: one slot, so a share arriving while the picker's flick screen is open replaces it for the next opener.
+    var flick: FlickSession? = null
     val media = Media(this)
     val calls = Calls(this)
     val microphone = Microphone(this)

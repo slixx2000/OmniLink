@@ -1254,7 +1254,7 @@ widget in Phase 2 rather than waiting for Phase 4.
         (added by the user
         2026-12-11)
 
-  7.5   Flick to send: swipe a    File transfer (2.3); the bar  candidate
+  7.5   Flick to send: swipe a    File transfer (2.3); the bar  building
         photo or file off the     widget animates the arrival
         top of the phone screen
         and it lands on the

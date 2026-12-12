@@ -429,6 +429,11 @@ impl Api {
     /// The device left and the presence lock locked the screen.
     #[zbus(signal)]
     async fn presence_locked(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
+
+    /// A file from the device was received and placed. Neither its name nor
+    /// its content goes over D-Bus.
+    #[zbus(signal)]
+    async fn file_received(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
 }
 
 fn battery_args(reading: Option<Reading>) -> (bool, u32, bool) {
@@ -613,6 +618,7 @@ async fn forward(
             Ok(Event::CameraActive(id, active)) => Api::camera_active(&emitter, &id, active).await,
             Ok(Event::ScreenActive(id, active)) => Api::screen_active(&emitter, &id, active).await,
             Ok(Event::PresenceLocked(id)) => Api::presence_locked(&emitter, &id).await,
+            Ok(Event::FileReceived(id)) => Api::file_received(&emitter, &id).await,
             Ok(Event::Pairing(_)) => pairing_changed(&bus).await,
             Ok(Event::TransferProgress {
                 transfer_id,

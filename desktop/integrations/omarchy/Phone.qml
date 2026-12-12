@@ -22,11 +22,14 @@ import "Transfers.js" as Transfers
 // files move either way (4.1), a thin line under the bar's mark fills up, and
 // the popup has the same with numbers. That line, the popup's and the battery's
 // are the chameleon's tongue (4.8) unless the widget's "tongueMeters" is off.
+// When a file from a phone has landed (7.5, the daemon's FileReceived), a
+// file drops onto the bar's mark, the tongue catches it and the chameleon
+// gulps, in about a second; not with Hyprland's animations off.
 //
 // Quickshell has no general D-Bus client, so `gdbus monitor` watches the
 // daemon's signals and its bus name coming and going; every line it prints
 // triggers a re-read, except file transfer progress, which is read from the
-// line itself. A slow poll covers anything the monitor misses (and
+// line itself, and FileReceived, which only plays the arrival. A slow poll covers anything the monitor misses (and
 // clipboard sync, which has no signal of its own); opening the popup re-reads.
 Panel {
   id: root
@@ -85,6 +88,14 @@ Panel {
   property bool linking: false
   property string linkResult: ""
   property bool linkFailed: false
+
+  // Arrivals during the animation play it once more, however many there were.
+  property bool arrivedAgain: false
+  function arrive() {
+    if (Style.reduceMotion) return
+    if (arrival.running) arrivedAgain = true
+    else arrival.start()
+  }
 
   function refresh() {
     if (statusProc.running) settle.restart()
@@ -223,6 +234,10 @@ Panel {
     running: true
     stdout: SplitParser {
       onRead: function(line) {
+        if (line.indexOf("Daemon1.FileReceived (") >= 0) {
+          root.arrive()
+          return
+        }
         var next = Transfers.apply(line, root.transfers, Date.now())
         if (next) root.transfers = next
         else settle.restart()
@@ -301,10 +316,24 @@ Panel {
       }
 
       Mark {
+        id: barMark
         anchors.verticalCenter: parent.verticalCenter
         height: Style.bar.iconSize
         width: Math.round(height * 4 / 3)
         color: button.active ? button.activeColor : button.foreground
+      }
+    }
+
+    NumberAnimation {
+      id: arrival
+      target: barMark
+      property: "arrival"
+      from: 0
+      to: 1
+      duration: 1000
+      onFinished: if (root.arrivedAgain) {
+        root.arrivedAgain = false
+        arrival.start()
       }
     }
 
@@ -523,6 +552,26 @@ Panel {
     // The art spans x 20.75-86 and y 31-80 of the canvas; fit that box.
     readonly property real fit: Math.min(width / 65.25, height / 49)
 
+    // The arrival (7.5), from 0 to 1 in canvas units; at 0 and 1 none of it
+    // shows. Until 0.4 a file falls from about the bar's top edge to `meet`,
+    // the tongue shooting out from 0.28 to catch it; until 0.62 it reels the
+    // file into the mouth; from 0.6 the chameleon gulps (a damped bounce).
+    property real arrival: 0
+    readonly property point mouth: Qt.point(84, 55)
+    readonly property point meet: Qt.point(95, 24)
+    function phase(from, to) { return Math.max(0, Math.min(1, (arrival - from) / (to - from))) }
+    readonly property real reach: arrival < 0.4
+      ? 1 - Math.pow(1 - phase(0.28, 0.4), 2) : 1 - Math.pow(phase(0.4, 0.62), 2)
+    readonly property real tipX: mouth.x + (meet.x - mouth.x) * reach
+    readonly property real tipY: mouth.y + (meet.y - mouth.y) * reach
+    readonly property bool caught: arrival >= 0.4
+    readonly property real fall: phase(0, 0.4)
+    readonly property real fileX: caught ? tipX : meet.x
+    readonly property real fileY: caught ? tipY : -14 + (meet.y + 14) * fall * fall
+    readonly property real gulp: 1 + 0.14 * Math.sin(phase(0.6, 1) * 2 * Math.PI) * (1 - phase(0.6, 1))
+    scale: gulp
+    transformOrigin: Item.Bottom
+
     Shape {
       preferredRendererType: Shape.CurveRenderer
       transformOrigin: Item.TopLeft
@@ -563,6 +612,41 @@ Panel {
         PathSvg {
           path: "M50 64 L46 69 L48 74 M68 63 L72 68 L70 74 "
             + "M43 60 C35 54 23 56 23 63.5 C23 69 31 70 33 65 C34.5 61.5 30.5 60 28.5 62.5"
+        }
+      }
+
+      // The tongue, with the round tip of the tongue meters.
+      Shape {
+        visible: mark.reach > 0
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          fillColor: "transparent"
+          strokeColor: mark.color
+          strokeWidth: 3.5
+          capStyle: ShapePath.RoundCap
+          PathSvg { path: "M" + mark.mouth.x + " " + mark.mouth.y + " L" + mark.tipX + " " + mark.tipY }
+        }
+        ShapePath {
+          fillColor: mark.color
+          strokeWidth: -1
+          PathSvg { path: "M" + (mark.tipX - 4) + " " + mark.tipY + " a4 4 0 1 0 8 0 a4 4 0 1 0 -8 0 Z" }
+        }
+      }
+
+      // The file: a page with a folded corner, its foot on the tongue's tip,
+      // tilted as it falls and shrinking into the mouth.
+      Shape {
+        visible: mark.arrival > 0 && mark.arrival < 0.62
+        preferredRendererType: Shape.CurveRenderer
+        x: mark.fileX
+        y: mark.fileY
+        rotation: mark.caught ? 0 : 20 * (1 - mark.fall)
+        scale: 1 - 0.7 * mark.phase(0.4, 0.62)
+        opacity: mark.phase(0, 0.08)
+        ShapePath {
+          fillColor: mark.color
+          strokeWidth: -1
+          PathSvg { path: "M-8 -22 H3 L8 -17 V-2 H-8 Z" }
         }
       }
     }
