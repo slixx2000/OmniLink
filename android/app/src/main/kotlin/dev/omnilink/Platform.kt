@@ -58,6 +58,7 @@ data class PairedDevice(
     /** The computer may browse this phone's photos (feature 5.5). */
     val browsePhotos: Boolean = false,
     val sendSms: Boolean = false,
+    val computerStatus: Boolean = false,
 )
 
 /**
@@ -86,6 +87,7 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
     fun setBrowsePhotos(deviceId: String, enabled: Boolean) = set(deviceId, "browse", enabled)
     fun setSendPhotos(deviceId: String, enabled: Boolean) = set(deviceId, "photos", enabled)
     fun setSendSms(deviceId: String, enabled: Boolean) = set(deviceId, "sms", enabled)
+    fun setComputerStatus(deviceId: String, enabled: Boolean) = set(deviceId, "computer", enabled)
 
     fun address(deviceId: String): InetSocketAddress? =
         list().firstOrNull { it.id == deviceId && it.host != null }
@@ -97,6 +99,7 @@ class PrefsTrustStore(private val prefs: SharedPreferences) : TrustStore {
             id, json.optString("name"), json.optString("host").ifEmpty { null }, json.optInt("port"),
             json.optBoolean("clipboard"), json.optBoolean("notifications"), json.optBoolean("media"),
             json.optBoolean("calls"), json.optBoolean("agents"), json.optBoolean("photos"), json.optBoolean("browse"), json.optBoolean("sms"),
+            json.optBoolean("computer"),
         )
     }
 

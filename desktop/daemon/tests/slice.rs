@@ -3410,6 +3410,65 @@ async fn agent_usage_goes_to_the_phone_that_asks() {
     phone.got_nothing(&daemon).await;
 }
 
+#[tokio::test]
+async fn computer_status_goes_to_the_phone_that_asks() {
+    let power = temp_dir();
+    let battery = power.join("BAT0");
+    std::fs::create_dir_all(&battery).unwrap();
+    std::fs::write(battery.join("type"), "Battery\n").unwrap();
+    std::fs::write(battery.join("capacity"), "72\n").unwrap();
+    std::fs::write(battery.join("status"), "Discharging\n").unwrap();
+    let poll = Duration::from_millis(100);
+    let dir = temp_dir();
+    let fake = Arc::new(FakeDesktop::default());
+    let daemon = Arc::new(
+        Daemon::new(
+            Identity::load_or_create(&dir).unwrap(),
+            Registry::new(dir.join("devices.json")),
+            "desktop".into(),
+        )
+        .with_desktop(fake.clone())
+        .with_computer(power.clone(), poll),
+    );
+    daemon.set_pairing(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let approve = approver(Arc::default(), true);
+    tokio::spawn(server::serve(daemon.clone(), listener, approve));
+    let mut phone = Phone::connect(addr).await;
+
+    // Off: nothing, however long.
+    tokio::time::sleep(poll * 3).await;
+    phone.got_nothing(&daemon).await;
+
+    let sync = |enabled| v1::ComputerStatusSync { enabled };
+    phone.conn.send(&sync(true)).await.unwrap();
+    let status: v1::ComputerStatus = phone.receive().await;
+    let expected = v1::ComputerStatus {
+        has_battery: true,
+        battery_percent: 72,
+        charging: false,
+        locked: false,
+    };
+    assert_eq!(status, expected);
+
+    // Unchanged polls send nothing; locking and charging are sent.
+    tokio::time::sleep(poll * 3).await;
+    phone.got_nothing(&daemon).await;
+    fake.lock(true);
+    let status: v1::ComputerStatus = phone.receive().await;
+    assert!(status.locked);
+    std::fs::write(battery.join("status"), "Charging\n").unwrap();
+    let status: v1::ComputerStatus = phone.receive().await;
+    assert!(status.charging);
+
+    // A new session starts with it off.
+    phone.reconnect(addr).await;
+    fake.lock(false);
+    tokio::time::sleep(poll * 3).await;
+    phone.got_nothing(&daemon).await;
+}
+
 fn task_state(allowed: bool, reason: &str) -> v1::AgentTaskState {
     v1::AgentTaskState {
         allowed,

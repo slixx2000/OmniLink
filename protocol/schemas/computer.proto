@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// The computer's battery and lock state on the phone (feature 4.12). Opt-in
+// per desktop, chosen on the phone. All messages are unsolicited (empty
+// request_id).
+//
+// The phone sends ComputerStatusSync after every Hello and whenever its user
+// changes the setting for this desktop. Until the desktop has received
+// ComputerStatusSync{enabled: true} on the current session it sends no
+// ComputerStatus.
+
+message ComputerStatusSync {
+  bool enabled = 1;
+}
+
+// Desktop to phone: sent once when sync is enabled and then whenever
+// anything in it changes.
+message ComputerStatus {
+  // False on a computer without a battery; the next two fields are then 0
+  // and false.
+  bool has_battery = 1;
+  // 0 to 100.
+  uint32 battery_percent = 2;
+  // Charging, or full and plugged in.
+  bool charging = 3;
+  bool locked = 4;
+}

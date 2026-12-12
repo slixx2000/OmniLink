@@ -223,6 +223,10 @@ Feature 4.6 (`agents.proto`): the desktop's AI agent limits and balances on the 
 
 **On the phone** (`Agents.kt`). The AI agents plugin lists each computer's agents: a meter per limit with the used percentage, the time to reset and the pace (used against the time elapsed in the window: ahead of, on or behind pace, within 5 points), the balance for prepaid ones, today's prompts and tokens, and how old the numbers are. The last numbers are kept while the computer is away and dropped when the setting is turned off or the computer unpaired. A home-screen widget shows up to four agents' highest limit or balance and opens the plugin.
 
+## Computer status
+
+Feature 4.12 (`computer.proto`): the computer's battery and lock state on the phone. Opt-in per desktop, chosen on the phone ("Computer status"): the phone sends `ComputerStatusSync{enabled}` after every `Hello` and whenever the setting changes, and the desktop sends nothing until it has received `enabled: true` on the current session. It then sends `ComputerStatus` at once and again whenever it changes (checked every 10 s), never the same one twice in a row. `has_battery` is false on a computer without one; with several batteries `battery_percent` is their mean and `charging` is true if any is charging or full. Peripheral batteries (a mouse, a headset) are not counted.
+
 ## Agent tasks
 
 Feature 4.7 (`agents.proto`, second part): start a task for the desktop's default AI agent from the phone. The desktop authorizes it per phone ("Allow agent tasks", off by default; D-Bus `AgentTasks(id) -> b`, `SetAgentTasks(id, on)`, InvalidArgs if not paired; the desktop app's phone page; `agent_tasks` in `omnilinkd status`).
