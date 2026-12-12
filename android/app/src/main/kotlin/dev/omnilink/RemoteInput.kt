@@ -13,6 +13,7 @@ import dev.omnilink.protocol.v1.pointerScroll
 import dev.omnilink.protocol.v1.remoteInput
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +139,9 @@ fun gain(speed: Float) = (BASE_GAIN * (1 + ACCELERATION * speed)).coerceAtMost(M
  *   the fingers go (content follows them, as on the phone's own screens).
  * - A touch within [DOUBLE_TAP_MS] of a tap, near it, that then moves presses the left button and drags until
  *   lifted; lifted without moving it is another click (so tap-tap is a double click).
+ * - Feature 7.3: two fingers whose spread changes more than their centre moves pinch instead of scrolling
+ *   ([isPinch], sent as one gesture on lift, [pinchName]); three or four fingers send no pointer events at all
+ *   and are one swipe on lift ([swipeName]), measured from when the last finger landed.
  *
  * Motion is not throttled here; [Coalescer] does that. One instance per surface, not thread-safe.
  */
@@ -159,6 +163,10 @@ class Gestures {
     private var armed = false
     /** The left button is held for a drag. */
     private var pressed = false
+    /** Two fingers: their spread when the second landed and now, and whether the move is a pinch. */
+    private var spread0 = 0f
+    private var spreadNow = 0f
+    private var pinching = false
 
     fun down(id: Long, x: Float, y: Float, t: Long): List<InputEvent> {
         if (pressed) return emptyList() // dragging: other fingers are ignored
@@ -166,6 +174,7 @@ class Gestures {
             primary = id
             most = 0
             moved = false
+            pinching = false
             startAt = t
             start.x = x; start.y = y
             last.x = x; last.y = y
@@ -176,11 +185,13 @@ class Gestures {
         }
         fingers[id] = Point(x, y)
         most = maxOf(most, fingers.size)
-        if (fingers.size == 2) {
-            // Now a two-finger gesture: measure from the fingers' centre.
+        if (fingers.size >= 2 && fingers.size == most) {
+            // Now a two-finger gesture (or a swipe): measure from the fingers' centre.
             armed = false
             moved = false
+            pinching = false
             centre(start)
+            if (fingers.size == 2) spread0 = spread().also { spreadNow = it }
         }
         // A finger more moves the centre, not the content.
         if (fingers.size >= 2) centre(last)
@@ -190,12 +201,26 @@ class Gestures {
     fun move(id: Long, x: Float, y: Float, t: Long): List<InputEvent> {
         val finger = fingers[id] ?: return emptyList()
         finger.x = x; finger.y = y
+        if (most >= 3) {
+            // A swipe: follow the centre only while every finger is down, so lifting one does not move it.
+            if (fingers.size == most) centre(last)
+            return emptyList()
+        }
         if (most >= 2) {
             // Until every finger lifts the gesture stays a two-finger one, even after one lifts.
             if (fingers.size < 2) return emptyList()
             val c = Point(0f, 0f).also(::centre)
-            if (!moved && hypot(c.x - start.x, c.y - start.y) <= TOUCH_SLOP) return emptyList()
-            moved = true
+            if (!moved) {
+                val shift = hypot(c.x - start.x, c.y - start.y)
+                val change = spread() - spread0
+                if (shift <= TOUCH_SLOP && abs(change) <= TOUCH_SLOP) return emptyList()
+                moved = true
+                pinching = isPinch(change, shift)
+            }
+            if (pinching) {
+                spreadNow = spread()
+                return emptyList()
+            }
             val dx = c.x - last.x
             val dy = c.y - last.y
             last.x = c.x; last.y = c.y
@@ -222,16 +247,15 @@ class Gestures {
 
     fun up(id: Long, t: Long): List<InputEvent> {
         if (fingers.remove(id) == null) return emptyList()
-        if (fingers.isNotEmpty()) {
-            if (fingers.size >= 2) centre(last)
-            return emptyList()
-        }
+        if (fingers.isNotEmpty()) return emptyList()
         val quick = t - startAt <= TAP_MS
         return when {
             pressed -> {
                 pressed = false
                 listOf(buttonEvent(MouseButton.MOUSE_BUTTON_LEFT, false))
             }
+            most >= 3 -> listOfNotNull(swipeName(most, last.x - start.x, last.y - start.y)?.let(::gestureEvent))
+            pinching -> listOfNotNull(pinchName(spreadNow - spread0)?.let(::gestureEvent))
             most >= 2 -> if (!moved && quick) click(MouseButton.MOUSE_BUTTON_RIGHT) else emptyList()
             !moved && (quick || armed) -> {
                 tapAt = t
@@ -250,6 +274,11 @@ class Gestures {
         if (!pressed) return emptyList()
         pressed = false
         return listOf(buttonEvent(MouseButton.MOUSE_BUTTON_LEFT, false))
+    }
+
+    private fun spread(): Float {
+        val (a, b) = fingers.values.take(2)
+        return hypot(a.x - b.x, a.y - b.y)
     }
 
     private fun centre(into: Point) {
