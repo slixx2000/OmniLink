@@ -140,6 +140,7 @@ pub struct Daemon {
     pub files: files::Transfers,
     pub media: media::Media,
     pub input: input::RemoteInput,
+    pub gestures: crate::gestures::Gestures,
     pub agents: agents::Agents,
     pub tasks: tasks::Tasks,
     pub captures: capture::Captures,
@@ -169,6 +170,7 @@ impl Daemon {
             files: files::Transfers::default(),
             media: media::Media::default(),
             input: input::RemoteInput::default(),
+            gestures: crate::gestures::Gestures::default(),
             agents: agents::Agents::default(),
             tasks: tasks::Tasks::default(),
             captures: capture::Captures::default(),
@@ -197,6 +199,13 @@ impl Daemon {
     /// `poll` (tests).
     pub fn with_theme(mut self, dir: PathBuf, poll: Duration) -> Self {
         self.theme = crate::theme::Theme::new(dir, poll);
+        self
+    }
+
+    /// Reads gesture bindings from `file` in place of
+    /// `$XDG_CONFIG_HOME/omnilink/gestures.conf` (tests).
+    pub fn with_gestures(mut self, file: PathBuf) -> Self {
+        self.gestures = crate::gestures::Gestures::new(file);
         self
     }
 

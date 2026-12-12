@@ -13,6 +13,7 @@
 //! `watch` turns `wl-paste --watch` output into `changed` calls.
 
 use crate::{
+    gestures::Action,
     input::{Injector, Input},
     server::{Daemon, Event},
     workspaces,
@@ -68,6 +69,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const AGENT_LAUNCHER: &str = "omarchy-agent-prompt";
 /// Omarchy's: switches to a theme by name.
 const THEME_SET: &str = "omarchy-theme-set";
+/// Omarchy's: takes a screenshot (`fullscreen`: no selection).
+const SCREENSHOT: &str = "omarchy-capture-screenshot";
 /// Omarchy's: asks for a line of text in its menu and prints it.
 const ASK: &str = "omarchy-menu-input";
 /// A question left unanswered this long is withdrawn.
@@ -157,6 +160,15 @@ pub trait Desktop: Send + Sync {
     /// False when rejected, dismissed or there is no one to ask.
     fn confirm<'a>(&'a self, _summary: &'a str, _body: &'a str) -> Pending<'a, bool> {
         Box::pin(async { false })
+    }
+
+    /// Whether `gesture` can do `action` here (feature 7.3). No by default.
+    fn can_gesture(&self, _action: &Action) -> bool {
+        false
+    }
+    /// Does a gesture's action, other than the media ones (`media::run`).
+    fn gesture<'a>(&'a self, _action: &'a Action) -> Pending<'a, Result<()>> {
+        Box::pin(async { anyhow::bail!("gestures do nothing here") })
     }
 
     /// A virtual microphone named `name`, shown as `label`, fed with
@@ -652,6 +664,53 @@ impl Desktop for Wayland {
                 .output()
                 .await
                 .is_ok_and(|output| output.stdout.trim_ascii() == b"run")
+        })
+    }
+
+    /// Hyprland's actions need Hyprland; the rest work anywhere, the
+    /// screenshot where Omarchy's tool is.
+    fn can_gesture(&self, action: &Action) -> bool {
+        match action {
+            Action::WorkspaceNext
+            | Action::WorkspacePrevious
+            | Action::WindowToNextWorkspace
+            | Action::WindowToPreviousWorkspace
+            | Action::Fullscreen => {
+                hyprland_socket(".socket.sock").is_some_and(|socket| socket.exists())
+            }
+            Action::Screenshot => on_path(SCREENSHOT),
+            _ => true,
+        }
+    }
+
+    fn gesture<'a>(&'a self, action: &'a Action) -> Pending<'a, Result<()>> {
+        Box::pin(async move {
+            let lua = match action {
+                Action::Lock => return self.lock_screen().await,
+                Action::Screenshot => {
+                    self.detached(SCREENSHOT).arg("fullscreen").spawn()?;
+                    return Ok(());
+                }
+                Action::Exec(command) => {
+                    self.detached("sh").args(["-c", command]).spawn()?;
+                    return Ok(());
+                }
+                Action::WorkspaceNext => r#"hl.dsp.focus({ workspace = "r+1" })"#,
+                Action::WorkspacePrevious => r#"hl.dsp.focus({ workspace = "r-1" })"#,
+                Action::WindowToNextWorkspace => r#"hl.dsp.window.move({ workspace = "r+1" })"#,
+                Action::WindowToPreviousWorkspace => r#"hl.dsp.window.move({ workspace = "r-1" })"#,
+                Action::Fullscreen => {
+                    r#"hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })"#
+                }
+                Action::PlayPause | Action::NextTrack | Action::PreviousTrack => {
+                    anyhow::bail!("media actions go through media::run")
+                }
+            };
+            let socket = hyprland_socket(".socket.sock").context("not on Hyprland")?;
+            let reply = hyprctl(&socket, &format!("dispatch {lua}")).await;
+            let reply = reply.context("Hyprland did not answer")?;
+            ensure!(reply.trim() == "ok", "Hyprland: {}", reply.trim());
+            Ok(())
         })
     }
 
