@@ -33,7 +33,17 @@ message RemoteInput {
     // Scroll in logical pixels, positive = down / right.
     PointerScroll scroll = 3;
     PresentationKey key = 4;
+    // Text to type where the desktop's keyboard focus is (feature 7.6,
+    // dictation): what the phone heard, as if typed on a keyboard.
+    TypeText text = 5;
   }
+}
+
+// At most 1000 characters; no control characters but newline (typed as
+// Return) and tab (Tab). Anything else is refused with Error{INVALID} and
+// nothing of it is typed.
+message TypeText {
+  string text = 1;
 }
 
 message PointerMotion {

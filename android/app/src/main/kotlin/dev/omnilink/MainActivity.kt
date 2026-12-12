@@ -213,8 +213,8 @@ class MainActivity : ComponentActivity() {
 
 // Routes, kept as a string so rememberSaveable restores them. The drawer's destinations are top level;
 // "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin,
-// "touchpad/<id>", "present/<id>" and "workspaces/<id>" under the remote input plugin; "ask/<id>" (the Ask agent quick
-// action), "phototheme/<id>" (feature 7.4, also from Settings) and "flick/<id>" (Flick to computer) under Home.
+// "touchpad/<id>", "present/<id>", "workspaces/<id>" and "dictate/<id>" under the remote input plugin; "ask/<id>" (the Ask
+// agent quick action), "phototheme/<id>" (feature 7.4, also from Settings) and "flick/<id>" (Flick to computer) under Home.
 private const val HOME = "home"
 private const val PAIR = "pair"
 private const val PLUGINS = "plugins"
@@ -226,12 +226,14 @@ private const val EXCLUDED = "excluded"
 private const val TOUCHPAD = "touchpad/"
 private const val PRESENT = "present/"
 private const val WORKSPACES = "workspaces/"
+private const val DICTATE = "dictate/"
 private const val TILES = "tiles"
 private const val ASK = "ask/"
 private const val PHOTO_THEME = "phototheme/"
 private const val FLICK = "flick/"
 
-private fun remote(route: String) = route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) || route.startsWith(WORKSPACES)
+private fun remote(route: String) =
+    route.startsWith(TOUCHPAD) || route.startsWith(PRESENT) || route.startsWith(WORKSPACES) || route.startsWith(DICTATE)
 
 private fun up(route: String) = when {
     route.startsWith(PLUGIN) -> PLUGINS
@@ -301,8 +303,9 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                 // The code prompt takes the whole screen while it is up, whatever was showing.
                 Crossfade(if (pairing != null) "code" else route, label = "screen") { target ->
                     // On a tablet, a foldable or in landscape, a readable column in the middle; the remotes use it all.
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                        Box(if (remote(target)) Modifier.fillMaxSize() else Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+                    val remote = remote(target)
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(if (remote) Modifier.fillMaxSize() else Modifier.widthIn(max = 640.dp).fillMaxSize()) {
                             val id = target.substringAfter('/')
                             val device = paired.find { it.id == id }
                             val plugin = Plugin.entries.find { it.key == id }
@@ -313,7 +316,8 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                                 target.startsWith(PLUGIN) && plugin != null ->
                                     PluginScreen(app, plugin, { BackButton { route = PLUGINS } }, { route = EXCLUDED }) { route = it }
                                 target == EXCLUDED -> ExcludedScreen(app.notifications) { BackButton { route = up(EXCLUDED) } }
-                                target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device) { route = up(target) }
+                                target.startsWith(TOUCHPAD) && device != null -> TouchpadScreen(app, device, { route = DICTATE + id }) { route = up(target) }
+                                target.startsWith(DICTATE) && device != null -> DictationScreen(app, device) { route = up(target) }
                                 target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
                                 target.startsWith(WORKSPACES) && device != null -> WorkspacesScreen(app, device) { route = up(target) }
                                 target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }

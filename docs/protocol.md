@@ -289,6 +289,13 @@ Feature 7.4 (`files.proto`, `FileOffer.theme`): a photo from the phone becomes t
 - **Applying.** The file goes to a private place, never the download folder. Once it is complete and its checksum matches, the desktop builds a full Omarchy `colors.toml` from the colours (mode from the most prominent colour; `foreground` on `background` at least 7:1, the accent and the terminal colours at least 3:1), writes the theme `~/.config/omarchy/themes/omnilink-photo/` (`colors.toml`, `backgrounds/1-photo.jpg`; replacing the previous photo theme, never another theme) and runs `omarchy-theme-set "Omnilink Photo"`. Only then does it send `FileDone`: `ok: false` with `theme not applied: …` if the file is not a JPEG or the theme could not be applied.
 - **Back to the phone.** The new theme reaches the phone as a `DesktopTheme` change (4.10), named `omnilink-photo` (Omarchy's `theme.name` is the directory).
 
+## Dictation
+
+Feature 7.6 (`input.proto`, `RemoteInput.text`): speak to the phone and the words are typed on the computer where its keyboard focus is. Typing is remote input, so it needs nothing new on the desktop: it is applied only while remote input is allowed for the phone (3.8), refused the same way otherwise, and counts for the "controlling" indicator.
+
+- **On the phone.** Speech is turned into text on the phone itself, with Android's on-device recognizer (`SpeechRecognizer.createOnDeviceSpeechRecognizer`, Android 12+ with an on-device model). Never a cloud recognizer, so nothing said leaves the phone except the text sent to the computer. Partial results are shown on the phone; only final ones are sent, one `TypeText` per finished phrase, with a space between phrases.
+- **On the desktop.** `TypeText` (at most 1000 characters; no control characters but newline, typed as Return, and tab) is typed through the virtual keyboard (`zwp_virtual_keyboard_manager_v1`): the desktop uploads a keymap holding the text's characters and presses them in order, then restores its own keymap. Invalid text gets `Error{INVALID}` and none of it is typed.
+
 ## Interoperability test
 
 Three checks keep the two implementations in step.

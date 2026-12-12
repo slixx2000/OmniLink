@@ -196,6 +196,7 @@ fun PluginScreen(
     plugin: Plugin,
     back: @Composable () -> Unit,
     onExcluded: () -> Unit,
+    /** A remote screen's route: "touchpad/<id>", "present/<id>", "workspaces/<id>" or "dictate/<id>". */
     onRemote: (route: String) -> Unit,
 ) {
     val paired by app.paired.collectAsState()
@@ -531,7 +532,7 @@ private fun AgentCard(agent: Agent, receivedAt: Long, now: Long, tongue: Boolean
     }
 }
 
-/** Each computer: whether it allows remote input, and the way to its touchpad, presentation remote and workspace map. */
+/** Each computer: whether it allows remote input, and the way to its touchpad, presentation remote, workspace map and dictation. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InputSection(app: OmniLinkApp, onRemote: (route: String) -> Unit) {
@@ -545,7 +546,7 @@ private fun InputSection(app: OmniLinkApp, onRemote: (route: String) -> Unit) {
                 Text(device.name, style = MaterialTheme.typography.titleSmall)
                 if (why == null) Dot("allowed", Mint) else Text(why, color = Dim, style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 2) {
-                    listOf("touchpad" to "touchpad", "present" to "presentation", "workspaces" to "workspaces").forEach { (screen, label) ->
+                    listOf("touchpad" to "touchpad", "present" to "presentation", "workspaces" to "workspaces", "dictate" to "dictate").forEach { (screen, label) ->
                         OutlinedButton(
                             onClick = { onRemote("$screen/${device.id}") },
                             modifier = Modifier.weight(1f),
@@ -563,9 +564,11 @@ private fun InputSection(app: OmniLinkApp, onRemote: (route: String) -> Unit) {
             "allowed while the computer is locked, so this phone has no switch. Touchpad: one finger moves the " +
             "pointer, a tap clicks, a two-finger tap right-clicks, two fingers scroll, and double-tap, hold and move " +
             "drags. Presentation: next and previous slide, start and end the show; while it is open the volume " +
-            "keys turn slides (down = next). Both keep the screen on. Workspaces: the computer's workspaces and " +
+            "keys turn slides (down = next). Workspaces: the computer's workspaces and " +
             "windows, live; tap a window to focus it, hold one for more, or hold and drag it onto another workspace " +
-            "(move) or window (swap). Window titles are only sent while that screen is open.",
+            "(move) or window (swap). Window titles are only sent while that screen is open. Dictate: speak, and the " +
+            "words are typed where the computer's cursor is; the phone's on-device recognizer hears them, so your " +
+            "voice never leaves the phone. All but workspaces keep the screen on.",
     )
 }
 

@@ -20,6 +20,11 @@
 //! notification "<phone> is controlling this computer" says it on desktops
 //! without them.
 //!
+//! Feature 7.6, dictation: `RemoteInput.text` is typed where the keyboard
+//! focus is, through the same gate. The virtual keyboard gets a keymap with
+//! one key per distinct character of the text (as `wtype` does), presses
+//! them in order and gets the presentation keymap back.
+//!
 //! Injection sits behind `Desktop::input`; `Injector` is the real one, a
 //! Wayland client on its own thread using the wlroots virtual pointer and
 //! the virtual keyboard protocols, so no privileges are needed.
@@ -72,7 +77,7 @@ pub const LOCKED: &str = "locked";
 pub const UNSUPPORTED: &str = "unsupported";
 
 /// One input event for the desktop.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     /// Relative motion in logical pixels.
     Motion(f64, f64),
@@ -82,6 +87,8 @@ pub enum Input {
     Scroll(f64, f64),
     /// A key pressed and released.
     Key(PresentationKey),
+    /// Text to type (checked by `text`).
+    Text(String),
 }
 
 /// What each device with a session was last told about a per-phone
@@ -344,8 +351,29 @@ fn event(message: v1::RemoteInput) -> Result<Input> {
                 ensure!(key != PresentationKey::Unspecified, "unknown key");
                 Input::Key(key)
             }
+            Event::Text(t) => Input::Text(text(t.text)?),
         },
     )
+}
+
+/// Most characters `TypeText` may hold.
+const TEXT_MAX: usize = 1000;
+
+/// `TypeText`'s rules: not empty, at most `TEXT_MAX` characters, no control
+/// characters but newline and tab.
+fn text(text: String) -> Result<String> {
+    ensure!(!text.is_empty(), "empty text");
+    ensure!(
+        text.chars().count() <= TEXT_MAX,
+        "text longer than {TEXT_MAX} characters"
+    );
+    ensure!(
+        !text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t'),
+        "control characters in the text"
+    );
+    Ok(text)
 }
 
 /// Releases every button the device holds.
@@ -443,15 +471,22 @@ fn key_code(key: PresentationKey) -> Option<u32> {
     KEYS.iter().find(|k| k.0 == key).map(|k| k.1)
 }
 
-/// An XKB keymap with just the presentation keys (XKB code = evdev + 8).
+/// An XKB keymap with just the presentation keys.
 fn keymap() -> String {
-    let codes: String = KEYS
+    let keys = KEYS.map(|(_, code, name, sym)| (name.to_string(), code, sym.to_string()));
+    xkb(&keys)
+}
+
+/// An XKB keymap of (key name, evdev code, keysym) keys, one level each
+/// (XKB code = evdev + 8).
+fn xkb(keys: &[(String, u32, String)]) -> String {
+    let codes: String = keys
         .iter()
-        .map(|(_, code, name, _)| format!("    <{name}> = {};\n", code + 8))
+        .map(|(name, code, _)| format!("    <{name}> = {};\n", code + 8))
         .collect();
-    let symbols: String = KEYS
+    let symbols: String = keys
         .iter()
-        .map(|(_, _, name, sym)| format!("    key <{name}> {{ [ {sym} ] }};\n"))
+        .map(|(name, _, sym)| format!("    key <{name}> {{ [ {sym} ] }};\n"))
         .collect();
     format!(
         "xkb_keymap {{\n  xkb_keycodes \"omnilink\" {{\n    minimum = 8;\n    maximum = 255;\n{codes}  }};\n  \
@@ -459,6 +494,47 @@ fn keymap() -> String {
          xkb_compatibility \"omnilink\" {{ include \"complete\" }};\n  \
          xkb_symbols \"omnilink\" {{\n{symbols}  }};\n}};\n"
     )
+}
+
+/// Most keys one keymap holds: evdev codes 1..=247, XKB 9..=255.
+const TEXT_KEYS: u32 = 247;
+
+/// The keysym typing `c`: Return and Tab for newline and tab, Latin-1 as
+/// itself, the rest as Unicode keysyms.
+fn keysym(c: char) -> u32 {
+    match c {
+        '\n' => 0xff0d,
+        '\t' => 0xff09,
+        c if (c as u32) < 0x100 => c as u32,
+        c => 0x0100_0000 + c as u32,
+    }
+}
+
+/// The text as keymaps, each with the evdev codes to press in order: one
+/// key per distinct character, a new keymap every `TEXT_KEYS` of them.
+fn text_keymaps(text: &str) -> Vec<(String, Vec<u32>)> {
+    let mut chunks = Vec::new();
+    let mut codes: HashMap<char, u32> = HashMap::new();
+    let mut presses = Vec::new();
+    let mut flush = |codes: &mut HashMap<char, u32>, presses: &mut Vec<u32>| {
+        let mut keys: Vec<_> = codes
+            .drain()
+            .map(|(c, code)| (format!("K{code}"), code, format!("0x{:x}", keysym(c))))
+            .collect();
+        keys.sort_by_key(|key| key.1);
+        chunks.push((xkb(&keys), std::mem::take(presses)));
+    };
+    for c in text.chars() {
+        if !codes.contains_key(&c) && codes.len() as u32 == TEXT_KEYS {
+            flush(&mut codes, &mut presses);
+        }
+        let next = codes.len() as u32 + 1;
+        presses.push(*codes.entry(c).or_insert(next));
+    }
+    if !presses.is_empty() {
+        flush(&mut codes, &mut presses);
+    }
+    chunks
 }
 
 /// Scroll as (wl_pointer axis, value) pairs, leaving out still axes.
@@ -580,7 +656,7 @@ impl Devices {
         let socket = std::os::unix::net::UnixStream::connect(&path)
             .with_context(|| format!("connecting to {}", path.display()))?;
         let connection = Connection::from_socket(socket)?;
-        let (globals, mut queue) = registry_queue_init::<State>(&connection)?;
+        let (globals, queue) = registry_queue_init::<State>(&connection)?;
         let qh = queue.handle();
         let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=1, ())?;
         let pointers: ZwlrVirtualPointerManagerV1 = globals
@@ -591,22 +667,47 @@ impl Devices {
             .context("no virtual keyboard")?;
         let pointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
         let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
-        let keymap = keymap_file()?;
-        let size = keymap.metadata()?.len() as u32;
-        use std::os::fd::AsFd;
-        keyboard.keymap(1, keymap.as_fd(), size); // 1: XKB_V1
-        // An unauthorized client gets a protocol error here.
-        queue.roundtrip(&mut State)?;
-        Ok(Self {
+        let mut devices = Self {
             connection,
             queue,
             pointer,
             keyboard,
             started: Instant::now(),
-        })
+        };
+        // An unauthorized client gets a protocol error here.
+        devices.upload(&keymap())?;
+        Ok(devices)
     }
 
-    fn inject(&self, input: Input) {
+    /// Gives the virtual keyboard `keymap`, waiting for the compositor to
+    /// have it.
+    fn upload(&mut self, keymap: &str) -> Result<()> {
+        let file = keymap_file(keymap)?;
+        let size = file.metadata()?.len() as u32;
+        use std::os::fd::AsFd;
+        self.keyboard.keymap(1, file.as_fd(), size); // 1: XKB_V1
+        self.queue.roundtrip(&mut State)?;
+        Ok(())
+    }
+
+    /// Types `text`, then restores the presentation keymap.
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        for (keymap, presses) in text_keymaps(text) {
+            self.upload(&keymap)?;
+            for (i, code) in presses.into_iter().enumerate() {
+                let time = self.started.elapsed().as_millis() as u32;
+                self.keyboard.key(time, code, 1);
+                self.keyboard.key(time, code, 0);
+                // Paced by the compositor, so no buffer fills.
+                if i % 64 == 63 {
+                    self.queue.roundtrip(&mut State)?;
+                }
+            }
+        }
+        self.upload(&keymap())
+    }
+
+    fn inject(&mut self, input: Input) {
         let time = self.started.elapsed().as_millis() as u32;
         let pointer = &self.pointer;
         match input {
@@ -628,6 +729,12 @@ impl Devices {
                 if let Some(code) = key_code(key) {
                     self.keyboard.key(time, code, 1);
                     self.keyboard.key(time, code, 0);
+                }
+                return;
+            }
+            Input::Text(text) => {
+                if let Err(error) = self.type_text(&text) {
+                    warn!("remote input: could not type: {error:#}");
                 }
                 return;
             }
@@ -653,13 +760,13 @@ impl Devices {
 }
 
 /// The keymap in an unlinked file, as the protocol passes it.
-fn keymap_file() -> Result<std::fs::File> {
+fn keymap_file(keymap: &str) -> Result<std::fs::File> {
     use std::{io::Write, os::fd::FromRawFd};
     // SAFETY: a fresh descriptor we own, checked before use.
     let fd = unsafe { libc::memfd_create(c"omnilink-keymap".as_ptr(), libc::MFD_CLOEXEC) };
     ensure!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-    file.write_all(keymap().as_bytes())?;
+    file.write_all(keymap.as_bytes())?;
     file.write_all(&[0])?;
     Ok(file)
 }
@@ -724,6 +831,88 @@ mod tests {
         ] {
             assert!(keymap.contains(line), "{line} missing from\n{keymap}");
         }
+    }
+
+    #[test]
+    fn text_is_checked() {
+        assert_eq!(text("Hi\tthere\n".into()).unwrap(), "Hi\tthere\n");
+        assert!(text("✓".repeat(TEXT_MAX)).is_ok());
+        assert!(text("a".repeat(TEXT_MAX + 1)).is_err());
+        assert!(text(String::new()).is_err());
+        for bad in ["a\rb", "\u{1b}[2J", "\u{7f}", "\u{85}", "\0"] {
+            assert!(text(bad.into()).is_err(), "{bad:?}");
+        }
+        use v1::remote_input::Event;
+        let typed = |text: &str| {
+            event(v1::RemoteInput {
+                event: Some(Event::Text(v1::TypeText { text: text.into() })),
+            })
+        };
+        assert_eq!(typed("ok").unwrap(), Input::Text("ok".into()));
+        assert!(typed("").is_err());
+    }
+
+    #[test]
+    fn text_keymaps_hold_each_character_once() {
+        assert_eq!(keysym('a'), 0x61);
+        assert_eq!(keysym('ö'), 0xf6);
+        assert_eq!(keysym('—'), 0x100_2014);
+        assert_eq!(keysym('你'), 0x100_4f60);
+        assert_eq!(keysym('😀'), 0x101_f600);
+        assert_eq!(keysym('\n'), 0xff0d); // Return
+        assert_eq!(keysym('\t'), 0xff09); // Tab
+
+        let chunks = text_keymaps("abba ö\n你");
+        let [(keymap, presses)] = &chunks[..] else {
+            panic!("{chunks:?}")
+        };
+        assert_eq!(presses, &[1, 2, 2, 1, 3, 4, 5, 6]);
+        for line in [
+            "<K1> = 9;",
+            "<K6> = 14;",
+            "key <K1> { [ 0x61 ] };",
+            "key <K3> { [ 0x20 ] };",
+            "key <K4> { [ 0xf6 ] };",
+            "key <K5> { [ 0xff0d ] };",
+            "key <K6> { [ 0x1004f60 ] };",
+        ] {
+            assert!(keymap.contains(line), "{line} missing from\n{keymap}");
+        }
+        assert!(!keymap.contains("<K7>"));
+
+        // More distinct characters than keys: a new keymap each time.
+        let many: String = (0..600)
+            .map(|i| char::from_u32(0x4e00 + i).unwrap())
+            .collect();
+        let chunks = text_keymaps(&format!("{many}{many}"));
+        let sizes: Vec<_> = chunks.iter().map(|(_, presses)| presses.len()).collect();
+        assert_eq!(sizes, [247, 247, 247, 247, 212]);
+        assert!(
+            chunks
+                .iter()
+                .all(|(_, p)| p.iter().all(|&c| (1..=247).contains(&c)))
+        );
+        assert!(chunks[0].0.contains("key <K247> { [ 0x1004ef6 ] };"));
+        assert!(chunks[1].0.contains("key <K1> { [ 0x1004ef7 ] };"));
+    }
+
+    /// Types into a compositor: `OMNILINK_TYPE_DISPLAY=/path/to/socket cargo
+    /// test -p omnilinkd types_into_a_compositor -- --ignored`. Never the
+    /// real desktop.
+    #[tokio::test]
+    #[ignore]
+    async fn types_into_a_compositor() {
+        let display = std::env::var("OMNILINK_TYPE_DISPLAY").expect("OMNILINK_TYPE_DISPLAY");
+        let injector = Injector::new(Some(display));
+        assert!(injector.ready().await);
+        let text = std::env::var("OMNILINK_TYPE_TEXT")
+            .unwrap_or_else(|_| "Hello, wörld — ünïcode ✓ 你好\tend\nsecond line\n".into());
+        injector.send(Input::Text(text)).unwrap();
+        // The presentation keymap is back: Escape, then a line end.
+        injector.send(Input::Key(PresentationKey::End)).unwrap();
+        injector.send(Input::Text("\n".into())).unwrap();
+        // The thread types on its own; give it time before exiting.
+        sleep(Duration::from_secs(3)).await;
     }
 
     #[test]

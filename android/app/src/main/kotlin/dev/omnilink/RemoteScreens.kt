@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -37,7 +39,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +54,7 @@ import dev.omnilink.ui.Amber
 import dev.omnilink.ui.BackButton
 import dev.omnilink.ui.Dim
 import dev.omnilink.ui.Line
+import dev.omnilink.ui.Mint
 import dev.omnilink.ui.MintTint
 import dev.omnilink.ui.Panel
 import dev.omnilink.ui.TopBar
@@ -65,7 +70,7 @@ fun inputBlocked(app: OmniLinkApp, deviceId: String): String? {
 }
 
 @Composable
-private fun KeepScreenOn() {
+fun KeepScreenOn() {
     val view = LocalView.current
     DisposableEffect(view) {
         view.keepScreenOn = true
@@ -75,7 +80,7 @@ private fun KeepScreenOn() {
 
 /** The surface fills the screen; the two buttons along the bottom are a laptop touchpad's. */
 @Composable
-fun TouchpadScreen(app: OmniLinkApp, device: PairedDevice, onBack: () -> Unit) {
+fun TouchpadScreen(app: OmniLinkApp, device: PairedDevice, onDictate: () -> Unit, onBack: () -> Unit) {
     KeepScreenOn()
     val why = inputBlocked(app, device.id)
     val gestures = remember { Gestures() }
@@ -92,7 +97,12 @@ fun TouchpadScreen(app: OmniLinkApp, device: PairedDevice, onBack: () -> Unit) {
     DisposableEffect(device.id) { onDispose { emit(gestures.cancel()) } }
 
     Column(Modifier.fillMaxSize()) {
-        TopBar("Touchpad · ${device.name}") { BackButton(onBack) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { TopBar("Touchpad · ${device.name}") { BackButton(onBack) } }
+            IconButton(onClick = onDictate, modifier = Modifier.padding(end = 8.dp).semantics { contentDescription = "Dictate" }) {
+                Icon(painterResource(R.drawable.ic_microphone), contentDescription = null, tint = Mint)
+            }
+        }
         Box(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)
                 .background(Panel, MaterialTheme.shapes.medium)

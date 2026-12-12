@@ -3529,6 +3529,36 @@ async fn remote_input_is_unsupported_without_an_injector() {
     assert!(fake.inputs().is_empty());
 }
 
+#[tokio::test]
+async fn dictated_text_is_typed_only_while_remote_input_is_allowed() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let typed = |text: &str| {
+        remote(v1::remote_input::Event::Text(v1::TypeText {
+            text: text.into(),
+        }))
+    };
+    let mut phone = Phone::connect(addr).await;
+    assert_eq!(phone.conn.remote_input, input_state(false, "off"));
+    phone.conn.send(&typed("hello")).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+
+    assert!(desktop.registry.set_remote_input(&phone.id, true).unwrap());
+    phone.reconnect(addr).await;
+    assert_eq!(phone.conn.remote_input, input_state(true, ""));
+    for bad in ["", "rm -rf ~\r", "\u{1b}[2J", &"a".repeat(1001)] {
+        phone.conn.send(&typed(bad)).await.unwrap();
+        let error: v1::Error = phone.receive().await;
+        assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    }
+    assert!(fake.inputs().is_empty());
+    assert!(!desktop.input.controlling(&phone.id));
+
+    phone.send(&typed("Grüße, 你好 ✓\tdone\n")).await;
+    assert_eq!(fake.inputs(), [Input::Text("Grüße, 你好 ✓\tdone\n".into())]);
+    assert!(desktop.input.controlling(&phone.id));
+}
+
 /// An Omarchy usage record, as `omarchy-agent-usage-update` writes it:
 /// whole, by renaming over the old one.
 fn agent_record(dir: &std::path::Path, id: &str, json: &str) {
