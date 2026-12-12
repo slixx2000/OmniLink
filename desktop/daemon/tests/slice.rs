@@ -7,6 +7,7 @@ use omnilinkd::{
     battery::Reading,
     client::Connection,
     clipboard::{self, Desktop},
+    gestures::Action,
     identity::{Identity, hex},
     input::Input,
     pairing::Prompt,
@@ -89,6 +90,11 @@ struct FakeDesktop {
     themes: Mutex<Vec<(String, Vec<u8>)>>,
     /// Applying a photo theme fails with this.
     theme_error: Mutex<Option<String>>,
+    /// The gesture config (a scratch file), whether gestures can do
+    /// anything here, and the actions done, in order.
+    gesture_file: PathBuf,
+    can_gestures: std::sync::atomic::AtomicBool,
+    gestures: Mutex<Vec<Action>>,
 }
 
 impl Default for FakeDesktop {
@@ -124,6 +130,9 @@ impl Default for FakeDesktop {
             theme_dir: Some(dir.join("theme")),
             themes: Mutex::default(),
             theme_error: Mutex::default(),
+            gesture_file: dir.join("gestures.conf"),
+            can_gestures: Default::default(),
+            gestures: Mutex::default(),
         }
     }
 }
@@ -295,6 +304,15 @@ impl Desktop for FakeDesktop {
         Box::pin(async move { Ok(source) })
     }
 
+    fn can_gesture(&self, _action: &Action) -> bool {
+        self.can_gestures.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn gesture<'a>(&'a self, action: &'a Action) -> Pending<'a, anyhow::Result<()>> {
+        self.gestures.lock().unwrap().push(action.clone());
+        Box::pin(async { Ok(()) })
+    }
+
     fn confirm<'a>(&'a self, _summary: &'a str, _body: &'a str) -> Pending<'a, bool> {
         let run = !self
             .rejects_tasks
@@ -357,6 +375,7 @@ async fn start_with(
             Registry::new(dir.join("devices.json")),
             "desktop".into(),
         )
+        .with_gestures(desktop.gesture_file.clone())
         .with_desktop(desktop)
         .with_presence_grace(grace),
     );
@@ -3314,6 +3333,7 @@ fn input_state(allowed: bool, reason: &str) -> v1::RemoteInputState {
     v1::RemoteInputState {
         allowed,
         reason: reason.into(),
+        gestures: vec![],
     }
 }
 
@@ -3557,6 +3577,91 @@ async fn dictated_text_is_typed_only_while_remote_input_is_allowed() {
     phone.send(&typed("Grüße, 你好 ✓\tdone\n")).await;
     assert_eq!(fake.inputs(), [Input::Text("Grüße, 你好 ✓\tdone\n".into())]);
     assert!(desktop.input.controlling(&phone.id));
+}
+
+fn gesture(name: &str) -> v1::RemoteInput {
+    remote(v1::remote_input::Event::Gesture(v1::Gesture {
+        name: name.into(),
+    }))
+}
+
+/// Waits until the fake has done `expected` (gestures run in the
+/// background), then a little longer for any extra.
+async fn gestured(fake: &FakeDesktop, expected: &[Action]) {
+    let done = || fake.gestures.lock().unwrap().clone();
+    let wait = async {
+        while done().len() < expected.len() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let _ = timeout(Duration::from_secs(5), wait).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(done(), expected);
+    fake.gestures.lock().unwrap().clear();
+}
+
+#[tokio::test]
+async fn gestures_run_what_the_config_binds() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    fake.can_gestures
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let config = "pinch-in = workspace-next\nshape-z = exec echo hi  # mine\n\
+                  swipe3-left = none\nnonsense\n";
+    std::fs::write(&fake.gesture_file, config).unwrap();
+    let binding = |gesture: &str, label: &str| v1::GestureBinding {
+        gesture: gesture.into(),
+        label: label.into(),
+    };
+    let bindings = vec![
+        binding("swipe3-right", "Next workspace"),
+        binding("swipe4-left", "Move window to previous workspace"),
+        binding("swipe4-right", "Move window to next workspace"),
+        binding("swipe4-down", "Fullscreen"),
+        binding("pinch-in", "Next workspace"),
+        binding("shape-circle", "Screenshot"),
+        binding("shape-check", "Play/pause"),
+        binding("shape-z", "Run a command"),
+    ];
+
+    // Remote input off: the bindings are sent anyway, a gesture is refused.
+    let mut phone = Phone::connect(addr).await;
+    let mut off = input_state(false, "off");
+    off.gestures = bindings.clone();
+    assert_eq!(phone.conn.remote_input, off);
+    phone.conn.send(&gesture("pinch-in")).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+
+    // Allowed: a bound gesture runs and the phone is controlling.
+    assert!(desktop.registry.set_remote_input(&phone.id, true).unwrap());
+    phone.reconnect(addr).await;
+    let mut on = input_state(true, "");
+    on.gestures = bindings;
+    assert_eq!(phone.conn.remote_input, on);
+    phone.send(&gesture("pinch-in")).await;
+    gestured(&fake, &[Action::WorkspaceNext]).await;
+    assert!(desktop.input.controlling(&phone.id));
+
+    // At most four a second; the rest are dropped without an answer.
+    for _ in 0..5 {
+        phone.conn.send(&gesture("shape-z")).await.unwrap();
+    }
+    phone.conn.ping(&phone.registry).await.unwrap();
+    let exec = Action::Exec("echo hi".into());
+    gestured(&fake, &[exec.clone(), exec.clone(), exec]).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    // Unbound: nothing. Unknown: Error{INVALID}, and the session stays.
+    phone.send(&gesture("swipe3-left")).await;
+    phone.conn.send(&gesture("swipe5-left")).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    gestured(&fake, &[]).await;
+
+    // An edit applies at the next gesture.
+    std::fs::write(&fake.gesture_file, "swipe3-left = lock\n").unwrap();
+    phone.send(&gesture("swipe3-left")).await;
+    gestured(&fake, &[Action::Lock]).await;
 }
 
 /// An Omarchy usage record, as `omarchy-agent-usage-update` writes it:

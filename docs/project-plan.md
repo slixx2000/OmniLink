@@ -1235,7 +1235,7 @@ widget in Phase 2 rather than waiting for Phase 4.
         close (added by the
         user 2026-12-11)
 
-  7.3   Gesture shortcuts:        Hyprland dispatchers, mapped  candidate
+  7.3   Gesture shortcuts:        Hyprland dispatchers, mapped  done    
         multi-finger swipes and   in a config file on the
         pinches on the touchpad   computer
         (3.8) and shapes drawn

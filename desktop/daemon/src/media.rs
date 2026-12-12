@@ -27,7 +27,7 @@
 //! `CallState` settles them.
 
 use crate::server::Daemon;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use futures_util::StreamExt;
 use olp::v1::{self, MediaAction};
 use std::{
@@ -126,12 +126,24 @@ pub async fn control(daemon: &Daemon, device_id: &str, message: v1::MediaControl
 
 /// `MediaCommand` from a connected device.
 pub fn command(daemon: &Daemon, device_id: &str, message: v1::MediaCommand) -> Result<()> {
-    let media = &daemon.media;
     ensure!(
-        media.enabled(device_id),
+        daemon.media.enabled(device_id),
         "media control is off for this device; send MediaControl first"
     );
-    let (method, able): (&str, fn(&Player) -> bool) = match message.action() {
+    ensure!(
+        message.action() != MediaAction::Unspecified,
+        "unspecified media action"
+    );
+    run(daemon, message.action());
+    Ok(())
+}
+
+/// Sends `action` to the current player if it can do it; else, or with no
+/// player, nothing. Also for gestures (feature 7.3), which need no
+/// `MediaControl`.
+pub fn run(daemon: &Daemon, action: MediaAction) {
+    let media = &daemon.media;
+    let (method, able): (&str, fn(&Player) -> bool) = match action {
         MediaAction::PlayPause => ("PlayPause", |p| match p.playing {
             true => p.can_pause,
             false => p.can_play,
@@ -140,20 +152,19 @@ pub fn command(daemon: &Daemon, device_id: &str, message: v1::MediaCommand) -> R
         MediaAction::Pause => ("Pause", |p| p.can_pause),
         MediaAction::Next => ("Next", |p| p.can_go_next),
         MediaAction::Previous => ("Previous", |p| p.can_go_previous),
-        MediaAction::Unspecified => bail!("unspecified media action"),
+        MediaAction::Unspecified => return,
     };
     let Some(bus) = media.bus.get().cloned() else {
-        return Ok(());
+        return;
     };
     let name = match current(&media.players.lock().unwrap().by_name) {
         Some((name, player)) if able(player) => name.clone(),
         _ => {
-            debug!(peer = %device_id, method, "no player can do that; ignored");
-            return Ok(());
+            debug!(method, "no player can do that; ignored");
+            return;
         }
     };
     call(bus, name, method);
-    Ok(())
 }
 
 /// `CallState` from a connected device: pauses or resumes for its call.

@@ -25,6 +25,10 @@
 //! one key per distinct character of the text (as `wtype` does), presses
 //! them in order and gets the presentation keymap back.
 //!
+//! Feature 7.3: a `Gesture` passes the same gate and marks the phone
+//! controlling; `gestures` runs it, and every `RemoteInputState` carries
+//! the gesture bindings.
+//!
 //! Injection sits behind `Desktop::input`; `Injector` is the real one, a
 //! Wayland client on its own thread using the wlroots virtual pointer and
 //! the virtual keyboard protocols, so no privileges are needed.
@@ -220,6 +224,7 @@ async fn state(daemon: &Daemon, device_id: &str) -> v1::RemoteInputState {
     v1::RemoteInputState {
         allowed: refused.is_none(),
         reason: refused.unwrap_or_default().into(),
+        gestures: crate::gestures::state(daemon),
     }
 }
 
@@ -300,6 +305,11 @@ pub fn received(daemon: &Arc<Daemon>, device_id: &str, message: v1::RemoteInput)
     if !input.allowed(device_id) {
         return refuse(daemon, device_id);
     }
+    if let Some(v1::remote_input::Event::Gesture(gesture)) = &message.event {
+        crate::gestures::received(daemon, device_id, &gesture.name)?;
+        indicate(daemon, device_id);
+        return Ok(());
+    }
     let event = event(message)?;
     if let Input::Button(button, pressed) = event {
         let mut held = input.held.lock().unwrap();
@@ -352,6 +362,7 @@ fn event(message: v1::RemoteInput) -> Result<Input> {
                 Input::Key(key)
             }
             Event::Text(t) => Input::Text(text(t.text)?),
+            Event::Gesture(_) => bail!("a gesture is not an input event"),
         },
     )
 }
@@ -391,6 +402,7 @@ pub fn forget(daemon: &Daemon, device_id: &str) {
     let input = &daemon.input;
     input.gate.forget(device_id);
     input.refused.lock().unwrap().remove(device_id);
+    daemon.gestures.forget(device_id);
     // Its indicator task sees this and withdraws the notification.
     if input.shown.lock().unwrap().remove(device_id).is_some() {
         daemon.emit(Event::RemoteInputActive(device_id.into(), false));

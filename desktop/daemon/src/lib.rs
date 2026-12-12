@@ -15,6 +15,7 @@ pub mod dbus;
 pub mod discovery;
 pub mod files;
 pub mod find;
+pub mod gestures;
 pub mod identity;
 pub mod input;
 pub mod link;

@@ -19,6 +19,17 @@ option java_multiple_files = true;
 message RemoteInputState {
   bool allowed = 1;
   string reason = 2;
+  // Feature 7.3: the gestures the desktop's config binds, for the phone to
+  // show what each one does. Sent whether or not input is allowed.
+  repeated GestureBinding gestures = 3;
+}
+
+message GestureBinding {
+  // A gesture name, as in Gesture.name.
+  string gesture = 1;
+  // What it does, in a few words for the phone to show ("Next workspace",
+  // "Screenshot"); the desktop never sends the command it runs.
+  string label = 2;
 }
 
 // Phone to desktop. Ignored, with Error{INVALID} at most once a second,
@@ -36,6 +47,9 @@ message RemoteInput {
     // Text to type where the desktop's keyboard focus is (feature 7.6,
     // dictation): what the phone heard, as if typed on a keyboard.
     TypeText text = 5;
+    // Feature 7.3: a gesture the phone recognized. The desktop's config
+    // decides what it runs; the phone only names it.
+    Gesture gesture = 6;
   }
 }
 
@@ -44,6 +58,16 @@ message RemoteInput {
 // nothing of it is typed.
 message TypeText {
   string text = 1;
+}
+
+// name is one of a fixed set: swipe3-left, swipe3-right, swipe3-up,
+// swipe3-down, swipe4-left, swipe4-right, swipe4-up, swipe4-down (three-
+// and four-finger swipes, the direction the fingers moved), pinch-in,
+// pinch-out, shape-circle, shape-check, shape-z (a shape drawn with one
+// finger). Another name is refused with Error{INVALID}; a known gesture
+// the desktop binds to nothing is ignored. At most 4 a second are run.
+message Gesture {
+  string name = 1;
 }
 
 message PointerMotion {
