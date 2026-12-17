@@ -21,9 +21,12 @@
 //! without them.
 //!
 //! Feature 7.6, dictation: `RemoteInput.text` is typed where the keyboard
-//! focus is, through the same gate. The virtual keyboard gets a keymap with
-//! one key per distinct character of the text (as `wtype` does), presses
-//! them in order and gets the presentation keymap back.
+//! focus is, through the same gate. The keyboard starts with a keymap that
+//! has a key for every ordinary character (ASCII, Latin-1, common
+//! punctuation) next to the presentation keys, so text never changes it:
+//! Hyprland and the focused app take up the first keymap they see and
+//! ignore later ones, which turned every phrase after the first into
+//! gibberish. Other characters (emoji, CJK) get a temporary keymap.
 //!
 //! Feature 7.3: a `Gesture` passes the same gate and marks the phone
 //! controlling; `gestures` runs it, and every `RemoteInputState` carries
@@ -483,9 +486,42 @@ fn key_code(key: PresentationKey) -> Option<u32> {
     KEYS.iter().find(|k| k.0 == key).map(|k| k.1)
 }
 
-/// An XKB keymap with just the presentation keys.
+/// The characters that have a key of their own in the keymap the keyboard
+/// starts with: Return, Tab, printable ASCII and Latin-1, and the
+/// punctuation speech recognizers produce. Hyprland and the focused app take
+/// up the first text keymap they see and then ignore later ones, so
+/// whatever can be typed without a new keymap is.
+fn fixed_chars() -> Vec<char> {
+    let mut chars = vec!['\n', '\t'];
+    chars.extend(
+        (0x20u32..=0x7e)
+            .chain(0xa0..=0xff)
+            .filter_map(char::from_u32),
+    );
+    chars.extend(
+        "\u{2014}\u{2013}\u{2018}\u{2019}\u{201c}\u{201d}\u{2026}\u{20ac}\u{2713}\u{2022}".chars(),
+    );
+    chars
+}
+
+/// The evdev code of each fixed character: the lowest codes the
+/// presentation keys do not use.
+fn fixed_codes() -> HashMap<char, u32> {
+    let free = (1..=TEXT_KEYS).filter(|code| !KEYS.iter().any(|k| k.1 == *code));
+    fixed_chars().into_iter().zip(free).collect()
+}
+
+/// The keymap the keyboard starts with and goes back to: the presentation
+/// keys and the fixed characters.
 fn keymap() -> String {
-    let keys = KEYS.map(|(_, code, name, sym)| (name.to_string(), code, sym.to_string()));
+    let mut keys: Vec<_> = KEYS
+        .iter()
+        .map(|(_, code, name, sym)| (name.to_string(), *code, sym.to_string()))
+        .collect();
+    for (c, code) in fixed_codes() {
+        keys.push((format!("K{code}"), code, format!("0x{:x}", keysym(c))));
+    }
+    keys.sort_by_key(|key| key.1);
     xkb(&keys)
 }
 
@@ -654,7 +690,16 @@ struct Devices {
     pointer: ZwlrVirtualPointerV1,
     keyboard: ZwpVirtualKeyboardV1,
     started: Instant,
+    /// The keyboard holds a text keymap, not the presentation keys'.
+    text_keymap: bool,
 }
+
+/// How long the compositor and the focused app get to take up a new keymap
+/// before keys are sent: they read it lazily, and keys pressed at once are
+/// decoded with the old one, which came out as gibberish.
+const KEYMAP_SETTLE: Duration = Duration::from_millis(40);
+/// Between the key events of typed text, so each has its own time.
+const KEY_GAP: Duration = Duration::from_millis(2);
 
 impl Devices {
     fn connect(display: &str) -> Result<Self> {
@@ -685,6 +730,7 @@ impl Devices {
             pointer,
             keyboard,
             started: Instant::now(),
+            text_keymap: false,
         };
         // An unauthorized client gets a protocol error here.
         devices.upload(&keymap())?;
@@ -702,21 +748,63 @@ impl Devices {
         Ok(())
     }
 
-    /// Types `text`, then restores the presentation keymap.
+    /// Types `text`. Characters with a key in the starting keymap are typed
+    /// with it, so the keymap never changes for ordinary text. Others (emoji,
+    /// CJK) get a temporary keymap, which the focused app may not take up;
+    /// the starting one is put back before the next key that needs it, not
+    /// at once.
+    // ponytail: the compositor ignores keymaps after the first one, so text
+    // outside `fixed_chars` can come out wrong; the upgrade path is the
+    // RemoteDesktop portal / libei, which types by keysym.
     fn type_text(&mut self, text: &str) -> Result<()> {
-        for (keymap, presses) in text_keymaps(text) {
-            self.upload(&keymap)?;
-            for (i, code) in presses.into_iter().enumerate() {
-                let time = self.started.elapsed().as_millis() as u32;
-                self.keyboard.key(time, code, 1);
-                self.keyboard.key(time, code, 0);
-                // Paced by the compositor, so no buffer fills.
-                if i % 64 == 63 {
-                    self.queue.roundtrip(&mut State)?;
+        let fixed = fixed_codes();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let mapped = fixed.contains_key(&chars[i]);
+            let end = chars[i..]
+                .iter()
+                .position(|c| fixed.contains_key(c) != mapped)
+                .map_or(chars.len(), |n| i + n);
+            let run: String = chars[i..end].iter().collect();
+            i = end;
+            if mapped {
+                self.presentation()?;
+                let codes: Vec<u32> = run.chars().map(|c| fixed[&c]).collect();
+                self.press(&codes);
+            } else {
+                for (keymap, presses) in text_keymaps(&run) {
+                    self.upload(&keymap)?;
+                    self.text_keymap = true;
+                    std::thread::sleep(KEYMAP_SETTLE);
+                    self.press(&presses);
                 }
             }
+            self.queue.roundtrip(&mut State)?;
         }
-        self.upload(&keymap())
+        Ok(())
+    }
+
+    /// Presses and releases each key in turn.
+    fn press(&self, codes: &[u32]) {
+        for &code in codes {
+            let time = self.started.elapsed().as_millis() as u32;
+            self.keyboard.key(time, code, 1);
+            std::thread::sleep(KEY_GAP);
+            let time = self.started.elapsed().as_millis() as u32;
+            self.keyboard.key(time, code, 0);
+            std::thread::sleep(KEY_GAP);
+        }
+    }
+
+    /// Gives the keyboard the starting keymap back if a temporary one replaced it.
+    fn presentation(&mut self) -> Result<()> {
+        if self.text_keymap {
+            self.upload(&keymap())?;
+            self.text_keymap = false;
+            std::thread::sleep(KEYMAP_SETTLE);
+        }
+        Ok(())
     }
 
     fn inject(&mut self, input: Input) {
@@ -738,6 +826,9 @@ impl Devices {
                 }
             }
             Input::Key(key) => {
+                if let Err(error) = self.presentation() {
+                    warn!("remote input: could not restore the keymap: {error:#}");
+                }
                 if let Some(code) = key_code(key) {
                     self.keyboard.key(time, code, 1);
                     self.keyboard.key(time, code, 0);
@@ -862,6 +953,27 @@ mod tests {
         };
         assert_eq!(typed("ok").unwrap(), Input::Text("ok".into()));
         assert!(typed("").is_err());
+    }
+
+    #[test]
+    fn the_starting_keymap_types_ordinary_text() {
+        let codes = fixed_codes();
+        assert_eq!(codes.len(), fixed_chars().len());
+        let mut used: Vec<u32> = codes.values().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        assert_eq!(used.len(), codes.len(), "one key each");
+        assert!(used.iter().all(|c| (1..=TEXT_KEYS).contains(c)));
+        for (_, code, ..) in KEYS {
+            assert!(!used.contains(&code), "presentation key {code} reused");
+        }
+        for c in "Destiny dictation, works: \u{e9}\u{fc} \u{201c}ok\u{201d}\n\t".chars() {
+            assert!(codes.contains_key(&c), "{c:?}");
+        }
+        assert!(!codes.contains_key(&'\u{1f600}'));
+        let map = keymap();
+        assert!(map.contains("key <ESC>") && map.contains("key <RGHT>"));
+        assert!(map.contains(&format!("key <K{}> {{ [ 0x44 ] }};", codes[&'D'])));
     }
 
     #[test]
