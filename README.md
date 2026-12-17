@@ -27,6 +27,7 @@ A phone and a computer on the same network find each other, pair by comparing a 
 | Remote touchpad and presentation remote (allowed per phone on the desktop) | touchpad gestures, slides with buttons or volume keys | wlroots compositors (Hyprland, Sway); the bar shows when a phone is in control |
 | AI agent usage on the phone (opt-in) | limits, reset times, pace and balances of the computer's AI agents, plus a home-screen widget | from Omarchy's agents panel; numbers only, never account details |
 | AI agent tasks from the phone (allowed per phone on the desktop) | type a prompt, or share text, and it opens in your default agent on the computer | Omarchy (`omarchy agent prompt`); the bar shows while a task from the phone runs |
+| Computer status on the phone (opt-in) | battery, charging and lock state, plus a home-screen widget | any Linux computer; no battery shows as such |
 | Phone as a microphone | started on the phone, Stop in its notification | a PipeWire source "<phone> (OmniLink)"; the bar shows it is on |
 | Phone as a webcam | started on the phone, front or back camera, upright or sideways | the v4l2loopback camera "OmniLink" (set up once, below); the bar shows it is on |
 | Phone screen mirroring | started on the phone, Android asks each time; watch only | a window with the phone's screen (`ffplay`, part of ffmpeg); closing it stops sharing |

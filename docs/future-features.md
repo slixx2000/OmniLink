@@ -42,12 +42,6 @@ Android allows this only through an accessibility service, which the user
 enables by hand in system settings; it needs the same explicit
 authorization and indicator as the remote touchpad (3.8).
 
-## The computer's battery and status on the phone
-
-A home-screen widget (next to the AI agent usage widget, 4.6) with the
-laptop's battery, charging state and whether it is locked. The desktop side
-can read UPower over D-Bus.
-
 ## Commands you define, run from the phone
 
 Buttons on the phone for commands set up on the computer (for example "lock

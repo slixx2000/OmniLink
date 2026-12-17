@@ -1146,6 +1146,12 @@ line of it, so Reply is a button that opens that prompt.
         screens, phone and
         desktop app (picked by the
         user 2026-12-10)
+
+  4.12  The computer's battery     `/sys/class/power_supply`     review
+        and lock state on the
+        phone, with a home-screen
+        widget (from
+        `future-features.md`)
   ---------------------------------------------------------------------------
 
 4.6 sends numbers only (usage, limits, balances, model names), never
