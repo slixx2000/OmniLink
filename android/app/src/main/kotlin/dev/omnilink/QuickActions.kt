@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -120,6 +121,38 @@ enum class QuickAction(
     USAGE("usage", R.drawable.ic_agent_usage, "Agent usage", TileGroup.INFO, sizes = TileSize.entries.toList().let { listOf(it[2], it[1], it[0]) }),
 }
 
+/** Other words a person might type for what this action does ("remote" finds the touchpad and dictation). */
+private fun QuickAction.keywords() = when (this) {
+    QuickAction.TOUCHPAD -> "remote input mouse cursor trackpad"
+    QuickAction.PRESENT -> "remote input slides presentation clicker"
+    QuickAction.WORKSPACES -> "remote input windows desktops"
+    QuickAction.DICTATE -> "remote input voice speech type keyboard microphone"
+    QuickAction.AGENT -> "ai claude codex task"
+    QuickAction.PHOTO_THEME -> "colours colors wallpaper camera"
+    QuickAction.SCREEN -> "display cast"
+    QuickAction.WEBCAM -> "camera video"
+    QuickAction.MICROPHONE -> "mic audio"
+    QuickAction.SEND_FILE -> "transfer upload share"
+    QuickAction.FLICK -> "transfer photo share"
+    QuickAction.SEND_CLIPBOARD -> "copy paste"
+    QuickAction.PHOTOS -> "pictures gallery"
+    QuickAction.USAGE -> "ai claude codex limits"
+    else -> ""
+}
+
+/**
+ * The actions a search finds: each word typed must be part of the title, its group or its keywords, in any case.
+ * Pure, so [QuickActionsTest] runs it. An empty search finds nothing (the tiles show instead).
+ */
+fun searchActions(query: String): List<QuickAction> {
+    val words = query.lowercase().split(' ').filter { it.isNotEmpty() }
+    if (words.isEmpty()) return emptyList()
+    return QuickAction.entries.filter { action ->
+        val text = "${action.title} ${action.group.name} ${action.keywords()}".lowercase()
+        words.all { it in text }
+    }
+}
+
 /** One tile; [agents] are the agent ids the usage tile shows (null: all of them). */
 data class Tile(val action: QuickAction, val size: TileSize = action.sizes.first(), val agents: Set<String>? = null) {
     val wide get() = size != TileSize.COMPACT
@@ -199,9 +232,29 @@ private data class TileState(val detail: String, val on: Boolean, val enabled: B
 fun QuickTiles(app: OmniLinkApp, paired: List<PairedDevice>, states: Map<String, LinkState>, device: PairedDevice, onEdit: () -> Unit, onRoute: (String) -> Unit) {
     val tiles by app.tiles.collectAsState()
     val state = tileStates(app, paired, states, device, onRoute)
+    var query by rememberSaveable { mutableStateOf("") }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { SectionLabel("quick actions") }
         TextButton(onClick = onEdit) { Text("edit", color = Dim, style = MaterialTheme.typography.labelMedium) }
+    }
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Search features", color = Dim) },
+        singleLine = true,
+        shape = MaterialTheme.shapes.small,
+        trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("clear", color = Dim) } },
+    )
+    if (query.isNotBlank()) {
+        // Every action, not only the ones on the grid: the point is to reach one that is not there.
+        val found = searchActions(query)
+        if (found.isEmpty()) Text("Nothing matches \"${query.trim()}\".", color = Dim, style = MaterialTheme.typography.bodyMedium)
+        else TileGrid(found.map { Tile(it) }) { tile, width, modifier ->
+            val s = state(tile.action)
+            TileView(tile, s, width, modifier.combinedClickable(enabled = s.enabled, onClick = s.tap))
+        }
+        return
     }
     if (tiles.isEmpty()) {
         OutlinedButton(onClick = onEdit, shape = MaterialTheme.shapes.small) { Text("Add quick actions") }
