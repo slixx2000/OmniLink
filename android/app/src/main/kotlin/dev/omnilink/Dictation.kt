@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
@@ -329,14 +331,13 @@ fun DictationScreen(app: OmniLinkApp, device: PairedDevice, onBack: () -> Unit) 
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { blocked = !it }
     fun permitted() = (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         .also { if (!it) ask.launch(Manifest.permission.RECORD_AUDIO) else blocked = false }
-    // CONFIRM (Android 11+) is firm enough to feel on cheap vibration motors; CONTEXT_CLICK is not.
-    fun buzz(start: Boolean) = view.performHapticFeedback(
-        when {
-            start -> HapticFeedbackConstants.LONG_PRESS
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> HapticFeedbackConstants.CONFIRM
-            else -> HapticFeedbackConstants.VIRTUAL_KEY
-        },
-    )
+    // Stopping is two short pulses straight from the vibrator: the framework's lighter haptic constants
+    // (CONTEXT_CLICK, CONFIRM) are not felt on every phone, a Galaxy A05s among them.
+    fun buzz(start: Boolean) {
+        if (start) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        else context.getSystemService(Vibrator::class.java)
+            ?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 50, 70, 50), -1))
+    }
     fun begin() { if (permitted()) { buzz(true); recognizer.start() } }
     fun end() { if (recognizer.heard.phase == Phase.LISTENING) { buzz(false); recognizer.stop() } }
     val ready = why == null && recognizer.problem == null
