@@ -4,7 +4,8 @@ name: Release
 # rebuilt from it (also on demand: Actions, Release, Run workflow); a tag v*
 # makes a release. Assets: the Android APK and a Linux x86_64 archive (daemon,
 # desktop app, service, launcher entries, icons, Omarchy plugin, bin/install)
-# built on Arch, the first-class target.
+# built on Arch, the first-class target. The Arch package also goes into the
+# signed pacman repository [omnilink] on GitHub Pages (job pacman).
 
 on:
   push:
@@ -176,3 +177,45 @@ jobs:
             git -C "push/$p" commit -qm "Update to $(sed -n 's/^\tpkgver = //p' aur/$p/.SRCINFO) from ${GITHUB_SHA::7}"
             git -C "push/$p" push -q origin HEAD:master
           done
+
+  pacman:
+    # The signed pacman repository [omnilink] on GitHub Pages: this build's
+    # Arch package joins the gh-pages branch (packages/arch/repo), replaced by
+    # one fresh commit each time so the branch keeps only what is served.
+    # Needs the secrets GPG_PRIVATE_KEY (armored) and GPG_PASSPHRASE; skipped without them.
+    needs: publish
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    concurrency:
+      group: pacman-repo
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: build
+      - name: Publish
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ]; then echo "No GPG_PRIVATE_KEY secret: not publishing the pacman repository."; exit 0; fi
+          pacman -Syu --noconfirm --needed git gnupg
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          mkdir -m 700 "$GNUPGHOME"
+          # gpg (and repo-add's gpg) read the passphrase from here instead of asking.
+          printf '%s' "$GPG_PASSPHRASE" > "$GNUPGHOME/passphrase"
+          printf 'batch\npinentry-mode loopback\npassphrase-file %s\n' "$GNUPGHOME/passphrase" > "$GNUPGHOME/gpg.conf"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --import
+          url="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git clone -q --depth 1 --branch gh-pages "$url" site || mkdir site
+          packages/arch/repo site build/*.pkg.tar.zst
+          rm -rf site/.git "$GNUPGHOME"
+          cd site
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -qm "omnilink repository at ${GITHUB_SHA::7}"
+          git push -qf "$url" gh-pages

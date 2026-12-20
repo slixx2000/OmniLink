@@ -1,0 +1,34 @@
+#!/bin/sh
+# Adds packages to the signed pacman repository [omnilink] laid out in SITE
+# (the gh-pages branch, served by GitHub Pages; release.yml's pacman job runs
+# this). Signs with the first secret key in GNUPGHOME, so gpg must not need to
+# ask for a passphrase. Keeps the newest KEEP package files; the database
+# lists only the newest, the rest stay for `pacman -U` downgrades.
+#   repo SITE PKG...
+set -eu
+site=$1; shift
+keep=5
+dir=$site/x86_64
+mkdir -p "$dir"
+key=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+[ -n "$key" ] || { echo "repo: no secret key in GNUPGHOME" >&2; exit 1; }
+
+names=
+for pkg; do
+  cp "$pkg" "$dir/"
+  gpg --batch --yes --local-user "$key" --detach-sign "$dir/${pkg##*/}"
+  names="$names ${pkg##*/}"
+done
+# shellcheck disable=SC2086 # package file names have no spaces
+(cd "$dir" && repo-add --sign --key "$key" omnilink.db.tar.gz $names)
+
+ls "$dir"/*.pkg.tar.zst | sort -V | head -n -"$keep" | while read -r old; do
+  rm -f "$old" "$old.sig"
+done
+# Pages may not serve symlinks: real copies of the omnilink.db/.files links.
+rm -f "$dir"/*.old "$dir"/*.old.sig
+find "$dir" -type l | while read -r link; do
+  cp --remove-destination "$(readlink -f "$link")" "$link"
+done
+gpg --armor --export "$key" > "$site/omnilink.asc"
+touch "$site/.nojekyll"
