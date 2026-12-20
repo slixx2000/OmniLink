@@ -4,7 +4,7 @@ OmniLink is built by a small team. These rules keep two people (and their agents
 
 ## Getting set up
 
-1. Clone, then install the prerequisites from the [README](README.md#prerequisites).
+1. Clone, then install the prerequisites from [docs/development.md](docs/development.md#prerequisites), which also covers building, running and testing from a checkout.
 2. `bin/install` builds the daemon and the desktop app from your checkout and installs them for your user: `omnilinkd` and `omnilink` linked into `~/.local/bin`, the systemd user service started, launcher entries, icons, and the Omarchy bar widget. Run it again after pulling to rebuild and restart.
 3. Build the phone app with `cd android && ./gradlew assembleDebug` and install `android/app/build/outputs/apk/debug/app-debug.apk` (or take `omnilink.apk` from the [nightly release](../../releases/tag/nightly)). Pair it with `omnilinkd pair`.
 4. If you use Claude Code, it reads [CLAUDE.md](CLAUDE.md) on its own: that file is the project's shared memory (architecture, commands, invariants, test rules). Read it yourself once too.
