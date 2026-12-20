@@ -54,4 +54,15 @@ class QuickActionsTest {
         assertEquals(setOf("claude", "deepseek"), hidden[0].agents)
         assertEquals(all.toSet(), Tiles.toggleAgent(hidden, "codex", all)[0].agents)
     }
+
+    @Test fun searchFindsActionsByTitleGroupAndKeyword() {
+        assertEquals(emptyList<QuickAction>(), searchActions("  "))
+        assertEquals(listOf(DICTATE), searchActions("DICT"))
+        // "remote" finds everything that controls the computer, whatever it is called.
+        assertEquals(setOf(TOUCHPAD, PRESENT, WORKSPACES, DICTATE), searchActions("remote").toSet())
+        // Every word must match.
+        assertEquals(listOf(DICTATE), searchActions("remote voice"))
+        assertEquals(emptyList<QuickAction>(), searchActions("zzz"))
+        assertEquals(true, SCREEN in searchActions("capture"))
+    }
 }
