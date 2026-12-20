@@ -1,8 +1,29 @@
 # Changelog
 
-OmniLink follows [semantic versioning](https://semver.org/). Until 0.1.0 is tagged, every change ships in the daily `nightly` pre-release.
+OmniLink follows [semantic versioning](https://semver.org/). Between releases, every change on `main` ships in the daily `nightly` pre-release.
 
-## Unreleased (0.1.0)
+## 0.2.0 (2026-12-21)
+
+Works with phones and computers on 0.1.0: the protocol version is unchanged, and each side turns off what the other does not have yet.
+
+### New
+- Workspace map: the computer's Hyprland workspaces and windows on the phone, to focus, move, float, fullscreen or close them (rides on remote input).
+- Gesture shortcuts: three- and four-finger swipes, pinches and drawn shapes on the touchpad run actions on the computer, set in `~/.config/omnilink/gestures.conf`.
+- Theme from a photo: take or pick a photo on the phone and it becomes the computer's Omarchy theme and wallpaper.
+- Flick to send: fling a file off the phone; the bar's chameleon catches it.
+- Dictation: speak to the phone and the words are typed where the computer's cursor is, recognized on the phone itself.
+- The computer's battery and lock state on the phone, with a home-screen widget.
+- Search for features from the phone's home screen.
+- The desktop app has a terminal look and a chat-style SMS pane.
+
+### Fixed
+- Dictation: every phrase after the first no longer comes out as gibberish on Hyprland; the phone says when the microphone is blocked and offers its settings; stopping is felt on more phones.
+
+### Install
+- A signed pacman repository, `[omnilink]` at https://slixx2000.github.io/OmniLink/, so Arch and Omarchy update OmniLink with `pacman -Syu` (see the README).
+- The README is now the user's guide to installing, with the firewall as its own step (TCP 47821, which `ufw` blocks); building and developing moved to `docs/development.md`.
+
+## 0.1.0 (2026-12-10)
 
 First public version: a Linux computer and an Android phone (10 or newer) on the same network.
 

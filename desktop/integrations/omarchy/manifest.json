@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "omnilink.phone",
   "name": "OmniLink phone",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "OmniLink",
   "description": "Connected phone, its battery and quick actions, from the OmniLink daemon",
   "kinds": [
