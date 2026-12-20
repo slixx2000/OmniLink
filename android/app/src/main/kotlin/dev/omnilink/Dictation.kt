@@ -5,7 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.provider.Settings
 import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
@@ -321,10 +325,19 @@ fun DictationScreen(app: OmniLinkApp, device: PairedDevice, onBack: () -> Unit) 
     val listening = recognizer.heard.phase != Phase.IDLE
     var toggled by remember { mutableStateOf(false) }
     LaunchedEffect(listening) { if (!listening) toggled = false }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    // After the user has refused twice Android no longer shows the question and answers "no" at once, so
+    // the answer is what says the microphone is blocked, and the app settings are the way out.
+    var blocked by remember { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { blocked = !it }
     fun permitted() = (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-        .also { if (!it) ask.launch(Manifest.permission.RECORD_AUDIO) }
-    fun buzz(start: Boolean) = view.performHapticFeedback(if (start) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CONTEXT_CLICK)
+        .also { if (!it) ask.launch(Manifest.permission.RECORD_AUDIO) else blocked = false }
+    // Stopping is two short pulses straight from the vibrator: the framework's lighter haptic constants
+    // (CONTEXT_CLICK, CONFIRM) are not felt on every phone, a Galaxy A05s among them.
+    fun buzz(start: Boolean) {
+        if (start) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        else context.getSystemService(Vibrator::class.java)
+            ?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 50, 70, 50), -1))
+    }
     fun begin() { if (permitted()) { buzz(true); recognizer.start() } }
     fun end() { if (recognizer.heard.phase == Phase.LISTENING) { buzz(false); recognizer.stop() } }
     val ready = why == null && recognizer.problem == null
@@ -336,11 +349,24 @@ fun DictationScreen(app: OmniLinkApp, device: PairedDevice, onBack: () -> Unit) 
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             val problem = why ?: recognizer.problem ?: recognizer.heard.error
+                ?: if (blocked) recognitionError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) else null
             Text(
                 problem ?: "Hold to talk, or tap to keep listening. Words are typed where the computer's cursor is.",
                 color = if (problem == null) Dim else Amber,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (blocked) {
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, Line),
+                ) { Text("open settings") }
+            }
             if (why == null && recognizer.downloadable) {
                 OutlinedButton(onClick = recognizer::download, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Line)) {
                     Text("download the speech model")
