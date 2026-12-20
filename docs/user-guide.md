@@ -4,7 +4,7 @@ OmniLink links your Android phone (Android 10 or newer) and your Linux computer 
 
 ## 1. Install
 
-**Computer.** On Arch or Omarchy, `yay -S omnilink-bin` (once it is on the AUR) or the `.pkg.tar.zst` from the [nightly release](../../../releases/tag/nightly), then run `omnilink-setup` as yourself. On other distributions, take `omnilink-linux-x86_64.tar.gz` from the same page:
+**Computer.** On Arch or Omarchy, add OmniLink's pacman repository and install `omnilink-git` (the [README](../README.md#1-the-computer) has the commands; updates then come with `sudo pacman -Syu`), then run `omnilink-setup` as yourself. On other distributions, take `omnilink-linux-x86_64.tar.gz` from the [nightly release](../../../releases/tag/nightly):
 
 ```bash
 mkdir -p ~/.local/share/omnilink
@@ -14,9 +14,9 @@ tar -xzf omnilink-linux-x86_64.tar.gz -C ~/.local/share/omnilink --strip-compone
 
 This starts the background service, adds **OmniLink** and **Pair a phone (OmniLink)** to the app launcher and, on Omarchy, the bar widget, the Phone menu and the keybindings.
 
-If a firewall is on (Omarchy uses `ufw`), allow OmniLink's port: `sudo ufw allow 47821/tcp comment OmniLink`.
+**Firewall.** If a firewall is on (Omarchy turns on `ufw`), the phone cannot pair or connect until you allow OmniLink's port: `sudo ufw allow 47821/tcp comment OmniLink` (firewalld: `sudo firewall-cmd --permanent --add-port=47821/tcp && sudo firewall-cmd --reload`).
 
-**Phone.** Download `omnilink.apk` from the nightly release on the phone and open it; Android asks once to allow installing apps from your browser. The APK is signed with OmniLink's release key; its SHA-256 is in the [README](../README.md#install).
+**Phone.** Download `omnilink.apk` from the nightly release on the phone and open it; Android asks once to allow installing apps from your browser. The APK is signed with OmniLink's release key; its SHA-256 is in the [README](../README.md#3-the-phone).
 
 ## 2. Pair
 
@@ -44,7 +44,7 @@ Nothing that shares your data is on by default. On the phone, **Plugins** lists 
 | Find my phone | Rings the phone at full volume, even on silent | Bar popup, Super+Ctrl+Alt+P, `omnilinkd ring` |
 | Remote input | The phone as a touchpad or presentation remote. **Allow it on the computer** (desktop app, the phone's page); never while the computer is locked | Phone: the computer's page |
 | AI agents | Your computer's AI agent usage, and tasks for its agent. Agent tasks must be **allowed on the computer**, and each one waits for you to choose **Run** there: the agent then works without asking | Phone: share text to **Ask agent on computer**, or the plugin page |
-| Webcam, Microphone, Screen mirroring | The phone's camera, microphone or screen on the computer. Started only on the phone, shown in a notification with Stop | The webcam needs the v4l2loopback module once (README, "Webcam") |
+| Webcam, Microphone, Screen mirroring | The phone's camera, microphone or screen on the computer. Started only on the phone, shown in a notification with Stop | The webcam needs the v4l2loopback module once ([README](../README.md#optional-the-phone-as-a-webcam)) |
 
 On the phone's home screen, **quick actions** are tiles you arrange: tap **edit**, hold and drag to move, tap a tile to resize or remove it.
 
@@ -52,7 +52,7 @@ The phone app takes the computer's Omarchy theme while connected (Settings, **Ma
 
 ## 4. Troubleshooting
 
-- **The computer is not under Nearby.** Both must be on the same network, and guest or office networks often block discovery: use **Scan QR code** or **Connect by address**. Check the firewall (`sudo ufw allow 47821/tcp`).
+- **The computer is not under Nearby.** Both must be on the same network, and guest or office networks often block discovery: use **Scan QR code** or **Connect by address**. Most often it is the firewall: `sudo ufw allow 47821/tcp`.
 - **"Not connected" after it worked.** Is the service running? `systemctl --user status omnilink`; its log: `journalctl --user -u omnilink`. If the computer changed networks, the phone finds it again within a minute.
 - **The phone disconnects in the background.** Some phone makers stop background apps. In Android's settings, set OmniLink's battery use to **Unrestricted**.
 - **Notifications do not arrive.** The plugin needs notification access (Android settings, Notifications, Device & app notifications, OmniLink), and the app may be in your exclusions.
