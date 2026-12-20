@@ -48,6 +48,24 @@ Add yours to the plan's backlog as `candidate` in a PR, or open an issue.
 
 ## Install
 
+**pacman repository** (Arch, Omarchy). OmniLink's own signed repository `[omnilink]` gets a new `omnilink-git` with every nightly and every release. Set it up once:
+
+```bash
+curl -fsSL https://slixx2000.github.io/OmniLink/omnilink.asc -o /tmp/omnilink.asc
+sudo pacman-key --add /tmp/omnilink.asc
+sudo pacman-key --lsign-key 70E8054A1878C2A4E85E44C5435D2010A3A2CD05   # OmniLink's packaging key
+sudo tee -a /etc/pacman.conf <<'EOF'
+
+[omnilink]
+SigLevel = Required DatabaseRequired
+Server = https://slixx2000.github.io/OmniLink/$arch
+EOF
+sudo pacman -Syu omnilink-git
+omnilink-setup
+```
+
+Before adding the key, `gpg --show-keys /tmp/omnilink.asc` should show the fingerprint `70E8054A1878C2A4E85E44C5435D2010A3A2CD05`, the same as in this README. Updates then come with every `sudo pacman -Syu`; restart the daemon afterwards with `systemctl --user restart omnilink`. The five newest packages stay in the repository, so `sudo pacman -U https://slixx2000.github.io/OmniLink/x86_64/<file>` can go back one. To remove it all: `omnilink-setup --remove`, `sudo pacman -R omnilink-git`, delete the `[omnilink]` block from `/etc/pacman.conf`, and `sudo pacman-key --delete 70E8054A1878C2A4E85E44C5435D2010A3A2CD05`.
+
 **AUR** (once published): `yay -S omnilink-bin` (the nightly, prebuilt) or `yay -S omnilink-git` (builds `main`), then `omnilink-setup` as below.
 
 **Arch package.** The nightly release also has `omnilink-git-*.pkg.tar.zst`, or build it from a checkout with `cd packages/arch && makepkg -si` (it builds the committed `HEAD`). Then, as your user, `omnilink-setup`: it starts the daemon (the systemd user service) and, on Omarchy, adds the bar widget, the Phone menu and the keybindings. To uninstall, run `omnilink-setup --remove` first, then `sudo pacman -R omnilink-git`; paired phones stay in `~/.local/share/omnilink` until you delete it.
