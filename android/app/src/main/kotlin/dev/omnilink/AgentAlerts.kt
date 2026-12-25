@@ -62,6 +62,8 @@ import kotlinx.coroutines.flow.update
 private const val BLOCKED_CHANNEL = "agent-blocked"
 private const val FINISHED_CHANNEL = "agent-finished"
 private const val EXTRA_ALERT = "dev.omnilink.ALERT"
+/** The group of all agent alerts, and the tag of its summary; a single alert's tag starts with "agent:". */
+private const val GROUP = "agents"
 
 /** A computer's latest AgentStates and when it arrived ([SystemClock.elapsedRealtime]). */
 data class AgentList(val agents: List<AgentStatus>, val at: Long)
@@ -99,14 +101,13 @@ fun alerting(agents: List<AgentStatus>, seen: Set<String>, settings: AlertSettin
     )
 }
 
-/** "Claude is blocked · omnilink", "Claude finished · omnilink · 12m". Finished, never succeeded. */
-fun alertTitle(agent: AgentStatus): String {
+/** "Claude is blocked" over "omnilink", "Claude finished" over "omnilink · 12m". Finished, never succeeded. */
+// Two lines: Android cuts a long title, and the project is what tells two agents apart.
+fun alertText(agent: AgentStatus): Pair<String, String> {
     val blocked = agent.state == AgentState.AGENT_STATE_BLOCKED
-    return listOf(
-        if (blocked) "${agent.name} is blocked" else "${agent.name} finished",
-        agent.project,
-        if (blocked || agent.ranSeconds == 0L) "" else span(agent.ranSeconds),
-    ).filter { it.isNotEmpty() }.joinToString(" · ")
+    val ran = if (blocked || agent.ranSeconds == 0L) "" else span(agent.ranSeconds)
+    return (if (blocked) "${agent.name} is blocked" else "${agent.name} finished") to
+        listOf(agent.project, ran).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
 /** "45s", "12m", "1h 4m", "2d 3h". */
@@ -193,7 +194,7 @@ class AgentAlerts(private val app: OmniLinkApp) {
     fun forget(deviceId: String) {
         agents.update { it - deviceId }
         prefs.edit().remove("seen:$deviceId").apply()
-        shown(deviceId).forEach { manager.cancel(it.tag, it.id) }
+        update(deviceId, emptySet(), emptyList())
     }
 
     // Two channels, so that each has its own sound, vibration and Do Not Disturb rule in Android's settings.
@@ -204,7 +205,22 @@ class AgentAlerts(private val app: OmniLinkApp) {
         ),
     )
 
-    private fun shown(deviceId: String) = manager.activeNotifications.filter { it.tag?.startsWith("agent:$deviceId:") == true }
+    /**
+     * Takes this computer's notifications off the screen but those of the [standing] alerts, then posts [new] ones
+     * by tag. Cancelled rather than replaced, also for a new alert of the same agent, so that one sounds.
+     */
+    private fun update(deviceId: String, standing: Set<String>, new: List<Pair<String, Notification>>) {
+        val shown = manager.activeNotifications.filter { it.tag?.startsWith("agent:") == true }
+        val over = shown.filter { it.tag.startsWith("agent:$deviceId:") && it.notification.extras.getString(EXTRA_ALERT) !in standing }
+        over.forEach { manager.cancel(it.tag, it.id) }
+        new.forEach { (tag, notification) -> manager.notify(tag, 0, notification) }
+        // Android would group several itself, and a tap on its group opens Home and clears them all.
+        if ((shown - over.toSet()).isEmpty() && new.isEmpty()) manager.cancel(GROUP, 0)
+        else new.firstOrNull()?.let { (_, first) ->
+            val summary = builder(first.channelId).setGroupSummary(true).build()
+            manager.notify(GROUP, 0, summary)
+        }
+    }
 
     /** Brings the notifications in line with this computer's list. From its reader loop and, for settings, the UI. */
     @Synchronized
@@ -214,29 +230,32 @@ class AgentAlerts(private val app: OmniLinkApp) {
         if (!manager.areNotificationsEnabled()) return
         val key = "seen:$deviceId"
         val next = alerting(list.agents, prefs.getStringSet(key, null).orEmpty(), settings.value)
-        // Cancelled rather than replaced, also for a new alert of the same agent, so that one sounds.
-        shown(deviceId).filter { it.notification.extras.getString(EXTRA_ALERT) !in next.standing }
-            .forEach { manager.cancel(it.tag, it.id) }
-        val computer = app.paired.value.find { it.id == deviceId }?.name.orEmpty()
-        next.post.forEach { manager.notify("agent:$deviceId:${it.id}", 0, notification(it, computer)) }
+        // Which computer matters only with several.
+        val computer = app.paired.value.takeIf { it.size > 1 }?.find { it.id == deviceId }?.name
+        update(deviceId, next.standing, next.post.map { "agent:$deviceId:${it.id}" to notification(it, computer) })
         prefs.edit().putStringSet(key, next.seen).apply()
     }
 
-    private fun notification(agent: AgentStatus, computer: String): Notification {
-        val blocked = agent.state == AgentState.AGENT_STATE_BLOCKED
-        return Notification.Builder(app, if (blocked) BLOCKED_CHANNEL else FINISHED_CHANNEL)
-            .setSmallIcon(R.drawable.ic_agent_alerts)
-            .setContentTitle(alertTitle(agent))
-            .setContentText(computer)
+    private fun builder(channel: String) = Notification.Builder(app, channel)
+        .setSmallIcon(R.drawable.ic_agent_alerts)
+        .setGroup(GROUP)
+        .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+        .setContentIntent(
+            PendingIntent.getActivity(
+                // Its own request code: the widgets' intents differ only in extras, which do not tell them apart.
+                app, R.drawable.ic_agent_alerts, pluginIntent(app, Plugin.ALERTS), PendingIntent.FLAG_IMMUTABLE,
+            ),
+        )
+
+    private fun notification(agent: AgentStatus, computer: String?): Notification {
+        val (title, text) = alertText(agent)
+        return builder(if (agent.state == AgentState.AGENT_STATE_BLOCKED) BLOCKED_CHANNEL else FINISHED_CHANNEL)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSubText(computer)
             // When it happened, which after a reconnect is not now.
             .setWhen(System.currentTimeMillis() - agent.stateSeconds * 1000)
             .setShowWhen(true)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    // Its own request code: the widgets' intents differ only in extras, which do not tell them apart.
-                    app, R.drawable.ic_agent_alerts, pluginIntent(app, Plugin.ALERTS), PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
             .setAutoCancel(true)
             .addExtras(Bundle().apply { putString(EXTRA_ALERT, agent.alertId) })
             .build()
@@ -323,7 +342,7 @@ fun AgentAlertSettings(app: OmniLinkApp) {
                 SegmentedButton(
                     selected = settings.minRunSeconds == seconds,
                     onClick = { app.agentAlerts.set(settings.copy(minRunSeconds = seconds)) },
-                    shape = SegmentedButtonDefaults.itemShape(i, choices.size),
+                    shape = SegmentedButtonDefaults.itemShape(i, choices.size, MaterialTheme.shapes.small),
                 ) { Text(if (seconds == 0L) "any" else span(seconds), maxLines = 1) }
             }
         }

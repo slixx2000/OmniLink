@@ -96,10 +96,10 @@ class AgentAlertsTest {
 
     @Test
     fun texts() {
-        assertEquals("Claude is blocked · omnilink", alertTitle(agent("omnilink", AGENT_STATE_BLOCKED, "a")))
-        assertEquals("Claude finished · omnilink · 12m", alertTitle(agent("omnilink", AGENT_STATE_DONE, "a", 720)))
-        assertEquals("Claude finished · omnilink", alertTitle(agent("omnilink", AGENT_STATE_IDLE, "a")))
-        assertEquals("Claude is blocked", alertTitle(agent("", AGENT_STATE_BLOCKED, "a")))
+        assertEquals("Claude is blocked" to "omnilink", alertText(agent("omnilink", AGENT_STATE_BLOCKED, "a")))
+        assertEquals("Claude finished" to "omnilink · 12m", alertText(agent("omnilink", AGENT_STATE_DONE, "a", 720)))
+        assertEquals("Claude finished" to "omnilink", alertText(agent("omnilink", AGENT_STATE_IDLE, "a")))
+        assertEquals("Claude is blocked" to "", alertText(agent("", AGENT_STATE_BLOCKED, "a")))
         assertEquals(
             listOf("45s", "1m", "59m", "1h", "1h 4m", "1d", "2d 3h"),
             listOf(45L, 60, 3599, 3600, 3840, 86400, 183600).map(::span),

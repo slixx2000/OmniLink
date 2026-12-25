@@ -44,6 +44,7 @@ Nothing that shares your data is on by default. On the phone, **Plugins** lists 
 | Find my phone | Rings the phone at full volume, even on silent | Bar popup, Super+Ctrl+Alt+P, `omnilinkd ring` |
 | Remote input | The phone as a touchpad or presentation remote. **Allow it on the computer** (desktop app, the phone's page); never while the computer is locked | Phone: the computer's page |
 | AI agents | Your computer's AI agent usage, and tasks for its agent. Agent tasks must be **allowed on the computer**, and each one waits for you to choose **Run** there: the agent then works without asking | Phone: share text to **Ask agent on computer**, or the plugin page |
+| Agent alerts | A notification when a coding agent running in Herdr on your computer is blocked, or has finished a run of a minute or more. Finished means it stopped, not that it succeeded | Phone: Plugins, **Agent alerts**, turn it on for the computer; mute projects there |
 | Webcam, Microphone, Screen mirroring | The phone's camera, microphone or screen on the computer. Started only on the phone, shown in a notification with Stop | The webcam needs the v4l2loopback module once ([README](../README.md#optional-the-phone-as-a-webcam)) |
 
 On the phone's home screen, **quick actions** are tiles you arrange: tap **edit**, hold and drag to move, tap a tile to resize or remove it.
