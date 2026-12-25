@@ -7,6 +7,7 @@
 //! fingerprint up in the registry of paired devices.
 
 pub mod agents;
+pub mod alerts;
 pub mod battery;
 pub mod capture;
 pub mod client;
@@ -17,6 +18,7 @@ pub mod discovery;
 pub mod files;
 pub mod find;
 pub mod gestures;
+pub mod herdr;
 pub mod identity;
 pub mod input;
 pub mod link;

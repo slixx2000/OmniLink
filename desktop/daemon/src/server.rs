@@ -1,5 +1,5 @@
 use crate::{
-    agents, battery, capture, clipboard, computer, device_info, files,
+    agents, alerts, battery, capture, clipboard, computer, device_info, files,
     identity::{Identity, fingerprint},
     input, link, media, notifications,
     pairing::{self, Prompt},
@@ -162,6 +162,7 @@ pub struct Daemon {
     pub input: input::RemoteInput,
     pub gestures: crate::gestures::Gestures,
     pub agents: agents::Agents,
+    pub alerts: alerts::Alerts,
     pub computer: computer::Computer,
     pub tasks: tasks::Tasks,
     pub captures: capture::Captures,
@@ -194,6 +195,7 @@ impl Daemon {
             input: input::RemoteInput::default(),
             gestures: crate::gestures::Gestures::default(),
             agents: agents::Agents::default(),
+            alerts: alerts::Alerts::default(),
             computer: computer::Computer::default(),
             tasks: tasks::Tasks::default(),
             captures: capture::Captures::default(),
@@ -216,6 +218,17 @@ impl Daemon {
     /// Omarchy's directory every `agents::POLL` (tests).
     pub fn with_agents(mut self, dir: PathBuf, poll: Duration) -> Self {
         (self.agents.dir, self.agents.poll) = (dir, poll);
+        self
+    }
+
+    /// Watches `sources` for agent alerts instead of the real Herdr, with
+    /// `settle` in place of `alerts::SETTLE` (tests).
+    pub fn with_alerts(
+        mut self,
+        sources: Vec<Arc<dyn alerts::AgentSource>>,
+        settle: Duration,
+    ) -> Self {
+        (self.alerts.sources, self.alerts.settle) = (sources, settle);
         self
     }
 
@@ -429,6 +442,7 @@ impl Daemon {
         media::forget(self, device_id);
         input::forget(self, device_id);
         agents::forget(self, device_id);
+        alerts::forget(self, device_id);
         computer::forget(self, device_id);
         tasks::forget(self, device_id);
         workspaces::forget(self, device_id);
@@ -449,6 +463,7 @@ impl Daemon {
         clipboard::forget(self, device_id);
         media::restart(self, device_id);
         agents::forget(self, device_id);
+        alerts::away(self, device_id);
         computer::forget(self, device_id);
         tasks::restart(self, device_id);
         workspaces::forget(self, device_id);
@@ -499,6 +514,7 @@ impl Daemon {
             media::forget(self, device_id);
             input::forget(self, device_id);
             agents::forget(self, device_id);
+            alerts::away(self, device_id);
             computer::forget(self, device_id);
             tasks::forget(self, device_id);
             workspaces::forget(self, device_id);
@@ -894,6 +910,10 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::AgentUsageSync::full_name() {
         agents::sync(daemon, peer_id, wire::unpack(envelope)?).await;
+        return Ok(true);
+    }
+    if kind == v1::AgentAlertsSync::full_name() {
+        alerts::sync(daemon, peer_id, wire::unpack(envelope)?).await;
         return Ok(true);
     }
     if kind == v1::ComputerStatusSync::full_name() {
