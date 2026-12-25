@@ -87,6 +87,7 @@ class OmniLinkApp : Application() {
     val agents = Agents(this)
     val computer = Computer(this)
     val agentTasks = AgentTasks(this)
+    val agentAlerts = AgentAlerts(this)
 
     // The key store is slow on first use; only ever touched off the main thread.
     private val identity: Identity by lazy { loadIdentity() }
@@ -290,10 +291,17 @@ class OmniLinkApp : Application() {
         if (!enabled) agents.forget(deviceId)
     }
 
+    fun setAgentAlerts(deviceId: String, enabled: Boolean) {
+        trust.setAgentAlerts(deviceId, enabled)
+        paired.value = trust.list()
+        if (!enabled) agentAlerts.forget(deviceId)
+    }
+
     fun forget(deviceId: String) {
         notifications.forget(deviceId)
         agents.forget(deviceId)
         agentTasks.forget(deviceId)
+        agentAlerts.forget(deviceId)
         computer.forget(deviceId)
         media.forget(deviceId)
         find.forget(deviceId)

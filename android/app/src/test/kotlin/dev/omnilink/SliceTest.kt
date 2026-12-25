@@ -109,6 +109,8 @@ class SliceTest {
             .apply {
                 environment()["XDG_DATA_HOME"] = dataDir.path
                 environment()["XDG_STATE_HOME"] = dataDir.path // agent usage records (4.6)
+                environment()["XDG_CONFIG_HOME"] = dataDir.path // gestures.conf, and the user's real Herdr (4.13)
+                environment().keys.removeAll { it.startsWith("HERDR_") }
                 // Keep the test daemon off the user's real session bus.
                 environment()["DBUS_SESSION_BUS_ADDRESS"] = bus
                 environment()["XDG_DOWNLOAD_DIR"] = downloads.path
