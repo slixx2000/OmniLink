@@ -84,7 +84,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo build -p omnilinkd
         working-directory: desktop
-      - run: ./gradlew testDebugUnitTest assembleDebug
+      - run: ./gradlew testDebugUnitTest assembleDebug lintDebug
 
   app:
     needs: changes

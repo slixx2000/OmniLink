@@ -281,9 +281,12 @@ data class PostedAction(val index: Int, val title: String, val reply: Boolean, v
 fun StatusBarNotification.toPosted(): Posted {
     val n = notification
     val extras = n.extras
+    // Android 10 has no public way to read the messages; the notification's plain text stands in for them there.
     @Suppress("DEPRECATION")
-    val last = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        ?.let { Notification.MessagingStyle.Message.getMessagesFromBundleArray(it).lastOrNull() }
+    val last = if (Build.VERSION.SDK_INT >= 30) {
+        extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            ?.let { Notification.MessagingStyle.Message.getMessagesFromBundleArray(it).lastOrNull() }
+    } else null
     val text = last?.text ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT)
     val title = extras.getCharSequence(Notification.EXTRA_TITLE) ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
     return Posted(

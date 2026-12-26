@@ -26,7 +26,7 @@ cargo run -p omnilinkd
 
 # Android
 cd android
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleDebug lintDebug
 ```
 
 The Android tests include `SliceTest`, which drives the real daemon binary; build the desktop side first or those tests skip themselves.
