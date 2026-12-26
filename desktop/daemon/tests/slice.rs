@@ -1716,6 +1716,76 @@ async fn what_the_user_does_with_a_card_reaches_the_phone() {
 }
 
 #[tokio::test]
+async fn notifications_from_a_locked_screen_show_in_full_after_unlocking() {
+    let fake = Arc::new(FakeDesktop::default());
+    let window = Duration::from_secs(30);
+    let Some(mut desktop) = NotifyingDesktop::start_with(window, fake.clone()).await else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let emitter = desktop.emitter.clone();
+    let max = omnilinkd::notifications::MAX_HELD;
+
+    fake.lock(true);
+    let mut ids = Vec::new();
+    for i in 0..max + 2 {
+        let mut message = notification(&format!("k{i}"), &format!("Ann {i}"), "hi");
+        message.actions = vec![action(1, "Mark as read")];
+        phone.send(&message).await;
+        let card = desktop.next_notification().await;
+        assert_eq!(
+            (&*card.summary, &*card.body),
+            ("Chat: new notification", "")
+        );
+        ids.push(card.id);
+    }
+    // An update while locked counts as the newest; one read on the phone is
+    // not shown again. The card of another expires, which loses nothing.
+    phone.send(&notification("k5", "Ann 5", "edited")).await;
+    assert_eq!(desktop.next_notification().await.body, "");
+    phone
+        .send(&v1::NotificationDismissed { key: "k6".into() })
+        .await;
+    assert!(matches!(desktop.next_call().await, Call::Close(id) if id == ids[6]));
+    FakeNotifications::notification_closed(&emitter, ids[7], 1)
+        .await
+        .unwrap();
+    // Still locked after a look at the lock: nothing.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(desktop.calls.try_recv().is_err());
+
+    fake.lock(false);
+    let mut shown = Vec::new();
+    for _ in 0..max - 1 {
+        let card = desktop.next_notification().await;
+        // In place of its card, unless that has expired.
+        let i: usize = card.summary["Ann ".len()..].parse().unwrap();
+        assert_eq!(card.replaces, if i == 7 { 0 } else { ids[i] });
+        if i != 5 {
+            assert_eq!(card.actions, ["a1", "Mark as read"]);
+        }
+        shown.push((i, card.body));
+    }
+    let mut expected: Vec<_> = [2, 3, 4, 7, 8, 9, 10, 11]
+        .map(|i| (i, "hi".to_string()))
+        .into();
+    expected.push((5, "edited".into()));
+    assert_eq!(shown, expected);
+
+    // Once each, and nothing held outlives the session.
+    fake.lock(true);
+    phone.send(&notification("gone", "Ann", "hi")).await;
+    let gone = desktop.next_notification().await;
+    drop(phone);
+    while !matches!(desktop.next_call().await, Call::Close(id) if id == gone.id) {}
+    fake.lock(false);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    while let Ok(call) = desktop.calls.try_recv() {
+        assert!(matches!(call, Call::Close(_)), "{call:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_typed_reply_reaches_the_phone_or_the_user_hears_why_not() {
     let fake = Arc::new(FakeDesktop::default());
     let window = Duration::from_secs(30);

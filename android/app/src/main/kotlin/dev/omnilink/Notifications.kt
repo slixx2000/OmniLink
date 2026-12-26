@@ -157,8 +157,10 @@ class Notifications(private val app: OmniLinkApp) {
         val service = listener ?: return
         val keys = relayed.takeMissed(deviceId)
         if (keys.isEmpty() || !enabled(deviceId)) return
-        val showing = service.getActiveNotifications(keys.toTypedArray()).orEmpty().map { it.toPosted() }
-        worthCatchingUp(showing, app.packageName, excluded.value).forEach { send(it, listOf(deviceId)) }
+        // Null or an exception while Android is unbinding the listener: they are for the next session then.
+        val active = runCatching { service.getActiveNotifications(keys.toTypedArray()) }.getOrNull()
+            ?: return keys.forEach { relayed.missed(deviceId, it) }
+        worthCatchingUp(active.map { it.toPosted() }, app.packageName, excluded.value).forEach { send(it, listOf(deviceId)) }
     }
 
     private suspend fun send(n: Posted, targets: List<String>) {
