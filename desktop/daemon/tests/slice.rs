@@ -1772,17 +1772,49 @@ async fn notifications_from_a_locked_screen_show_in_full_after_unlocking() {
     expected.push((5, "edited".into()));
     assert_eq!(shown, expected);
 
-    // Once each, and nothing held outlives the session.
-    fake.lock(true);
-    phone.send(&notification("gone", "Ann", "hi")).await;
-    let gone = desktop.next_notification().await;
-    drop(phone);
-    while !matches!(desktop.next_call().await, Call::Close(id) if id == gone.id) {}
+    // The phone's connection drops, and the screen is unlocked before it is
+    // back: held until then, without what was read on the phone meanwhile.
+    let get_ready = async |phone: &mut Phone, desktop: &mut NotifyingDesktop| {
+        fake.lock(true);
+        phone.send(&notification("read", "Ann", "read")).await;
+        phone.send(&notification("kept", "Ann", "kept")).await;
+        desktop.next_notification().await;
+        let last = desktop.next_notification().await.id;
+        phone.conn = Connection::connect(&phone.identity, "phone", desktop.addr)
+            .await
+            .unwrap();
+        // All cards are closed with the session, in any order.
+        while !matches!(desktop.next_call().await, Call::Close(id) if id == last) {}
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while desktop.calls.try_recv().is_ok() {}
+    };
+    let quiet = async |desktop: &mut NotifyingDesktop| {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        while let Ok(call) = desktop.calls.try_recv() {
+            assert!(matches!(call, Call::Close(_)), "{call:?}");
+        }
+    };
+    get_ready(&mut phone, &mut desktop).await;
+    phone.reconnect(desktop.addr).await;
+    phone
+        .send(&v1::NotificationDismissed { key: "read".into() })
+        .await;
     fake.lock(false);
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    while let Ok(call) = desktop.calls.try_recv() {
-        assert!(matches!(call, Call::Close(_)), "{call:?}");
-    }
+    let kept = desktop.next_notification().await;
+    assert_eq!((kept.replaces, &*kept.body), (0, "kept"));
+    // Once.
+    quiet(&mut desktop).await;
+
+    get_ready(&mut phone, &mut desktop).await;
+    fake.lock(false);
+    quiet(&mut desktop).await;
+    // Unpaired, then paired anew: nothing of before.
+    desktop.daemon.unpair(&phone.id).unwrap();
+    quiet(&mut desktop).await;
+    let registry = &desktop.daemon.registry;
+    registry.trust(&phone.id, "phone").unwrap();
+    phone.reconnect(desktop.addr).await;
+    quiet(&mut desktop).await;
 }
 
 #[tokio::test]

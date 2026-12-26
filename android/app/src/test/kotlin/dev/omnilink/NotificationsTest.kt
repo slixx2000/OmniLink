@@ -168,8 +168,13 @@ class NotificationsTest {
         relayed.sent("d1", "b", emptySet())
         assertEquals(setOf("a"), relayed.takeMissed("d1"))
         assertEquals(emptySet<String>(), relayed.takeMissed("d1"))
+        relayed.gone("d1", "b")
+        relayed.gone("d2", "b")
+        assertEquals(setOf("b"), relayed.takeGone("d1"))
+        assertEquals(emptySet<String>(), relayed.takeGone("d1"))
         relayed.forget("d2")
         assertEquals(emptySet<String>(), relayed.takeMissed("d2"))
+        assertEquals(emptySet<String>(), relayed.takeGone("d2"))
 
         // Still showing: the newest few that may go, oldest first.
         val showing = (1L..MAX_MISSED + 2L).map { chat.copy(key = "$it", postTime = it) }.shuffled()

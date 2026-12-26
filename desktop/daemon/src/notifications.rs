@@ -147,24 +147,33 @@ pub fn attach(daemon: &Arc<Daemon>, bus: zbus::Connection) {
     }
 }
 
-/// Posts what is held, with its content, once the screen is unlocked.
+/// Posts what is held, with its content, once the screen is unlocked and its
+/// phone is connected: connections drop, above all as a phone comes home, and
+/// on the next one the phone says what was read there meanwhile.
 async fn reveal(daemon: Arc<Daemon>) {
     let state = &daemon.notifications;
     loop {
         state.wake.notified().await;
         while !state.held.lock().unwrap().is_empty() {
+            // An unpaired phone's go, also after `omnilinkd unpair`.
+            if let Ok(paired) = daemon.registry.list() {
+                let mut held = state.held.lock().unwrap();
+                held.retain(|(id, _)| paired.contains_key(id));
+            }
             let posting = state.posting.lock().await;
-            // Asked before each one: the user may lock again.
-            if daemon.desktop.locked().await {
+            let next = || {
+                let connected = daemon.connected();
+                let held = state.held.lock().unwrap();
+                held.iter().position(|(id, _)| connected.contains_key(id))
+            };
+            // The lock is asked before each one: the user may lock again.
+            if next().is_none() || daemon.desktop.locked().await {
                 drop(posting);
                 tokio::time::sleep(UNLOCK_POLL).await;
                 continue;
             }
-            let next = {
-                let mut held = state.held.lock().unwrap();
-                (!held.is_empty()).then(|| held.remove(0))
-            };
-            let Some((device, message)) = next else { break };
+            let Some(index) = next() else { continue };
+            let (device, message) = state.held.lock().unwrap().remove(index);
             if let Err(error) = post(&daemon, &device, message, false).await {
                 warn!(peer = %device, "held notification not shown: {error:#}");
             }
@@ -278,12 +287,10 @@ pub async fn dismissed(
 }
 
 /// The device's session ended: its cards are closed, as their buttons and
-/// dismissals could no longer reach it. What is held goes too: the phone can
-/// no longer say what was read there meanwhile.
+/// dismissals could no longer reach it. What is held stays, for `reveal`.
 pub fn forget(daemon: &Daemon, device_id: &str) {
     let state = &daemon.notifications;
     state.rate.lock().unwrap().remove(device_id);
-    state.held.lock().unwrap().retain(|(id, _)| id != device_id);
     let mut ids = Vec::new();
     state.cards.lock().unwrap().retain(|id, card| {
         let ours = card.device == device_id;

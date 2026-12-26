@@ -16,7 +16,6 @@ import android.util.Log
 import com.google.protobuf.ByteString
 import dev.omnilink.net.Handler
 import dev.omnilink.net.Link
-import dev.omnilink.net.LinkState
 import dev.omnilink.net.Types
 import dev.omnilink.protocol.v1.NotificationActionInvoked
 import dev.omnilink.protocol.v1.NotificationDismissed
@@ -152,8 +151,9 @@ class Notifications(private val app: OmniLinkApp) {
         if (targets.isNotEmpty()) send(n, targets)
     }
 
-    /** Sends [deviceId] what it missed, as it is now; what is gone from the phone needs no telling. */
+    /** Tells [deviceId] what is gone since, then sends what it missed, as it is now. */
     private suspend fun catchUp(deviceId: String) {
+        relayed.takeGone(deviceId).forEach { dismissed(deviceId, it) }
         val service = listener ?: return
         val keys = relayed.takeMissed(deviceId)
         if (keys.isEmpty() || !enabled(deviceId)) return
@@ -180,20 +180,17 @@ class Notifications(private val app: OmniLinkApp) {
     private suspend fun dismiss(key: String) {
         val to = relayed.removed(key).toSet()
         if (to.isEmpty()) return
-        val message = notificationDismissed { this.key = key }
-        for (id in targets().filter { it in to }) {
-            try {
-                links[id]?.send(Types.NOTIFICATION_DISMISSED, message)
-            } catch (e: IOException) {
-                Log.w("OmniLink", "dismissal to $id failed", e)
-            }
-        }
+        app.paired.value.filter { it.notificationSync && it.id in to }.forEach { dismissed(it.id, key) }
     }
 
-    /** Connected desktops with the feature on. */
-    private fun targets(): List<String> {
-        val states = app.linkStates.value
-        return app.paired.value.filter { it.notificationSync && states[it.id] is LinkState.Connected }.map { it.id }
+    private suspend fun dismissed(deviceId: String, key: String) {
+        try {
+            links[deviceId]?.send(Types.NOTIFICATION_DISMISSED, notificationDismissed { this.key = key })
+                ?: throw IOException("Not connected")
+        } catch (e: IOException) {
+            // Its card there closed with the session, but one posted while its screen was locked is kept.
+            relayed.gone(deviceId, key)
+        }
     }
 
     /** The action as it is on the phone now; null once the notification is gone. */
@@ -390,12 +387,13 @@ fun phoneNotification(n: Posted, appName: String, icon: ByteString): PhoneNotifi
  * What was sent where: drops repeats of a key's content within [windowMs]
  * (apps re-post unchanged notifications in bursts), and remembers which keys
  * and action indexes each desktop was sent, the only ones it may act on, and
- * which keys it missed.
+ * which keys it missed or was not told are gone.
  */
 class Relayed(private val windowMs: Long = COALESCE_MS, private val clock: () -> Long = System::currentTimeMillis) {
     private val last = HashMap<String, Pair<Posted, Long>>()
     private val sent = HashMap<String, HashMap<String, Set<Int>>>()
     private val missed = HashMap<String, HashSet<String>>()
+    private val gone = HashMap<String, HashSet<String>>()
 
     /** False if [n] repeats the content last let through for its key less than [windowMs] ago. */
     @Synchronized
@@ -424,6 +422,16 @@ class Relayed(private val windowMs: Long = COALESCE_MS, private val clock: () ->
     @Synchronized
     fun takeMissed(deviceId: String): Set<String> = missed.remove(deviceId).orEmpty()
 
+    /** [key], sent to [deviceId] before, went away, and [deviceId] could not be told. */
+    @Synchronized
+    fun gone(deviceId: String, key: String) {
+        gone.getOrPut(deviceId, ::HashSet) += key
+    }
+
+    /** What went away without [deviceId] being told, since the last call. */
+    @Synchronized
+    fun takeGone(deviceId: String): Set<String> = gone.remove(deviceId).orEmpty()
+
     /** Forgets [key]; returns the desktops it had been sent to. */
     @Synchronized
     fun removed(key: String): List<String> {
@@ -442,6 +450,7 @@ class Relayed(private val windowMs: Long = COALESCE_MS, private val clock: () ->
     fun forget(deviceId: String) {
         sent.remove(deviceId)
         missed.remove(deviceId)
+        gone.remove(deviceId)
     }
 }
 
