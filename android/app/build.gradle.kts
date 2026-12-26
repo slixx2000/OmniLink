@@ -43,6 +43,11 @@ android {
         compose = true
     }
 
+    lint {
+        // Only calls newer than minSdk: the one finding that crashes on a phone we do not have here.
+        checkOnly += "NewApi"
+    }
+
     sourceSets.named("main") {
         // The shared schemas are the source of truth; nothing generated is committed.
         // The protobuf plugin adds `proto` as an extension with no Kotlin DSL accessor.

@@ -8,7 +8,7 @@
 
 ## Checklist
 
-- [ ] CI is green (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `./gradlew testDebugUnitTest assembleDebug`, `desktop/app/bin/test`)
+- [ ] CI is green (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `./gradlew testDebugUnitTest assembleDebug lintDebug`, `desktop/app/bin/test`)
 - [ ] Wire change: `.proto` updated (no reused or renumbered fields), `docs/protocol.md` updated, `Types` constant added in `Wire.kt`
 - [ ] Feature: a logic test on each side it touches, run end to end on a real phone including its failure case, behind a per-device switch where section 5 of the plan asks for one
 - [ ] `docs/project-plan.md` status column, `README.md` and `CLAUDE.md` updated where they describe what changed

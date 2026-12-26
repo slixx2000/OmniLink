@@ -35,7 +35,7 @@ bin/build                                   # -> build/omnilink
 bin/test                                    # Qt Test binary on a private session bus (dbus-run-session), offscreen
 
 # android/
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleDebug lintDebug
 ./gradlew testDebugUnitTest --tests 'dev.omnilink.SliceTest'   # a single test class
 `````
 

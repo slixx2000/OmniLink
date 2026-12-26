@@ -128,6 +128,9 @@ fun discover(context: Context): Flow<Map<String, Found>> = callbackFlow {
     val nsd = context.getSystemService(NsdManager::class.java)
     val byServiceName = mutableMapOf<String, Found>()
     val followed = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
+    fun unfollow(callback: NsdManager.ServiceInfoCallback) {
+        if (Build.VERSION.SDK_INT >= 34) runCatching { nsd.unregisterServiceInfoCallback(callback) }
+    }
     fun publish() = trySend(synchronized(byServiceName) { byServiceName.values.associateBy { it.id } })
     fun found(info: NsdServiceInfo, host: String?) {
         val id = info.attributes["id"]?.decodeToString() ?: return
@@ -165,7 +168,7 @@ fun discover(context: Context): Flow<Map<String, Found>> = callbackFlow {
         }
 
         override fun onServiceLost(service: NsdServiceInfo) {
-            synchronized(followed) { followed.remove(service.serviceName) }?.let { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+            synchronized(followed) { followed.remove(service.serviceName) }?.let(::unfollow)
             lost(service.serviceName)
         }
 
@@ -180,6 +183,6 @@ fun discover(context: Context): Flow<Map<String, Found>> = callbackFlow {
     awaitClose {
         runCatching { nsd.stopServiceDiscovery(listener) }
         synchronized(followed) { followed.values.toList().also { followed.clear() } }
-            .forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
+            .forEach(::unfollow)
     }
 }
