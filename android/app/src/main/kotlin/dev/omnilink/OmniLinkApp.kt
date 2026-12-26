@@ -5,6 +5,9 @@ import dev.omnilink.ui.Palette
 import dev.omnilink.ui.palette
 import android.app.Application
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.InetAddresses
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import dev.omnilink.net.Identity
@@ -20,7 +23,9 @@ import dev.omnilink.protocol.v1.DeviceType
 import dev.omnilink.protocol.v1.Revoke
 import dev.omnilink.protocol.v1.deviceInfo
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -310,5 +315,35 @@ class OmniLinkApp : Application() {
         discovered.value[deviceId]?.let { InetSocketAddress.createUnresolved(it.host, it.port) }
             ?: trust.address(deviceId)
 
-    fun newLink(deviceId: String) = Link(deviceId, identity, own, trust) { currentAddress(deviceId) }
+    fun newLink(deviceId: String) = Link(deviceId, identity, own, trust) { currentAddress(deviceId)?.takeIf { reachable(it.hostString) } }
+
+    /** False if an attempt would only wake the mobile radio; see [elsewhere]. */
+    private fun reachable(host: String): Boolean {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val active = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return true
+        // A VPN over mobile data has both transports, and may lead to the computer.
+        val mobile = active.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !active.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        if (!mobile || !InetAddresses.isNumericAddress(host)) return true
+        // Includes the phone's own hotspot, which is not among Android's networks.
+        val own = runCatching { NetworkInterface.getNetworkInterfaces().toList().flatMap { it.interfaceAddresses } }.getOrNull() ?: return true
+        return !elsewhere(InetAddresses.parseNumericAddress(host), own.map { it.address to it.networkPrefixLength.toInt() })
+    }
+}
+
+/**
+ * Whether [target] is a private address outside all of this phone's [own] networks (address, prefix length). On
+ * mobile data alone no such computer can answer, and each attempt wakes the radio for nothing.
+ */
+// ponytail: a public IPv6 address of the computer counts as reachable, since from mobile data it can be.
+fun elsewhere(target: InetAddress, own: List<Pair<InetAddress, Int>>): Boolean {
+    val bytes = target.address
+    // IPv6's private range, fc00::/7, is not "site local" to Java.
+    val private = target.isSiteLocalAddress || bytes.size == 16 && bytes[0].toInt() and 0xfe == 0xfc
+    return private && own.none { (address, prefix) ->
+        val other = address.address
+        other.size == bytes.size && (0 until prefix).all { bit ->
+            val mask = 0x80 shr bit % 8
+            bytes[bit / 8].toInt() and mask == other[bit / 8].toInt() and mask
+        }
+    }
 }
