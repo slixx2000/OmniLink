@@ -75,7 +75,7 @@ On the desktop the user confirms the code in a desktop notification (`org.freede
 After pairing, or on any later connection between paired devices:
 
 1. Client → `Hello{device}`; server → `Hello{device}`. Each side checks that `device.device_id` equals the fingerprint of the certificate from the handshake.
-2. The client sends `Ping` every 10 seconds; the server answers `Pong`. The server drops a connection that is silent for 30 seconds. The client reconnects with backoff from 1 to 30 seconds.
+2. The client sends `Ping` every 10 seconds; the server answers `Pong`. A phone with its screen off sleeps and stops pinging, so after 20 seconds without a message the server sends its own `Ping` (every 20 seconds while the silence lasts), which wakes it; the client answers `Pong` (an older client answers `Error{UNSUPPORTED_MESSAGE}`, which counts as well). The server drops a connection that is silent for 90 seconds. The client reconnects with backoff from 1 to 30 seconds.
 3. After `Hello`, either side may send a message at any time, not only in answer to one. A client must therefore expect unsolicited messages between its request and the reply; replies carry the request's `message_id` in `request_id`, unsolicited messages have an empty `request_id`.
 
 A device has at most one session with the daemon: a newer connection from the same device replaces the older one, which the daemon closes.

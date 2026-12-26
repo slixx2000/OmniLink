@@ -5,6 +5,7 @@ import dev.omnilink.protocol.v1.Envelope
 import dev.omnilink.protocol.v1.Error
 import dev.omnilink.protocol.v1.ErrorCode
 import dev.omnilink.protocol.v1.Ping
+import dev.omnilink.protocol.v1.Pong
 import dev.omnilink.protocol.v1.error
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -73,6 +74,8 @@ class Session(
         }
         when (envelope.messageType) {
             Types.PONG -> pongs.trySend(Unit)
+            // The desktop checks on a quiet phone: with the screen off this phone's own pings stop (issue #78).
+            Types.PING -> send(Types.PONG, Pong.getDefaultInstance(), requestId = envelope.messageId)
             Types.REVOKE -> throw RevokedException()
             Types.ERROR -> {
                 if (Error.parseFrom(envelope.payload).code == ErrorCode.ERROR_CODE_UNAUTHORIZED) {

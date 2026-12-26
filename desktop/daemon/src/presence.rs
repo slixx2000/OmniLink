@@ -21,7 +21,8 @@ use std::{
 };
 use tracing::{info, warn};
 
-/// How long a device may be gone before the lock.
+/// How long a device may be gone before the lock. "Gone" starts when its
+/// session ends: up to `Keepalive::gone` after a phone goes out of range.
 // ponytail: one constant for every device; make it a setting if users ask.
 pub const GRACE: Duration = Duration::from_secs(60);
 

@@ -26,8 +26,8 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use tracing::{info, warn};
 
-/// A peer that sends nothing for this long is considered gone. Clients ping
-/// every `client::PING_INTERVAL`.
+/// A step of a connection (handshake, first message, a write) that takes this
+/// long has failed. Sessions are kept alive by [`Keepalive`] instead.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long pairing mode lasts when turned on over D-Bus if no device pairs.
 pub const PAIRING_WINDOW: Duration = Duration::from_secs(120);
@@ -40,6 +40,26 @@ const SEND_QUEUE: usize = 64;
 const UNTRUSTED: usize = 64;
 /// Longest peer-supplied device name kept, in characters.
 const NAME_MAX: usize = 64;
+
+/// When a session is quiet. A phone pings every `client::PING_INTERVAL` while
+/// it is awake, but with the screen off its CPU sleeps and its timers stop
+/// (issue #78). A packet from here wakes it, so the daemon pings too.
+#[derive(Clone, Copy)]
+pub struct Keepalive {
+    /// Ping a peer silent for this long, and again after as long.
+    pub ping: Duration,
+    /// A peer silent for this long is gone.
+    pub gone: Duration,
+}
+
+impl Default for Keepalive {
+    fn default() -> Self {
+        Self {
+            ping: Duration::from_secs(20),
+            gone: Duration::from_secs(90),
+        }
+    }
+}
 
 /// Asks the local user whether the pairing code matches.
 /// What a phone answered a request with: the message, or its Error's reason.
@@ -146,6 +166,7 @@ pub struct Daemon {
     pub tasks: tasks::Tasks,
     pub captures: capture::Captures,
     pub presence: presence::Presence,
+    keepalive: Keepalive,
     pub theme: crate::theme::Theme,
     pub workspaces: workspaces::Workspaces,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
@@ -177,6 +198,7 @@ impl Daemon {
             tasks: tasks::Tasks::default(),
             captures: capture::Captures::default(),
             presence: presence::Presence::default(),
+            keepalive: Keepalive::default(),
             theme: crate::theme::Theme::default(),
             workspaces: workspaces::Workspaces::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
@@ -221,6 +243,12 @@ impl Daemon {
     /// (`presence::GRACE`); tests shorten it.
     pub fn with_presence_grace(mut self, grace: Duration) -> Self {
         self.presence.grace = grace;
+        self
+    }
+
+    /// Replaces when quiet sessions are pinged and dropped (tests).
+    pub fn with_keepalive(mut self, keepalive: Keepalive) -> Self {
+        self.keepalive = keepalive;
         self
     }
 
@@ -721,12 +749,24 @@ async fn session(
 ) -> Result<()> {
     let own_id = daemon.identity.device_id.as_str();
     loop {
-        let envelope = tokio::select! {
-            read = timeout(IDLE_TIMEOUT, wire::read(reader)) => read??,
-            // Cancelling a half-read frame is fine: the connection is ending.
-            _ = &mut stop => {
-                info!(peer = %peer_id, "session ended by the daemon");
-                return Ok(());
+        let envelope = {
+            // One read for as long as the peer is quiet: starting it again
+            // after a ping would lose a half-read frame.
+            let read = timeout(daemon.keepalive.gone, wire::read(reader));
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    read = &mut read => break read.context("peer went silent")??,
+                    // Cancelling a half-read frame is fine: the connection is ending.
+                    _ = &mut stop => {
+                        info!(peer = %peer_id, "session ended by the daemon");
+                        return Ok(());
+                    }
+                    _ = tokio::time::sleep(daemon.keepalive.ping) => {
+                        // A full queue is already traffic on its way.
+                        let _ = outgoing.try_send(wire::pack(own_id, "", &v1::Ping {}));
+                    }
+                }
             }
         };
         let id = envelope.message_id.as_str();
@@ -741,6 +781,8 @@ async fn session(
         let kind = envelope.message_type.as_str();
         let answer = if kind == v1::Ping::full_name() {
             wire::pack(own_id, id, &v1::Pong {})
+        } else if kind == v1::Pong::full_name() {
+            continue; // To our Ping: having arrived was the answer.
         } else if kind == v1::Revoke::full_name() {
             daemon.unpair(peer_id)?;
             info!(peer = %peer_id, "peer revoked the pairing");

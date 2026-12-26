@@ -10,6 +10,7 @@ import dev.omnilink.protocol.v1.BatteryStatus
 import dev.omnilink.protocol.v1.Envelope
 import dev.omnilink.protocol.v1.Error
 import dev.omnilink.protocol.v1.ErrorCode
+import dev.omnilink.protocol.v1.Ping
 import dev.omnilink.protocol.v1.Pong
 import dev.omnilink.protocol.v1.Revoke
 import dev.omnilink.protocol.v1.batteryStatus
@@ -58,6 +59,12 @@ class SessionTest {
         peer.push(battery, batteryStatus { percent = 42 })
         val pushed = withTimeout(5_000) { received.receive() }
         assertEquals(42, BatteryStatus.parseFrom(pushed.payload).percent)
+
+        // The desktop's own Ping, sent when this phone has gone quiet.
+        val ping = peer.push(Types.PING, Ping.getDefaultInstance())
+        val pong = peer.next()
+        assertEquals(Types.PONG, pong.messageType)
+        assertEquals(ping.messageId, pong.requestId)
 
         // An unknown type is answered, not fatal.
         val unknown = peer.push("olp.v1.Unknown", Pong.getDefaultInstance())

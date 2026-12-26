@@ -514,6 +514,43 @@ fn device_names_are_cleaned() {
     assert_eq!(server::display_name(&"x".repeat(500)).len(), 64);
 }
 
+#[tokio::test]
+async fn a_quiet_phone_is_pinged_and_dropped_only_when_it_stays_silent() {
+    let dir = temp_dir();
+    let desktop = Arc::new(
+        Daemon::new(
+            Identity::load_or_create(&dir).unwrap(),
+            Registry::new(dir.join("devices.json")),
+            "desktop".into(),
+        )
+        .with_desktop(Arc::new(FakeDesktop::default()))
+        .with_keepalive(server::Keepalive {
+            ping: Duration::from_millis(100),
+            gone: Duration::from_millis(500),
+        }),
+    );
+    desktop.set_pairing(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let approve = approver(Arc::default(), true);
+    tokio::spawn(server::serve(desktop.clone(), listener, approve));
+    let mut phone = Phone::connect(addr).await;
+
+    // It never pings, only answers, for well over `gone`: still connected.
+    for _ in 0..10 {
+        let ping = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+        assert_eq!(ping.message_type, "olp.v1.Ping");
+        let id = &ping.message_id;
+        phone.conn.reply(id, &v1::Pong {}).await.unwrap();
+    }
+    assert!(desktop.connected().contains_key(&phone.id));
+
+    // It stops answering: a few more pings, then the connection ends.
+    let ended = async { while phone.conn.receive_envelope(&phone.registry).await.is_ok() {} };
+    timeout(Duration::from_secs(3), ended).await.unwrap();
+    assert!(!desktop.connected().contains_key(&phone.id));
+}
+
 /// A phone already paired with a fresh daemon, not yet connected.
 async fn paired() -> (Arc<Daemon>, SocketAddr, Identity, Registry) {
     let (desktop, addr) = start(Some(approver(Arc::default(), true))).await;
