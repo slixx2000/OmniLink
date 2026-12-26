@@ -33,7 +33,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Feature 5.4: each photo the camera takes goes to the computers that have it on, as a file transfer marked
  * as a photo (the desktop keeps those in Pictures/OmniLink). Per computer, the newest MediaStore id sent is
- * kept, so photos taken while it was away go when it reconnects.
+ * kept, so photos taken while it was away go when it reconnects. When it was turned on is kept too: that id says
+ * nothing if Android showed only some photos then (issue #77).
  *
  * Feature 5.5: a computer this phone allows may browse its images, a page at a time with small thumbnails,
  * and fetch one, which goes the same way as a new photo.
@@ -152,8 +153,9 @@ class Photos(private val app: OmniLinkApp) {
     }
 
     /** Called when it is turned on for [deviceId]. */
-    fun startFromNow(deviceId: String) = worker.post {
-        sent.edit().putLong(deviceId, newest()).apply()
+    fun startFromNow(deviceId: String) {
+        val now = System.currentTimeMillis() / 1000
+        worker.post { sent.edit().putLong(deviceId, newest()).putLong("from:$deviceId", now).apply() }
     }
 
     /** Sends each computer that has it on the camera's photos it has not had. On [worker]. */
@@ -162,10 +164,10 @@ class Photos(private val app: OmniLinkApp) {
         for (device in app.paired.value.filter { it.sendPhotos && it.id in online }) {
             val mark = sent.getLong(device.id, -1)
             if (mark < 0) {
-                sent.edit().putLong(device.id, newest()).apply()
+                startFromNow(device.id)
                 continue
             }
-            for (id in photosToSend(since(mark), mark)) {
+            for (id in photosToSend(since(mark), mark, sent.getLong("from:${device.id}", 0))) {
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                 try {
                     app.files.sendPhoto(uri, device.id)
@@ -177,15 +179,15 @@ class Photos(private val app: OmniLinkApp) {
         }
     }
 
-    /** (id, relative path) of finished images newer than [mark], oldest first. */
-    private fun since(mark: Long): List<Pair<Long, String>> = try {
+    /** Finished images newer than [mark], oldest first. */
+    private fun since(mark: Long): List<Image> = try {
         app.contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.RELATIVE_PATH),
+            arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.DATE_ADDED),
             "${MediaStore.Images.Media._ID} > ? AND ${MediaStore.Images.Media.IS_PENDING} = 0",
             arrayOf(mark.toString()),
             "${MediaStore.Images.Media._ID} ASC",
-        )?.use { c -> buildList { while (c.moveToNext()) add(c.getLong(0) to (c.getString(1) ?: "")) } }.orEmpty()
+        )?.use { c -> buildList { while (c.moveToNext()) add(Image(c.getLong(0), c.getString(1) ?: "", c.getLong(2))) } }.orEmpty()
     } catch (e: SecurityException) {
         emptyList()
     }
@@ -200,13 +202,16 @@ class Photos(private val app: OmniLinkApp) {
     }
 }
 
+/** An image in the MediaStore; [added] is when it got there, in seconds since 1970. */
+data class Image(val id: Long, val path: String, val added: Long)
+
 /**
- * The ids, oldest first, among [rows] (id, relative path) newer than [mark] that the camera took: under
+ * The ids, oldest first, among [images] newer than [mark] and added at [from] or later that the camera took: under
  * DCIM/Camera, where Android's camera apps save. Not screenshots (Samsung keeps those in DCIM/Screenshots),
  * downloads or other apps' pictures.
  */
-fun photosToSend(rows: List<Pair<Long, String>>, mark: Long): List<Long> =
-    rows.filter { (id, path) -> id > mark && path.startsWith("DCIM/Camera/") }.map { it.first }.sorted()
+fun photosToSend(images: List<Image>, mark: Long, from: Long): List<Long> =
+    images.filter { it.id > mark && it.added >= from && it.path.startsWith("DCIM/Camera/") }.map { it.id }.sorted()
 
 /** The size asked of `loadThumbnail`, in pixels; Android may return a little more. */
 const val THUMBNAIL = 256
