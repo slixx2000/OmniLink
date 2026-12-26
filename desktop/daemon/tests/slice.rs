@@ -4770,6 +4770,27 @@ async fn agent_alerts_survive_herdr_coming_and_going() {
     std::fs::remove_dir_all(config).unwrap();
 }
 
+/// A crash leaves Herdr's socket behind, and the wait between tries grows;
+/// the next Herdr is followed right away all the same.
+#[tokio::test]
+async fn a_herdr_started_after_a_crash_is_not_kept_waiting() {
+    use v1::AgentState::Working;
+    let (_daemon, config, addr) = alerting().await;
+    let mut herdr = FakeHerdr::new(&config.join("herdr.sock"));
+    herdr.set("w1:p1", "omnilink", "working");
+    let mut phone = Phone::connect(addr).await;
+    phone.alerts(true).await;
+    phone.agents(&[("omnilink", Working, false)]).await;
+    herdr.stop().await;
+    phone.agents(&[]).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    herdr.start();
+    let back = phone.agents(&[("omnilink", Working, false)]);
+    let back = tokio::time::timeout(Duration::from_millis(500), back).await;
+    back.expect("followed at once");
+    std::fs::remove_dir_all(config).unwrap();
+}
+
 #[tokio::test]
 async fn a_phone_that_was_away_gets_only_what_still_holds() {
     use v1::AgentState::{Done, Working};

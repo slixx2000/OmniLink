@@ -23,7 +23,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -86,8 +86,8 @@ impl Herdr {
         }
     }
 
-    /// The sockets there are now.
-    fn sockets(&self) -> Vec<PathBuf> {
+    /// The sockets there are now, and when each was made.
+    fn sockets(&self) -> Vec<(PathBuf, SystemTime)> {
         let found = match &self.sockets {
             Sockets::One(path) => vec![path.clone()],
             Sockets::All(config) => {
@@ -98,7 +98,11 @@ impl Herdr {
                     .collect()
             }
         };
-        found.into_iter().filter(|path| path.exists()).collect()
+        let made = |path: &PathBuf| path.metadata().and_then(|meta| meta.modified()).ok();
+        found
+            .into_iter()
+            .filter_map(|path| made(&path).map(|at| (path, at)))
+            .collect()
     }
 }
 
@@ -109,14 +113,20 @@ impl AgentSource for Herdr {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             let mut following = JoinSet::new();
-            // Socket → when it may be tried again and the wait after that;
-            // `None` while it is followed.
-            let mut tries: HashMap<PathBuf, Option<(Instant, Duration)>> = HashMap::new();
+            // Socket → when it was made, and when it may be tried again and
+            // the wait after that; `None` while it is followed.
+            type Next = Option<(Instant, Duration)>;
+            let mut tries: HashMap<PathBuf, (SystemTime, Next)> = HashMap::new();
             loop {
-                for socket in self.sockets() {
-                    let next = tries
-                        .entry(socket.clone())
-                        .or_insert(Some((Instant::now(), self.retry)));
+                for (socket, made) in self.sockets() {
+                    let fresh = (made, Some((Instant::now(), self.retry)));
+                    let known = tries.entry(socket.clone()).or_insert(fresh);
+                    // A Herdr that crashed leaves its socket behind; the one
+                    // started after it must not wait out that one's backoff.
+                    if known.1.is_some() && known.0 != made {
+                        *known = fresh;
+                    }
+                    let next = &mut known.1;
                     let Some((_, backoff)) = next.filter(|(at, _)| *at <= Instant::now()) else {
                         continue;
                     };
@@ -143,7 +153,9 @@ impl AgentSource for Herdr {
                     Some(Ok((socket, reached, backoff))) = following.join_next() => {
                         let wait = if reached { self.retry } else { backoff };
                         let after = (wait * 2).min(MAX_BACKOFF);
-                        tries.insert(socket, Some((Instant::now() + wait, after)));
+                        if let Some((_, next)) = tries.get_mut(&socket) {
+                            *next = Some((Instant::now() + wait, after));
+                        }
                     }
                     _ = tokio::time::sleep(self.retry) => {}
                 }
