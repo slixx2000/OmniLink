@@ -1152,6 +1152,15 @@ line of it, so Reply is a button that opens that prompt.
         phone, with a home-screen
         widget (from
         `future-features.md`)
+
+  4.13  Agent alerts: a phone     Herdr's local socket          building
+        notification when a       (`agent.list`,
+        coding agent on the       `events.subscribe`); other
+        computer is blocked or    sources behind `AgentSource`
+        finished, and a list of
+        the agents; read-only,
+        requested by the user
+        2026-12-25
   ---------------------------------------------------------------------------
 
 4.6 sends numbers only (usage, limits, balances, model names), never

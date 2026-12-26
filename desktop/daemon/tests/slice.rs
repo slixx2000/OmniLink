@@ -2,12 +2,16 @@
 //! pair, open a session, exchange a message, reconnect, revoke.
 //! Then sessions carrying messages both ways, and the D-Bus API.
 
+mod fake_herdr;
+
+use fake_herdr::FakeHerdr;
 use olp::v1;
 use omnilinkd::{
     battery::Reading,
     client::Connection,
     clipboard::{self, Desktop},
     gestures::Action,
+    herdr::Herdr,
     identity::{Identity, hex},
     input::Input,
     pairing::Prompt,
@@ -4589,4 +4593,342 @@ async fn workspace_map_follows_the_desktop_while_remote_input_is_allowed() {
             .unwrap()
             .is_closed()
     );
+}
+
+/// In place of `alerts::SETTLE`.
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// A daemon following the Herdr sessions in the returned folder, in pairing
+/// mode.
+async fn alerting() -> (Arc<Daemon>, PathBuf, SocketAddr) {
+    // Socket paths have a length limit; the target folder may be deep.
+    let config = std::env::temp_dir().join(format!("ol-{}", hex(&wire::random::<4>())));
+    let dir = temp_dir();
+    let herdr = Herdr::in_dir(config.clone(), Duration::from_millis(50));
+    let daemon = Arc::new(
+        Daemon::new(
+            Identity::load_or_create(&dir).unwrap(),
+            Registry::new(dir.join("devices.json")),
+            "desktop".into(),
+        )
+        .with_desktop(Arc::new(FakeDesktop::default()))
+        .with_alerts(vec![Arc::new(herdr)], SETTLE),
+    );
+    daemon.set_pairing(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let approve = approver(Arc::default(), true);
+    tokio::spawn(server::serve(daemon.clone(), listener, approve));
+    (daemon, config, addr)
+}
+
+impl Phone {
+    async fn alerts(&mut self, enabled: bool) {
+        let sync = v1::AgentAlertsSync { enabled };
+        self.conn.send(&sync).await.unwrap();
+    }
+
+    /// Reads lists until one has these (project, state, has an alert).
+    async fn agents(&mut self, expected: &[(&str, v1::AgentState, bool)]) -> v1::AgentStates {
+        let mut last = v1::AgentStates::default();
+        let wanted = async {
+            loop {
+                last = self.receive().await;
+                let agents = last.agents.iter();
+                let got: Vec<_> = agents
+                    .map(|a| (a.project.as_str(), a.state(), !a.alert_id.is_empty()))
+                    .collect();
+                if got == expected {
+                    break;
+                }
+            }
+        };
+        if timeout(Duration::from_secs(5), wanted).await.is_err() {
+            panic!("expected {expected:?}, last got {last:?}");
+        }
+        last
+    }
+}
+
+#[tokio::test]
+async fn agent_alerts_block_resume_flap_and_finish() {
+    use v1::AgentState::{Blocked, Done, Working};
+    let (daemon, config, addr) = alerting().await;
+    let herdr = FakeHerdr::new(&config.join("herdr.sock"));
+    // Blocked before anyone looked: listed, not an alert.
+    herdr.set("w1:p1", "omnilink", "blocked");
+    let mut phone = Phone::connect(addr).await;
+    tokio::time::sleep(SETTLE).await;
+    phone.got_nothing(&daemon).await;
+    assert_eq!(herdr.subscriptions(), 0, "watched before a phone asked");
+
+    phone.alerts(true).await;
+    phone.agents(&[("omnilink", Blocked, false)]).await;
+    herdr.set("w1:p1", "omnilink", "working");
+    phone.agents(&[("omnilink", Working, false)]).await;
+
+    // Two at once, the second in a pane opened just now.
+    herdr.set("w1:p2", "site", "working");
+    phone
+        .agents(&[("omnilink", Working, false), ("site", Working, false)])
+        .await;
+    herdr.set("w1:p1", "omnilink", "blocked");
+    herdr.set("w1:p2", "site", "done");
+    let both = [("omnilink", Blocked, true), ("site", Done, true)];
+    let states = phone.agents(&both).await;
+    let ids = [&states.agents[0], &states.agents[1]].map(|a| (a.id.clone(), a.alert_id.clone()));
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(states.agents[0].name, "Claude");
+    // The first run was under way when we first looked, the second was not.
+    assert_eq!(states.agents[0].ran_seconds, 0);
+    assert!(states.agents[1].ran_seconds >= 1);
+    // Names only.
+    let sent = olp::Message::encode_to_vec(&states);
+    for private in ["secret", "w1", "term_", "/"] {
+        let found = sent.windows(private.len()).any(|w| w == private.as_bytes());
+        assert!(!found, "{private} sent to the phone");
+    }
+
+    // Resumed: its alert is over, the other one stands.
+    herdr.set("w1:p1", "omnilink", "working");
+    let states = phone
+        .agents(&[("omnilink", Working, false), ("site", Done, true)])
+        .await;
+    assert_eq!(states.agents[1].alert_id, ids[1].1);
+
+    // Flapping faster than the wait: nothing at all.
+    for status in ["blocked", "working", "done", "working", "idle", "working"] {
+        herdr.set("w1:p1", "omnilink", status);
+        tokio::time::sleep(SETTLE / 4).await;
+    }
+    tokio::time::sleep(SETTLE * 2).await;
+    phone.got_nothing(&daemon).await;
+
+    // A closed pane takes its alert along.
+    herdr.close("w1:p2");
+    phone.agents(&[("omnilink", Working, false)]).await;
+
+    // Herdr dropping events costs nothing: what changed is still news.
+    herdr.lose_events();
+    herdr.set("w1:p1", "omnilink", "blocked");
+    phone.agents(&[("omnilink", Blocked, true)]).await;
+
+    // Off: silence, and Herdr is left alone. It was only ever read.
+    phone.alerts(false).await;
+    phone.got_nothing(&daemon).await;
+    herdr.set("w1:p1", "omnilink", "working");
+    let before = herdr.subscriptions();
+    herdr.set("w1:p3", "late", "blocked");
+    tokio::time::sleep(SETTLE * 2).await;
+    phone.got_nothing(&daemon).await;
+    assert_eq!(herdr.subscriptions(), before);
+    assert_eq!(herdr.refused(), Vec::<String>::new());
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[tokio::test]
+async fn agent_alerts_survive_herdr_coming_and_going() {
+    use v1::AgentState::{Blocked, Working};
+    // Not installed: an empty list, no complaint.
+    let (daemon, config, addr) = alerting().await;
+    let mut phone = Phone::connect(addr).await;
+    phone.alerts(true).await;
+    phone.agents(&[]).await;
+    tokio::time::sleep(SETTLE).await;
+    phone.got_nothing(&daemon).await;
+
+    // It starts, with a named session.
+    let mut herdr = FakeHerdr::new(&config.join("herdr.sock"));
+    let named = FakeHerdr::new(&config.join("sessions/work/herdr.sock"));
+    herdr.set("w1:p1", "omnilink", "working");
+    named.set("w1:p1", "site", "working");
+    phone
+        .agents(&[("omnilink", Working, false), ("site", Working, false)])
+        .await;
+    herdr.set("w1:p1", "omnilink", "blocked");
+    phone
+        .agents(&[("omnilink", Blocked, true), ("site", Working, false)])
+        .await;
+
+    // It stops: its agents are gone, the other session's are not.
+    herdr.stop().await;
+    phone.agents(&[("site", Working, false)]).await;
+    // Back, still blocked: that is where things stand, not news.
+    herdr.start();
+    phone
+        .agents(&[("omnilink", Blocked, false), ("site", Working, false)])
+        .await;
+    tokio::time::sleep(SETTLE * 2).await;
+    phone.got_nothing(&daemon).await;
+    // And it is followed again.
+    herdr.set("w1:p1", "omnilink", "working");
+    herdr.set("w1:p1", "omnilink", "blocked");
+    herdr.set("w1:p1", "omnilink", "working");
+    phone
+        .agents(&[("omnilink", Working, false), ("site", Working, false)])
+        .await;
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+/// A crash leaves Herdr's socket behind, and the wait between tries grows;
+/// the next Herdr is followed right away all the same.
+#[tokio::test]
+async fn a_herdr_started_after_a_crash_is_not_kept_waiting() {
+    use v1::AgentState::Working;
+    let (_daemon, config, addr) = alerting().await;
+    let mut herdr = FakeHerdr::new(&config.join("herdr.sock"));
+    herdr.set("w1:p1", "omnilink", "working");
+    let mut phone = Phone::connect(addr).await;
+    phone.alerts(true).await;
+    phone.agents(&[("omnilink", Working, false)]).await;
+    herdr.stop().await;
+    phone.agents(&[]).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    herdr.start();
+    let back = phone.agents(&[("omnilink", Working, false)]);
+    let back = tokio::time::timeout(Duration::from_millis(500), back).await;
+    back.expect("followed at once");
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_that_was_away_gets_only_what_still_holds() {
+    use v1::AgentState::{Done, Working};
+    let (daemon, config, addr) = alerting().await;
+    let herdr = FakeHerdr::new(&config.join("herdr.sock"));
+    herdr.set("w1:p1", "omnilink", "working");
+    herdr.set("w1:p2", "site", "working");
+    let mut phone = Phone::connect(addr).await;
+    phone.alerts(true).await;
+    phone
+        .agents(&[("omnilink", Working, false), ("site", Working, false)])
+        .await;
+
+    // Away: one is blocked and resumes, the other is blocked, then finishes.
+    let mut events = daemon.subscribe();
+    drop(phone.conn);
+    assert_eq!(next_event(&mut events).await, Event::DevicesChanged);
+    herdr.set("w1:p1", "omnilink", "blocked");
+    herdr.set("w1:p2", "site", "blocked");
+    tokio::time::sleep(SETTLE * 2).await;
+    herdr.set("w1:p1", "omnilink", "working");
+    herdr.set("w1:p2", "site", "working");
+    tokio::time::sleep(SETTLE * 2).await;
+    herdr.set("w1:p2", "site", "done");
+    tokio::time::sleep(SETTLE * 2).await;
+
+    // Back: nothing before it asks, then one list with the one alert left.
+    phone.conn = Connection::connect(&phone.identity, "phone", addr)
+        .await
+        .unwrap();
+    phone.conn.open_session(&phone.registry).await.unwrap();
+    phone.got_nothing(&daemon).await;
+    phone.alerts(true).await;
+    let first: v1::AgentStates = phone.receive().await;
+    let now = [("omnilink", Working, false), ("site", Done, true)];
+    let got = |a: &v1::AgentStatus| (a.project.clone(), a.state(), !a.alert_id.is_empty());
+    let got: Vec<_> = first.agents.iter().map(got).collect();
+    assert_eq!(got, now.map(|(p, s, a)| (p.to_string(), s, a)));
+    phone.got_nothing(&daemon).await;
+
+    // A reconnect repeats the alert under its id, so it is not a new one.
+    phone.reconnect(addr).await;
+    phone.alerts(true).await;
+    let again: v1::AgentStates = phone.receive().await;
+    assert_eq!(again.agents[1].alert_id, first.agents[1].alert_id);
+
+    // Unpaired: nobody is left to watch for.
+    daemon.unpair(&phone.id).unwrap();
+    tokio::time::sleep(SETTLE).await;
+    let before = herdr.subscriptions();
+    herdr.set("w1:p3", "late", "blocked");
+    tokio::time::sleep(SETTLE * 2).await;
+    assert_eq!(herdr.subscriptions(), before);
+    std::fs::remove_dir_all(config).unwrap();
+}
+
+/// Against the installed Herdr, on scratch folders: the fake above can only
+/// be as right as our reading of it. `cargo test -- --ignored real_herdr`.
+#[tokio::test]
+#[ignore = "needs herdr installed"]
+async fn agent_alerts_from_a_real_herdr() {
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use v1::AgentState::{Blocked, Done, Working};
+    let (_daemon, config, addr) = alerting().await;
+    let project = config.join("omnilink");
+    std::fs::create_dir_all(&project).unwrap();
+    let socket = config.join("herdr.sock");
+    let start = || {
+        tokio::process::Command::new("herdr")
+            .arg("server")
+            .env("HOME", &config)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_STATE_HOME", &config)
+            .env("XDG_DATA_HOME", &config)
+            .env("XDG_RUNTIME_DIR", &config)
+            .env("HERDR_SOCKET_PATH", &socket)
+            .env("SHELL", "/bin/sh")
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let call = async |method: &str, params: Value| -> Value {
+        let stream = loop {
+            match tokio::net::UnixStream::connect(&socket).await {
+                Ok(stream) => break stream,
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        };
+        let mut stream = BufReader::new(stream);
+        let request = json!({"id": "t", "method": method, "params": params});
+        let request = format!("{request}\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("error").is_none(), "{method}: {reply}");
+        reply["result"].clone()
+    };
+    let report = async |pane: &Value, state: &str| {
+        let params = json!({"pane_id": pane, "source": "test", "agent": "claude", "state": state});
+        call("pane.report_agent", params).await;
+    };
+    let mut herdr = start();
+    let mut phone = Phone::connect(addr).await;
+    phone.alerts(true).await;
+
+    let params = json!({"cwd": project, "label": "x"});
+    let first = call("workspace.create", params).await["root_pane"]["pane_id"].clone();
+    report(&first, "working").await;
+    phone.agents(&[("omnilink", Working, false)]).await;
+    report(&first, "blocked").await;
+    phone.agents(&[("omnilink", Blocked, true)]).await;
+    report(&first, "working").await;
+    phone.agents(&[("omnilink", Working, false)]).await;
+
+    // A second agent in a pane opened meanwhile.
+    let params = json!({"target_pane_id": first, "direction": "right", "cwd": project});
+    let second = call("pane.split", params).await["pane"]["pane_id"].clone();
+    report(&second, "blocked").await;
+    let states = loop {
+        let states: v1::AgentStates = phone.receive().await;
+        if states.agents.iter().any(|a| !a.alert_id.is_empty()) {
+            break states;
+        }
+    };
+    assert_eq!(states.agents.len(), 2);
+    call("pane.close", json!({"pane_id": second})).await;
+    phone.agents(&[("omnilink", Working, false)]).await;
+
+    // Herdr calls idle "done" until its user has looked.
+    report(&first, "idle").await;
+    let last = phone.receive::<v1::AgentStates>().await.agents.remove(0);
+    assert!(!last.alert_id.is_empty());
+    assert!(matches!(last.state(), Done | v1::AgentState::Idle));
+
+    herdr.kill().await.unwrap();
+    phone.agents(&[]).await;
+    std::fs::remove_dir_all(config).unwrap();
 }

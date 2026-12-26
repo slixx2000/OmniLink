@@ -119,6 +119,7 @@ class LinkService : Service() {
             app.agents.attach(id, link)
             app.computer.attach(id, link)
             app.agentTasks.attach(id, link)
+            app.agentAlerts.attach(id, link)
             // In this service's scope, so a transfer outlives the screen that started it.
             app.files.attach(id, link, scope)
             app.microphone.attach(id, link)

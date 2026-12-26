@@ -100,3 +100,53 @@ message AgentTaskEnded {
   string task_id = 1;
   bool ok = 2;
 }
+
+// Agent alerts (feature 4.13): which coding agents are running on the
+// desktop, and when one is blocked or finished. Opt-in per desktop, chosen
+// on the phone, and read-only: nothing here lets the phone answer or type to
+// an agent. All messages are unsolicited (empty request_id).
+//
+// The phone sends AgentAlertsSync after every Hello and whenever its user
+// changes the setting for this desktop. Until the desktop has received
+// AgentAlertsSync{enabled: true} on the current session it sends no
+// AgentStates; it keeps watching while the phone is away.
+message AgentAlertsSync {
+  bool enabled = 1;
+}
+
+enum AgentState {
+  AGENT_STATE_UNKNOWN = 0;
+  AGENT_STATE_WORKING = 1;
+  // Waits for its user (a permission, a question).
+  AGENT_STATE_BLOCKED = 2;
+  // Idle, and its user has not looked at it on the desktop since.
+  AGENT_STATE_DONE = 3;
+  AGENT_STATE_IDLE = 4;
+}
+
+// Desktop to phone: every agent, sent once when alerts are enabled and then
+// whenever a state has changed and stayed changed for about 3 s. It replaces
+// the previous list: an alert no longer in it is over.
+message AgentStates {
+  repeated AgentStatus agents = 1;
+}
+
+// Never a path, a title, terminal output, code or commands.
+message AgentStatus {
+  // Opaque; the same for as long as the agent's terminal lives.
+  string id = 1;
+  // "Claude", or the name its user gave it.
+  string name = 2;
+  // The folder name of the repository it works in.
+  string project = 3;
+  AgentState state = 4;
+  // How long it had been in this state when this was sent; 0 if unknown
+  // (it already was when the desktop started watching).
+  int64 state_seconds = 5;
+  // Set while this state is worth an alert, and new for every alert: the
+  // agent is blocked, or (DONE, IDLE) it finished a run. Finished says
+  // nothing about success.
+  string alert_id = 6;
+  // For a finished run, how long it took; 0 if unknown.
+  int64 ran_seconds = 7;
+}
