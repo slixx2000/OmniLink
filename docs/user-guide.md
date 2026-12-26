@@ -37,7 +37,7 @@ Nothing that shares your data is on by default. On the phone, **Plugins** lists 
 | File transfer | Files both ways, resumable | Phone: share menu **Send to computer**. Computer: drop a file on the phone in the desktop app, the bar popup, or `omnilinkd send-file`. Received files land in Downloads (computer) and Download/OmniLink (phone) |
 | Link sharing | Open a page on the other device | Phone: share menu **Open on computer**. Computer: the bar popup, Super+Ctrl+Alt+V, or `omnilinkd send-link` |
 | Photos | New camera photos go to Pictures/OmniLink; the computer can browse your photos (allowed per computer) | Computer: desktop app, the phone's page, **Browse photos**. Phone: allow browsing per computer on the plugin page |
-| Phone notifications | Your phone's notifications on the computer, with their buttons and replies. Exclude apps on the plugin page. Hidden while the computer is locked | Needs Android's notification access, which the switch asks for |
+| Phone notifications | Your phone's notifications on the computer, with their buttons and replies. Exclude apps on the plugin page. Hidden while the computer is locked, the newest 10 shown in full once you unlock. What you missed while the computer was away follows when it is back, if it is still on the phone | Needs Android's notification access, which the switch asks for |
 | Media control | Control what plays on the computer from the phone's media notification | |
 | Pause media during calls | Pauses the computer's music when a call starts, resumes it after | |
 | SMS | The computer can send SMS through the phone (allowed per computer) | Desktop app, the phone's page |

@@ -10,7 +10,8 @@
 //! that as its first button (keyed "r<index>") where the desktop can ask for
 //! text (`Desktop::ask`): the typed line goes out as `NotificationReply`, and
 //! if the phone does not confirm it the user is told. While the screen is locked a card
-//! says only "<app>: new notification". A device's cards are closed when its
+//! says only "<app>: new notification"; the newest few are held in memory and
+//! posted in full once it is unlocked (`reveal`). A device's cards are closed when its
 //! session ends. Nothing about notifications goes over the daemon's D-Bus API.
 //!
 //! There is no switch on the desktop: the phone sends only while its user has
@@ -56,6 +57,10 @@ pub const MAX_PER_SECOND: u32 = 20;
 /// seen: the server took it straight off (Omarchy's Do Not Disturb files it
 /// in history and reports exactly that). Not passed on to the phone.
 pub const UNSEEN: Duration = Duration::from_secs(1);
+/// Notifications held per device until the screen is unlocked, the newest.
+pub const MAX_HELD: usize = 10;
+/// How often the lock is looked at while any are held.
+const UNLOCK_POLL: Duration = Duration::from_secs(2);
 const DISMISSED_BY_USER: u32 = 2;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -80,6 +85,13 @@ pub struct Notifications {
     cards: Mutex<HashMap<u32, Card>>,
     /// Device → (start of its current second, notifications in it).
     rate: Mutex<HashMap<String, (Instant, u32)>>,
+    /// Posted without their content, by device, oldest first; `reveal` posts
+    /// them again. Never written to disk or logged.
+    held: Mutex<Vec<(String, v1::PhoneNotification)>>,
+    /// Something was held.
+    wake: tokio::sync::Notify,
+    /// Keeps `reveal` from crossing an update or dismissal of the same key.
+    posting: tokio::sync::Mutex<()>,
 }
 
 impl Notifications {
@@ -94,6 +106,21 @@ impl Notifications {
             .iter()
             .find(|(_, card)| card.device == device && card.key == key)
             .map(|(id, _)| *id)
+    }
+
+    fn hold(&self, device: &str, message: v1::PhoneNotification) {
+        let mut held = self.held.lock().unwrap();
+        held.push((device.into(), message));
+        if held.iter().filter(|(id, _)| id == device).count() > MAX_HELD {
+            let oldest = held.iter().position(|(id, _)| id == device);
+            held.remove(oldest.unwrap());
+        }
+        self.wake.notify_one();
+    }
+
+    fn drop_held(&self, device: &str, key: &str) {
+        let mut held = self.held.lock().unwrap();
+        held.retain(|(id, message)| id != device || message.key != key);
     }
 
     fn flooding(&self, device: &str) -> bool {
@@ -116,6 +143,41 @@ impl Notifications {
 pub fn attach(daemon: &Arc<Daemon>, bus: zbus::Connection) {
     if daemon.notifications.bus.set(bus.clone()).is_ok() {
         tokio::spawn(follow(daemon.clone(), bus));
+        tokio::spawn(reveal(daemon.clone()));
+    }
+}
+
+/// Posts what is held, with its content, once the screen is unlocked and its
+/// phone is connected: connections drop, above all as a phone comes home, and
+/// on the next one the phone says what was read there meanwhile.
+async fn reveal(daemon: Arc<Daemon>) {
+    let state = &daemon.notifications;
+    loop {
+        state.wake.notified().await;
+        while !state.held.lock().unwrap().is_empty() {
+            // An unpaired phone's go, also after `omnilinkd unpair`.
+            if let Ok(paired) = daemon.registry.list() {
+                let mut held = state.held.lock().unwrap();
+                held.retain(|(id, _)| paired.contains_key(id));
+            }
+            let posting = state.posting.lock().await;
+            let next = || {
+                let connected = daemon.connected();
+                let held = state.held.lock().unwrap();
+                held.iter().position(|(id, _)| connected.contains_key(id))
+            };
+            // The lock is asked before each one: the user may lock again.
+            if next().is_none() || daemon.desktop.locked().await {
+                drop(posting);
+                tokio::time::sleep(UNLOCK_POLL).await;
+                continue;
+            }
+            let Some(index) = next() else { continue };
+            let (device, message) = state.held.lock().unwrap().remove(index);
+            if let Err(error) = post(&daemon, &device, message, false).await {
+                warn!(peer = %device, "held notification not shown: {error:#}");
+            }
+        }
     }
 }
 
@@ -126,13 +188,33 @@ pub async fn received(
     device_id: &str,
     message: v1::PhoneNotification,
 ) -> Result<()> {
-    let key = message.key;
+    let key = &message.key;
     ensure!(!key.is_empty(), "the notification has no key");
     ensure!(key.len() <= MAX_KEY, "the key is over {MAX_KEY} bytes");
     let state = &daemon.notifications;
     if state.flooding(device_id) {
         return Ok(());
     }
+    let _posting = state.posting.lock().await;
+    let private = daemon.desktop.locked().await;
+    state.drop_held(device_id, key);
+    let held = private.then(|| message.clone());
+    post(daemon, device_id, message, private).await?;
+    if let Some(message) = held {
+        state.hold(device_id, message);
+    }
+    Ok(())
+}
+
+/// Posts the card, without its content if `private`.
+async fn post(
+    daemon: &Daemon,
+    device_id: &str,
+    message: v1::PhoneNotification,
+    private: bool,
+) -> Result<()> {
+    let key = message.key;
+    let state = &daemon.notifications;
     let bus = state.bus.get().context("no desktop notification service")?;
     let device = daemon.connected().remove(device_id).unwrap_or_default();
     let app_name = match message.app_name.is_empty() {
@@ -140,7 +222,6 @@ pub async fn received(
         false => &message.app_name,
     };
     let app_name = truncate(app_name, MAX_LABEL);
-    let private = daemon.desktop.locked().await;
     let reply = message.reply.filter(|_| daemon.desktop.can_ask());
     let buttons = buttons(reply.as_ref(), &message.actions);
     let (summary, body, actions) = if private {
@@ -189,6 +270,8 @@ pub async fn dismissed(
 ) -> Result<()> {
     ensure!(!message.key.is_empty(), "the notification has no key");
     let state = &daemon.notifications;
+    let _posting = state.posting.lock().await;
+    state.drop_held(device_id, &message.key);
     let Some(id) = state.id_of(device_id, &message.key) else {
         return Ok(());
     };
@@ -204,7 +287,7 @@ pub async fn dismissed(
 }
 
 /// The device's session ended: its cards are closed, as their buttons and
-/// dismissals could no longer reach it.
+/// dismissals could no longer reach it. What is held stays, for `reveal`.
 pub fn forget(daemon: &Daemon, device_id: &str) {
     let state = &daemon.notifications;
     state.rate.lock().unwrap().remove(device_id);
