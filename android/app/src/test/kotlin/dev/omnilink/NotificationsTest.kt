@@ -157,6 +157,28 @@ class NotificationsTest {
     }
 
     @Test
+    fun aDesktopThatWasAwayCatchesUpOnce() {
+        val relayed = Relayed()
+        relayed.missed("d1", "a")
+        relayed.missed("d1", "b")
+        relayed.missed("d1", "a") // updated meanwhile
+        relayed.missed("d1", "read on the phone")
+        relayed.missed("d2", "a")
+        relayed.removed("read on the phone")
+        relayed.sent("d1", "b", emptySet())
+        assertEquals(setOf("a"), relayed.takeMissed("d1"))
+        assertEquals(emptySet<String>(), relayed.takeMissed("d1"))
+        relayed.forget("d2")
+        assertEquals(emptySet<String>(), relayed.takeMissed("d2"))
+
+        // Still showing: the newest few that may go, oldest first.
+        val showing = (1L..MAX_MISSED + 2L).map { chat.copy(key = "$it", postTime = it) }.shuffled()
+        val answered = chat.copy(key = "answered", postTime = 99, answered = true)
+        assertEquals((3L..MAX_MISSED + 2L).toList(), worthCatchingUp(showing + answered, own, emptySet()).map { it.postTime })
+        assertEquals(emptyList<Posted>(), worthCatchingUp(showing, own, setOf(chat.packageName)))
+    }
+
+    @Test
     fun obeysDesktopRequestsOnlyForWhatItWasSent() = runBlocking {
         val relayed = Relayed()
         relayed.sent("d1", chat.key, setOf(1, 3))

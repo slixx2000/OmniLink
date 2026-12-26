@@ -42,6 +42,8 @@ const val MAX_ACTIONS = 3
 const val MAX_NOTIFICATION_CHARS = 4096
 /** Repeats of the same content for one key within this window are dropped. */
 const val COALESCE_MS = 1_000L
+/** Notifications a desktop gets on reconnecting, the newest of those it missed: coming home is no flood. */
+const val MAX_MISSED = 10
 /** Longest reply taken from a desktop, in characters. */
 const val MAX_REPLY_CHARS = 4096
 const val ICON_PX = 96
@@ -55,8 +57,11 @@ const val MAX_ICON_BYTES = 64 * 1024
  * notification access, runs in this process and hands every post and removal
  * to `app.notifications`; this class sends them on the links [LinkService]
  * attaches, like [Clipboard]. Only notifications posted while a desktop has
- * the feature on reach it: nothing is replayed.
+ * the feature on reach it. Those posted while it was not connected follow
+ * when it is, if they are still showing here.
  */
+// ponytail: what a desktop missed is kept in memory, and one sent into a connection that had just died, unnoticed,
+// counts as sent. Have the desktop confirm each one if that loses notifications.
 class Notifications(private val app: OmniLinkApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // ponytail: like Clipboard, entries of unpaired devices stay until the process ends.
@@ -101,6 +106,8 @@ class Notifications(private val app: OmniLinkApp) {
         }, ::reply) { requestId ->
             link.send(Types.NOTIFICATION_REPLIED, NotificationReplied.getDefaultInstance(), requestId)
         })
+        // The link can send by now, so what [deliver] could not send before this is in, and the rest goes itself.
+        link.whileConnected { outbox.trySend { catchUp(deviceId) } }
     }
 
     private fun enabled(deviceId: String) = app.paired.value.any { it.id == deviceId && it.notificationSync }
@@ -141,17 +148,29 @@ class Notifications(private val app: OmniLinkApp) {
         seen(n.packageName)
         if (!forwardable(n, app.packageName, excluded.value)) return dismiss(n.key)
         if (!relayed.fresh(n)) return
-        val targets = targets()
-        if (targets.isEmpty()) return
+        val targets = app.paired.value.filter { it.notificationSync }.map { it.id }
+        if (targets.isNotEmpty()) send(n, targets)
+    }
+
+    /** Sends [deviceId] what it missed, as it is now; what is gone from the phone needs no telling. */
+    private suspend fun catchUp(deviceId: String) {
+        val service = listener ?: return
+        val keys = relayed.takeMissed(deviceId)
+        if (keys.isEmpty() || !enabled(deviceId)) return
+        val showing = service.getActiveNotifications(keys.toTypedArray()).orEmpty().map { it.toPosted() }
+        worthCatchingUp(showing, app.packageName, excluded.value).forEach { send(it, listOf(deviceId)) }
+    }
+
+    private suspend fun send(n: Posted, targets: List<String>) {
         val message = phoneNotification(n, label(n.packageName), icon(n.packageName))
         // The reply's index too: [invoke] and [reply] check which kind of action it is.
         val indexes = message.actionsList.map { it.index }.toSet() + listOfNotNull(message.reply.index.takeIf { message.hasReply() })
         for (id in targets) {
             try {
-                links[id]?.send(Types.PHONE_NOTIFICATION, message) ?: continue
+                links[id]?.send(Types.PHONE_NOTIFICATION, message) ?: throw IOException("Not connected")
                 relayed.sent(id, n.key, indexes)
             } catch (e: IOException) {
-                Log.w("OmniLink", "notification to $id failed", e)
+                relayed.missed(id, n.key)
             }
         }
     }
@@ -328,6 +347,10 @@ fun forwardable(n: Posted, ownPackage: String, excluded: Set<String>): Boolean =
         n.packageName != ownPackage && n.packageName !in excluded && !batteryWarning(n) &&
         (n.title.isNotBlank() || n.text.isNotBlank())
 
+/** Of the missed notifications still [showing], the ones to send now, oldest first. */
+fun worthCatchingUp(showing: List<Posted>, ownPackage: String, excluded: Set<String>): List<Posted> =
+    showing.filter { forwardable(it, ownPackage, excluded) }.sortedBy { it.postTime }.takeLast(MAX_MISSED)
+
 /**
  * Android's own low battery warning. The computer shows one itself from the battery level (feature 3.9), and
  * this one is posted again at every percent.
@@ -364,11 +387,13 @@ fun phoneNotification(n: Posted, appName: String, icon: ByteString): PhoneNotifi
 /**
  * What was sent where: drops repeats of a key's content within [windowMs]
  * (apps re-post unchanged notifications in bursts), and remembers which keys
- * and action indexes each desktop was sent, the only ones it may act on.
+ * and action indexes each desktop was sent, the only ones it may act on, and
+ * which keys it missed.
  */
 class Relayed(private val windowMs: Long = COALESCE_MS, private val clock: () -> Long = System::currentTimeMillis) {
     private val last = HashMap<String, Pair<Posted, Long>>()
     private val sent = HashMap<String, HashMap<String, Set<Int>>>()
+    private val missed = HashMap<String, HashSet<String>>()
 
     /** False if [n] repeats the content last let through for its key less than [windowMs] ago. */
     @Synchronized
@@ -384,12 +409,24 @@ class Relayed(private val windowMs: Long = COALESCE_MS, private val clock: () ->
     @Synchronized
     fun sent(deviceId: String, key: String, actionIndexes: Set<Int>) {
         sent.getOrPut(deviceId, ::HashMap)[key] = actionIndexes
+        missed[deviceId]?.remove(key)
     }
+
+    /** [key] was posted or updated and could not be sent to [deviceId]. */
+    @Synchronized
+    fun missed(deviceId: String, key: String) {
+        missed.getOrPut(deviceId, ::HashSet) += key
+    }
+
+    /** What [deviceId] missed since the last call. */
+    @Synchronized
+    fun takeMissed(deviceId: String): Set<String> = missed.remove(deviceId).orEmpty()
 
     /** Forgets [key]; returns the desktops it had been sent to. */
     @Synchronized
     fun removed(key: String): List<String> {
         last.remove(key)
+        missed.values.forEach { it.remove(key) }
         return sent.mapNotNull { (id, keys) -> id.takeIf { keys.remove(key) != null } }
     }
 
@@ -402,6 +439,7 @@ class Relayed(private val windowMs: Long = COALESCE_MS, private val clock: () ->
     @Synchronized
     fun forget(deviceId: String) {
         sent.remove(deviceId)
+        missed.remove(deviceId)
     }
 }
 
