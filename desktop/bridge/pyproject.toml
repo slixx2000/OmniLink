@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omnilink-bridge"
+version = "0.2.0"
+description = "A CLI and an MCP agent layer for OmniLink: let people and AI agents use a paired phone from the desktop"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["PyGObject>=3.42"]
+keywords = ["omnilink", "mcp", "agents", "phone", "android", "dbus"]
+
+[project.optional-dependencies]
+claude = ["anthropic"]
+openai = ["openai"]
+all = ["anthropic", "openai"]
+
+[project.scripts]
+olk = "omnilink_bridge.cli:main"
+olk-mcp = "omnilink_bridge.mcp:main"
+omnilink-reply-agent = "omnilink_bridge.reply:main"
+
+[tool.setuptools]
+packages = ["omnilink_bridge"]

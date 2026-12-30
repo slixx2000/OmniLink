@@ -21,6 +21,7 @@ jobs:
       rust: ${{ steps.diff.outputs.rust }}
       android: ${{ steps.diff.outputs.android }}
       app: ${{ steps.diff.outputs.app }}
+      bridge: ${{ steps.diff.outputs.bridge }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +36,20 @@ jobs:
           has '^(desktop/(Cargo|protocol/|daemon/)|protocol/|\.github/)' rust
           has '^(android/|desktop/(Cargo|protocol/|daemon/)|protocol/|\.github/)' android
           has '^(desktop/(app|integrations)/|\.github/)' app
+          has '^(desktop/bridge/|\.github/)' bridge
+
+  # desktop/bridge: offline tests (dead D-Bus, scratch config, no network).
+  bridge:
+    needs: changes
+    if: needs.changes.outputs.bridge == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop/bridge
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y python3-gi
+      - run: /usr/bin/python3 -m unittest discover -s tests -v
 
   rust:
     needs: changes
