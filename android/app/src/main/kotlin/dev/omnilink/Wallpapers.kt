@@ -117,7 +117,7 @@ data class Scene(val key: String, val still: File?, val loop: File?, val look: L
 /**
  * The computer's wallpaper on this phone (feature 8.1), opt-in per computer: behind the app's screens and as
  * Android's live wallpaper ([ComputerWallpaper]), both drawn by [WallpaperRenderer]. The computer only describes its
- * wallpaper; this asks for the files it lacks, over Wi-Fi only, and keeps them (the current wallpaper's only) under
+ * wallpaper; this asks for the files it lacks, never over mobile data, and keeps them (the current wallpaper's only) under
  * their hash in private storage, so the last one stays while the computer is away.
  */
 // ponytail: one wallpaper, the last one received, as with the theme (4.10): the most recently connected computer wins.
@@ -183,7 +183,8 @@ class Wallpapers(private val app: OmniLinkApp) {
         prefs.edit().putString("device", deviceId).apply()
         wanted = wallpaper
         val lacking = lacking(wallpaper) { File(dir, it).exists() }
-        val metered = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        // To a computer on this phone's hotspot nothing goes over the metered network.
+        val metered = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered && !app.onHotspot(deviceId)
         waiting.value = lacking.isNotEmpty() && metered
         asked.clear()
         if (!metered) asked += lacking.map { it.hex() }
@@ -362,7 +363,7 @@ fun WallpaperSection(app: OmniLinkApp) {
     val waiting by app.wallpapers.waiting.collectAsState()
     val paired by app.paired.collectAsState()
     val context = LocalContext.current
-    if (waiting) Text("The wallpaper comes over when this phone is on Wi-Fi.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+    if (waiting) Text("The wallpaper comes over when this phone is on Wi-Fi, or the computer on its hotspot.", color = Dim, style = MaterialTheme.typography.bodyMedium)
     val shown = scene
     if (shown == null) {
         if (paired.any { it.wallpaper } && !waiting) Text(
@@ -437,7 +438,7 @@ fun WallpaperOffer(app: OmniLinkApp, computer: PairedDevice) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Bring ${computer.name}'s wallpaper here?", style = MaterialTheme.typography.titleSmall)
             Text(
-                "It shows behind this app, moving if it moves there, and changes with the computer's. Comes over Wi-Fi only.",
+                "It shows behind this app, moving if it moves there, and changes with the computer's. Never uses mobile data.",
                 color = Dim,
                 style = MaterialTheme.typography.bodySmall,
             )
