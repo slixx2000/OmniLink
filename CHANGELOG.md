@@ -2,9 +2,16 @@
 
 OmniLink follows [semantic versioning](https://semver.org/). Between releases, every change on `main` ships in the daily `nightly` pre-release.
 
-## Unreleased
+## 0.4.0 (2026-12-30)
+
+Works with phones and computers on 0.1.0 to 0.3.0: the protocol version is unchanged. Update both sides for images on the clipboard: an older one saves a copied image with its downloads instead.
+
+### New
+- Images on the clipboard, both ways: copy an image on the computer and paste it on the phone, or send the one on the phone's clipboard with Send clipboard (PNG, JPEG, WebP and GIF up to 32 MiB). It comes with clipboard sync, so if that is on, images you copy on the computer now go to the phone too. By @kaps10000.
+- Screenshots to clipboard: with this tile on, each screenshot you take on the phone goes straight to the computer's clipboard while it is connected. Opt-in per computer. By @kaps10000.
 
 ### Fixed
+- The Omarchy bar widget no longer waits forever for a stuck `omnilinkd`, or fills the shell's memory with its output.
 - Links sent to the phone from the bar popup, the Omarchy menu and the key binding no longer show in the process list, where other programs could read a private token in them. `omnilinkd send-link -` reads the link from standard input.
 
 ## 0.3.0 (2026-12-28)

@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "olp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "omnilinkd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures-util",
