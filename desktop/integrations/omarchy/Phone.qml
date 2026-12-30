@@ -147,7 +147,11 @@ Panel {
   function sendLink(url) {
     url = String(url || "").trim()
     if (url === "" || !connected || sendProc.running) return
-    sendProc.command = limited(15, 4096, "stderr", ["omnilinkd", "send-link", url, phone.id])
+    // The link can hold a private token, so it goes through stdin: any
+    // process can read another's arguments.
+    sendProc.link = url
+    sendProc.stdinEnabled = true
+    sendProc.command = limited(15, 4096, "stderr", ["omnilinkd", "send-link", "-", phone.id])
     sendProc.running = true
   }
 
@@ -212,7 +216,16 @@ Panel {
 
   Process {
     id: sendProc
+    property string link: ""
+    // Whether what was sent is a web link at all, for the error below.
+    property bool web: false
     stderr: StdioCollector { id: sendErrors; waitForEnd: true }
+    onStarted: {
+      web = /^https?:\/\//i.test(link)
+      write(link + "\n")
+      link = ""
+      stdinEnabled = false
+    }
     onExited: function(code) {
       root.linkFailed = code !== 0
       if (code === 0) {
@@ -220,7 +233,10 @@ Panel {
         if (panel.loadedContent) panel.loadedContent.linkField.text = ""
         root.stopLink()
       } else {
-        root.linkResult = root.errorLine(sendErrors.text, "Could not send the link")
+        var error = root.errorLine(sendErrors.text, "Could not send the link")
+        // omnilinkd 0.3.0 and older take "-" for the link itself.
+        if (web && error.indexOf("only http and https") >= 0) error = "Update OmniLink on this computer to send links from here"
+        root.linkResult = error
       }
     }
   }

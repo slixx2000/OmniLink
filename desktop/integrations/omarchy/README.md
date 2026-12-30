@@ -28,7 +28,7 @@ If you already ran `omnilink-setup`, you have this widget and need nothing from 
 
 ## Dependencies
 
-- `omnilinkd`, OmniLink's background service, from the link above. The widget only runs its commands (`status`, `pair`, `send-link`, `send-screenshot`, `ring`) and opens no network connection itself.
+- `omnilinkd`, OmniLink's background service, from the link above. The widget only runs its commands (`status`, `pair`, `send-link`, `send-screenshot`, `ring`) and opens no network connection itself. **Send a link** needs a version newer than 0.3.0.
 - `gdbus` (part of `glib2`, already on Omarchy), to notice changes at once.
 
 ## Settings

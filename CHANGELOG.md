@@ -2,6 +2,11 @@
 
 OmniLink follows [semantic versioning](https://semver.org/). Between releases, every change on `main` ships in the daily `nightly` pre-release.
 
+## Unreleased
+
+### Fixed
+- Links sent to the phone from the bar popup, the Omarchy menu and the key binding no longer show in the process list, where other programs could read a private token in them. `omnilinkd send-link -` reads the link from standard input.
+
 ## 0.3.0 (2026-12-28)
 
 Works with phones and computers on 0.1.0 and 0.2.0: the protocol version is unchanged, and each side turns off what the other does not have yet.

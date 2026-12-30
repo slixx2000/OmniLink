@@ -15,6 +15,6 @@ end
 
 phone("SUPER + CTRL + ALT + P", "Ring phone", "omnilinkd ring")
 phone("SUPER + CTRL + ALT + I", "Send last screenshot to phone", "omnilinkd send-screenshot")
-phone("SUPER + CTRL + ALT + V", "Send copied link to phone", "omnilinkd send-link \"$(wl-paste -n)\"")
+phone("SUPER + CTRL + ALT + V", "Send copied link to phone", "wl-paste -n | omnilinkd send-link -")
 phone("SUPER + CTRL + ALT + A", "Send a file to phone",
   "f=$(omarchy-file-select --title \"Send to phone\") && omnilinkd send-file \"$f\"")

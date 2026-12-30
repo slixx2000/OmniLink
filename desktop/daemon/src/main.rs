@@ -46,7 +46,9 @@ Usage:
                              Have the running daemon send an http(s) link to
                              a connected phone, which offers to open it. ID
                              (a prefix is enough) is needed only when more
-                             than one phone is connected.
+                             than one phone is connected. With - for URL it
+                             is read from standard input, where other
+                             programs cannot see it.
   omnilinkd ring [--stop] [ID]
                              Have the running daemon ring a connected phone,
                              even on silent, until it is stopped there or 2
@@ -250,7 +252,10 @@ async fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             "send-link" => {
-                let url = args.next().context("send-link needs a URL")?;
+                let url = args
+                    .next()
+                    .context("send-link needs a URL, or - to read it")?;
+                let url = link::from_arg(url, std::io::stdin().lock())?;
                 let prefix = args.next();
                 let bus = zbus::Connection::session()
                     .await

@@ -15,6 +15,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use olp::v1;
+use std::io::BufRead;
 use tracing::info;
 
 /// Longer links are refused, not truncated.
@@ -69,6 +70,22 @@ pub async fn send(daemon: &Daemon, device_id: &str, url: &str) -> Result<()> {
     daemon.send_to(device_id, &message).await
 }
 
+/// The link for `omnilinkd send-link`: `arg`, or for `-` the first line of
+/// `input`. Other processes can read a program's arguments, and a link can
+/// carry a private token, so whatever starts the command uses `-`.
+pub fn from_arg(arg: String, input: impl BufRead) -> Result<String> {
+    if arg != "-" {
+        return Ok(arg);
+    }
+    let mut line = String::new();
+    // Room for a line end, and for one byte too many to be refused.
+    input
+        .take(MAX_URL as u64 + 3)
+        .read_line(&mut line)
+        .context("could not read the link")?;
+    Ok(line.trim_end_matches(['\r', '\n']).into())
+}
+
 /// `omnilinkd send-link`: asks the running daemon on `bus` to send `url` to
 /// the connected device whose id starts with `prefix`, or to the only
 /// connected device. Returns that device's name.
@@ -118,6 +135,24 @@ pub async fn pick_device(bus: &zbus::Connection, prefix: Option<&str>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_link_from_input() {
+        let read = |input: &str| from_arg("-".into(), input.as_bytes()).unwrap();
+        assert_eq!(
+            read("https://e.com/?token=x\nmore"),
+            "https://e.com/?token=x"
+        );
+        assert_eq!(read("https://e.com\r\n"), "https://e.com");
+        assert_eq!(read("https://e.com"), "https://e.com");
+        assert!(validate(&read("")).is_err());
+        let max = format!("https://e.com/{}", "x".repeat(MAX_URL - 14));
+        assert!(validate(&read(&format!("{max}\r\n"))).is_ok());
+        // Refused, not cut to a link that passes.
+        assert!(validate(&read(&format!("{max}x"))).is_err());
+        let given = from_arg("https://e.com".into(), "other".as_bytes()).unwrap();
+        assert_eq!(given, "https://e.com");
+    }
 
     #[test]
     fn validates_links() {
