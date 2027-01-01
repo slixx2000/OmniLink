@@ -62,7 +62,7 @@ That is everything. The switch turns on clipboard sync for that computer too. Yo
 
 The phone app takes the computer's Omarchy theme while connected (Settings, **Match the computer's theme**).
 
-It can take the wallpaper too: turn on **Wallpaper** under Plugins (Home offers it once). The computer's wallpaper then shows behind the app, moving if the theme's does, and changes when you change it on the computer. **Set as this phone's wallpaper** puts it on Android's home and lock screen as well. Drag the preview to choose which part of a wide wallpaper shows, turn one seen from above **On its side** to fill the screen, or add **Drifting mist** to one that does not move. It comes over Wi-Fi only and holds still in battery saver.
+It can take the wallpaper too: turn on **Wallpaper** under Plugins (Home offers it once). The computer's wallpaper then shows behind the app, moving if the theme's does, and changes when you change it on the computer. **Set as this phone's wallpaper** puts it on Android's home and lock screen as well. Drag the preview to choose which part of a wide wallpaper shows, turn one seen from above **On its side** to fill the screen, or add **Drifting mist** to one that does not move. It comes over on Wi-Fi, or when the computer is on the phone's own hotspot, never over mobile data, and holds still in battery saver.
 
 ## 4. Troubleshooting
 
