@@ -353,6 +353,24 @@ class OmniLinkApp : Application() {
         val own = runCatching { NetworkInterface.getNetworkInterfaces().toList().flatMap { it.interfaceAddresses } }.getOrNull() ?: return true
         return !elsewhere(InetAddresses.parseNumericAddress(host), own.map { it.address to it.networkPrefixLength.toInt() })
     }
+
+    /** Whether the computer is on this phone's own hotspot: what goes to it uses no mobile data. */
+    fun onHotspot(deviceId: String): Boolean {
+        val host = currentAddress(deviceId)?.hostString?.takeIf(InetAddresses::isNumericAddress) ?: return false
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        // Newer Androids do list the hotspot, as a network without internet.
+        @Suppress("DEPRECATION")
+        val upstream = connectivity.allNetworks.filter { network ->
+            val it = connectivity.getNetworkCapabilities(network)
+            it == null || it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }.mapNotNull { connectivity.getLinkProperties(it)?.interfaceName }.toSet()
+        val interfaces = runCatching {
+            NetworkInterface.getNetworkInterfaces().toList().filterNot { it.isLoopback || it.isPointToPoint }
+                .associate { one -> one.name to one.interfaceAddresses.map { it.address to it.networkPrefixLength.toInt() } }
+        }.getOrNull() ?: return false
+        return onHotspot(InetAddresses.parseNumericAddress(host), interfaces, upstream)
+    }
 }
 
 /**
@@ -364,7 +382,19 @@ fun elsewhere(target: InetAddress, own: List<Pair<InetAddress, Int>>): Boolean {
     val bytes = target.address
     // IPv6's private range, fc00::/7, is not "site local" to Java.
     val private = target.isSiteLocalAddress || bytes.size == 16 && bytes[0].toInt() and 0xfe == 0xfc
-    return private && own.none { (address, prefix) ->
+    return private && !within(target, own)
+}
+
+/**
+ * Whether [target] is on one of this phone's [interfaces] (name to addresses and prefix lengths) that is not
+ * [upstream], one it gets its own internet through: its hotspot.
+ */
+fun onHotspot(target: InetAddress, interfaces: Map<String, List<Pair<InetAddress, Int>>>, upstream: Set<String>): Boolean =
+    within(target, interfaces.filterKeys { it !in upstream }.values.flatten())
+
+private fun within(target: InetAddress, networks: List<Pair<InetAddress, Int>>): Boolean {
+    val bytes = target.address
+    return networks.any { (address, prefix) ->
         val other = address.address
         other.size == bytes.size && (0 until prefix).all { bit ->
             val mask = 0x80 shr bit % 8

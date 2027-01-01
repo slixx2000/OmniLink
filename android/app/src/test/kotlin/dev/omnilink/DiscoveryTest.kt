@@ -44,4 +44,22 @@ class DiscoveryTest {
         assertEquals(false, away("2001:db8:1::9", mobile))
         assertEquals(false, away("fe80::9", mobile))
     }
+
+    /** What may go to the computer although the phone's own internet is metered. */
+    @Test
+    fun onlyTheHotspotCostsNoMobileData() {
+        fun on(address: String, prefix: Int) = listOf(InetAddress.getByName(address) to prefix)
+        fun free(target: String, upstream: Set<String>) = onHotspot(
+            InetAddress.getByName(target),
+            mapOf("rmnet_data5" to on("10.68.44.80", 27), "tun0" to on("10.8.0.2", 24), "swlan0" to on("10.71.16.28", 24)),
+            upstream,
+        )
+        val upstream = setOf("rmnet_data5", "tun0")
+        assertEquals(true, free("10.71.16.44", upstream))
+        assertEquals("another network", false, free("192.168.0.165", upstream))
+        assertEquals("the mobile network itself", false, free("10.68.44.90", upstream))
+        assertEquals("a VPN over mobile data", false, free("10.8.0.1", upstream))
+        // The same interface as the way to the internet is a Wi-Fi network, not a hotspot.
+        assertEquals(false, free("10.71.16.44", upstream + "swlan0"))
+    }
 }
