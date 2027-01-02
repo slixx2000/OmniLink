@@ -5,7 +5,7 @@
 mod fake_herdr;
 
 use fake_herdr::FakeHerdr;
-use olp::v1;
+use olp::{Name, v1};
 use omnilinkd::{
     battery::Reading,
     client::Connection,
@@ -90,6 +90,13 @@ struct FakeDesktop {
     /// The workspace map (None: unsupported), how to say it changed, and
     /// the commands run.
     workspaces: Mutex<Option<v1::WorkspaceMap>>,
+    /// The monitors (None: unsupported), the pictures taken of them as
+    /// (name, scale, quality), how large one is at quality 75, and whether
+    /// the screen locks while one is taken.
+    monitors: Mutex<Option<Vec<omnilinkd::screens::Monitor>>>,
+    pictures: Mutex<Vec<(String, f64, u8)>>,
+    picture_size: std::sync::atomic::AtomicUsize,
+    locks_meanwhile: std::sync::atomic::AtomicBool,
     workspaces_changed: Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
     workspace_commands: Mutex<Vec<omnilinkd::workspaces::Command>>,
     /// Where photo themes are received; None: no themes here.
@@ -135,6 +142,10 @@ impl Default for FakeDesktop {
             screen: Mutex::default(),
             rotations: Mutex::default(),
             workspaces: Mutex::default(),
+            monitors: Mutex::default(),
+            pictures: Mutex::default(),
+            picture_size: 10.into(),
+            locks_meanwhile: Default::default(),
             workspaces_changed: Mutex::default(),
             workspace_commands: Mutex::default(),
             theme_dir: Some(dir.join("theme")),
@@ -352,6 +363,31 @@ impl Desktop for FakeDesktop {
     fn workspaces(&self) -> Pending<'_, anyhow::Result<Option<v1::WorkspaceMap>>> {
         let map = self.workspaces.lock().unwrap().clone();
         Box::pin(async move { Ok(map) })
+    }
+
+    fn monitors(&self) -> Pending<'_, anyhow::Result<Option<Vec<omnilinkd::screens::Monitor>>>> {
+        let monitors = self.monitors.lock().unwrap().clone();
+        Box::pin(async move { Ok(monitors) })
+    }
+
+    fn picture<'a>(
+        &'a self,
+        name: &'a str,
+        scale: f64,
+        quality: u8,
+    ) -> Pending<'a, anyhow::Result<Vec<u8>>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let taken = (name.to_string(), scale, quality);
+        self.pictures.lock().unwrap().push(taken);
+        if self.locks_meanwhile.load(Relaxed) {
+            self.lock(true);
+        }
+        let size = self.picture_size.load(Relaxed) * usize::from(quality) / 75;
+        Box::pin(async move {
+            // Long enough for a second request to arrive meanwhile.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(vec![quality; size])
+        })
     }
 
     fn watch_workspaces(&self) -> Option<tokio::sync::mpsc::Receiver<()>> {
@@ -755,6 +791,17 @@ impl Phone {
 
     async fn receive<M: olp::Message + olp::Name + Default>(&mut self) -> M {
         self.conn.receive(&self.registry).await.unwrap()
+    }
+
+    /// The next `Screens`, past the states remote input sends meanwhile.
+    async fn receive_screens(&mut self) -> v1::Screens {
+        loop {
+            let envelope = self.conn.receive_envelope(&self.registry).await.unwrap();
+            if envelope.message_type == v1::RemoteInputState::full_name() {
+                continue;
+            }
+            return wire::unpack(&envelope).unwrap();
+        }
     }
 
     /// Asserts the daemon pushed nothing: a marker Ping sent now is the next
@@ -4932,6 +4979,152 @@ async fn workspace_map_follows_the_desktop_while_remote_input_is_allowed() {
             .unwrap()
             .is_closed()
     );
+}
+
+fn monitor(name: &str, asleep: bool) -> omnilinkd::screens::Monitor {
+    omnilinkd::screens::Monitor {
+        screen: v1::ComputerScreen {
+            name: name.into(),
+            width: 1920,
+            height: 1080,
+            asleep,
+            ..Default::default()
+        },
+        scale: 1.0,
+    }
+}
+
+#[tokio::test]
+async fn screens_are_shown_only_to_an_allowed_phone() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let two = || Some(vec![monitor("eDP-1", false), monitor("HDMI-A-1", false)]);
+    *fake.monitors.lock().unwrap() = two();
+    let mut phone = Phone::connect(addr).await;
+    let id = phone.id.clone();
+    let ask = |screen: &str, max_size| v1::ScreensRequest {
+        screen: screen.into(),
+        max_size,
+    };
+    let refused = |reason: &str| v1::Screens {
+        unavailable: reason.into(),
+        ..Default::default()
+    };
+    let taken = || std::mem::take(&mut *fake.pictures.lock().unwrap());
+
+    // Off by default, also for a phone that may use remote input.
+    desktop.registry.set_remote_input(&id, true).unwrap();
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    assert_eq!(phone.receive_screens().await, refused("off"));
+    assert!(taken().is_empty());
+
+    // Allowed: both, at the default size, and it shows.
+    let mut events = desktop.subscribe();
+    assert!(omnilinkd::screens::set(&desktop, &id, true).unwrap());
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    let screens = phone.receive_screens().await.screens;
+    assert_eq!(screens.len(), 2);
+    assert!(screens.iter().all(|s| s.picture == [75; 10]));
+    assert_eq!(
+        taken(),
+        [("eDP-1".into(), 0.5, 75), ("HDMI-A-1".into(), 0.5, 75)]
+    );
+    let on = Event::ScreenViewActive(id.clone(), true);
+    while next_event(&mut events).await != on {}
+
+    // One of them, in full: the other is listed without a picture.
+    phone.conn.send(&ask("HDMI-A-1", 2000)).await.unwrap();
+    let screens = phone.receive_screens().await.screens;
+    assert!(screens[0].picture.is_empty() && !screens[1].picture.is_empty());
+    assert_eq!(taken(), [("HDMI-A-1".into(), 1.0, 75)]);
+
+    // A second request while the first is answered is refused.
+    phone.conn.send(&ask("eDP-1", 0)).await.unwrap();
+    phone.conn.send(&ask("eDP-1", 0)).await.unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    phone.receive_screens().await;
+    taken();
+
+    // Too large for its share: a lower quality, and never over the frame.
+    fake.picture_size.store(600 * 1024, Relaxed);
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    let screens = phone.receive_screens().await.screens;
+    assert!(screens.iter().all(|s| s.picture.len() == 400 * 1024));
+    fake.picture_size.store(100 << 20, Relaxed);
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    let screens = phone.receive_screens().await.screens;
+    assert!(screens.iter().all(|s| s.picture.is_empty()));
+    fake.picture_size.store(10, Relaxed);
+    taken();
+
+    // A monitor that sleeps is listed, not pictured.
+    *fake.monitors.lock().unwrap() = Some(vec![monitor("eDP-1", true)]);
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    assert!(phone.receive_screens().await.screens[0].asleep);
+    assert!(taken().is_empty());
+    *fake.monitors.lock().unwrap() = None;
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    assert_eq!(phone.receive_screens().await, refused("unsupported"));
+    *fake.monitors.lock().unwrap() = two();
+
+    // Locked while the picture was taken: it is not sent.
+    fake.locks_meanwhile.store(true, Relaxed);
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    assert_eq!(phone.receive_screens().await, refused("locked"));
+    assert!(!taken().is_empty());
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    assert_eq!(phone.receive_screens().await, refused("locked"));
+    assert!(taken().is_empty());
+
+    // Turned off: it no longer shows, and nothing is sent.
+    fake.locks_meanwhile.store(false, Relaxed);
+    fake.lock(false);
+    assert!(omnilinkd::screens::set(&desktop, &id, false).unwrap());
+    let off = Event::ScreenViewActive(id.clone(), false);
+    while next_event(&mut events).await != off {}
+    phone.conn.send(&ask("", 0)).await.unwrap();
+    assert_eq!(phone.receive_screens().await, refused("off"));
+    assert!(!omnilinkd::screens::set(&desktop, "nobody", true).unwrap());
+}
+
+#[tokio::test]
+async fn viewing_the_screens_is_a_setting_and_shown_on_the_bus() {
+    let fake = Arc::new(FakeDesktop::default());
+    *fake.monitors.lock().unwrap() = Some(vec![monitor("eDP-1", false)]);
+    let Some(mut desktop) = NotifyingDesktop::start_with(Duration::from_secs(30), fake).await
+    else {
+        return;
+    };
+    let mut phone = desktop.phone().await;
+    let (client, id) = (desktop.client.clone(), phone.id.clone());
+    let get = async |method: &str, id: &str| -> zbus::Result<bool> {
+        call(&client, method, &id).await?.body().deserialize()
+    };
+    assert!(!get("ScreenView", &id).await.unwrap());
+    assert!(get("ScreenView", "nobody").await.is_err());
+    assert!(get("Viewing", "nobody").await.is_err());
+    assert!(
+        call(&client, "SetScreenView", &("nobody", true))
+            .await
+            .is_err()
+    );
+    call(&client, "SetScreenView", &(&id, true)).await.unwrap();
+    assert!(get("ScreenView", &id).await.unwrap());
+    assert!(!get("Viewing", &id).await.unwrap());
+
+    let request = v1::ScreensRequest::default();
+    phone.conn.send(&request).await.unwrap();
+    assert_eq!(phone.receive_screens().await.screens.len(), 1);
+    assert!(get("Viewing", &id).await.unwrap());
+    let status = omnilinkd::status::query(Some(&client)).await;
+    assert_eq!(status["phones"][0]["viewing"], true);
+    let notice = desktop.next_notification().await;
+    assert_eq!(notice.summary, "phone is viewing this computer's screens");
+
+    // It stops asking: 5 s later the notice goes.
+    assert!(matches!(desktop.next_call().await, Call::Close(n) if n == notice.id));
+    assert!(!get("Viewing", &id).await.unwrap());
 }
 
 /// In place of `alerts::SETTLE`.

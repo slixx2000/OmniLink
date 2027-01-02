@@ -54,6 +54,7 @@ Daemon::Daemon(QDBusConnection bus, QObject *parent)
     m_bus.connect(Service, Path, Interface, "BatteryChanged", this, SLOT(onBattery(QString, bool, uint, bool)));
     m_bus.connect(Service, Path, Interface, "RemoteInputActive", this, SLOT(onRemoteInputActive(QString, bool)));
     m_bus.connect(Service, Path, Interface, "AgentTaskActive", this, SLOT(onAgentTaskActive(QString, bool)));
+    m_bus.connect(Service, Path, Interface, "ScreenViewActive", this, SLOT(onScreenViewActive(QString, bool)));
     m_bus.connect(Service, Path, Interface, "PairingRequested", this,
                   SLOT(onPairingRequested(QString, QString, QString)));
     m_bus.connect(Service, Path, Interface, "PairingEnded", this, SLOT(onPairingEnded(QString, QString, bool)));
@@ -122,11 +123,14 @@ void Daemon::refresh() {
                 QVariantMap phone{{"id", device.id},     {"name", device.name}, {"connected", device.connected},
                                   {"known", false},      {"percent", 0},        {"charging", false},
                                   {"clipboard", false},  {"remoteInput", false}, {"controlling", false},
-                                  {"agentTasks", false}, {"agentTask", false},   {"presenceLock", false}};
+                                  {"agentTasks", false}, {"agentTask", false},   {"presenceLock", false},
+                                  {"screenView", false}, {"viewing", false}};
                 const auto remote = call("RemoteInput", {device.id}).arguments();
                 phone["remoteInput"] = !remote.isEmpty() && remote.first().toBool();
                 const auto tasks = call("AgentTasks", {device.id}).arguments();
                 phone["agentTasks"] = !tasks.isEmpty() && tasks.first().toBool();
+                const auto view = call("ScreenView", {device.id}).arguments();
+                phone["screenView"] = !view.isEmpty() && view.first().toBool();
                 const auto presence = call("PresenceLock", {device.id}).arguments();
                 phone["presenceLock"] = !presence.isEmpty() && presence.first().toBool();
                 if (device.connected) {
@@ -142,6 +146,8 @@ void Daemon::refresh() {
                     phone["controlling"] = !controlling.isEmpty() && controlling.first().toBool();
                     const auto task = call("AgentTaskRunning", {device.id}).arguments();
                     phone["agentTask"] = !task.isEmpty() && task.first().toBool();
+                    const auto viewing = call("Viewing", {device.id}).arguments();
+                    phone["viewing"] = !viewing.isEmpty() && viewing.first().toBool();
                 }
                 phones.append(phone);
             }
@@ -171,6 +177,8 @@ void Daemon::onBattery(const QString &id, bool known, uint percent, bool chargin
 void Daemon::onRemoteInputActive(const QString &id, bool active) { setPhoneFlag(id, "controlling", active); }
 
 void Daemon::onAgentTaskActive(const QString &id, bool active) { setPhoneFlag(id, "agentTask", active); }
+
+void Daemon::onScreenViewActive(const QString &id, bool active) { setPhoneFlag(id, "viewing", active); }
 
 void Daemon::setPhoneFlag(const QString &id, const QString &key, bool value) {
     for (auto &entry : m_phones) {
@@ -265,6 +273,8 @@ QString Daemon::stopRinging(const QString &id) {
 QString Daemon::setRemoteInput(const QString &id, bool on) { return setSetting("SetRemoteInput", id, on); }
 
 QString Daemon::setAgentTasks(const QString &id, bool on) { return setSetting("SetAgentTasks", id, on); }
+
+QString Daemon::setScreenView(const QString &id, bool on) { return setSetting("SetScreenView", id, on); }
 
 QString Daemon::setPresenceLock(const QString &id, bool on) { return setSetting("SetPresenceLock", id, on); }
 

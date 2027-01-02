@@ -49,6 +49,9 @@ Item {
     property string tasksError: ""
     readonly property bool agentTasks: !!phone && phone.agentTasks
     readonly property bool agentTask: !!phone && phone.agentTask
+    property string viewError: ""
+    readonly property bool screenView: !!phone && phone.screenView
+    readonly property bool viewing: !!phone && phone.viewing
     property string presenceError: ""
     readonly property bool presenceLock: !!phone && phone.presenceLock
     // Local: the phone reports nothing. It stops by itself after 2 minutes.
@@ -429,6 +432,48 @@ Item {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         text: page.remoteError
+        color: theme.error
+        font.pixelSize: 13
+      }
+    }
+
+    Section { label: qsTr("screens") }
+    Card {
+      spacing: 8
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 12
+        Mono {
+          Layout.fillWidth: true
+          wrapMode: Text.Wrap
+          text: qsTr("Allow viewing screens")
+        }
+        Switch {
+          checked: page.screenView
+          Accessible.name: qsTr("Allow viewing screens")
+          onToggled: {
+            page.viewError = daemon.setScreenView(page.phone.id, checked)
+            checked = Qt.binding(function() { return page.screenView })
+          }
+        }
+      }
+      Body {
+        font.pixelSize: 13
+        text: qsTr("The phone can see what every monitor of this computer shows while this is on, but not while the computer is locked.")
+      }
+      Mono {
+        visible: page.viewing
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: qsTr("Viewing this computer's screens now")
+        color: theme.accentText
+        font.pixelSize: 13
+      }
+      Mono {
+        visible: page.viewError !== ""
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: page.viewError
         color: theme.error
         font.pixelSize: 13
       }

@@ -216,7 +216,8 @@ class MainActivity : ComponentActivity() {
 
 // Routes, kept as a string so rememberSaveable restores them. The drawer's destinations are top level;
 // "device/<id>" sits under Home, "plugin/<key>" under Plugins, "excluded" under the notifications plugin,
-// "touchpad/<id>", "present/<id>", "workspaces/<id>" and "dictate/<id>" under the remote input plugin; "ask/<id>" (the Ask
+// "touchpad/<id>", "present/<id>", "workspaces/<id>" and "dictate/<id>" under the remote input plugin;
+// "screens/<id>" (or "screens/<id>?<monitor>", from the widget) under the computer screens plugin; "ask/<id>" (the Ask
 // agent quick action), "phototheme/<id>" (feature 7.4, also from Settings) and "flick/<id>" (Flick to computer) under Home.
 private const val HOME = "home"
 private const val PAIR = "pair"
@@ -230,6 +231,7 @@ private const val TOUCHPAD = "touchpad/"
 private const val PRESENT = "present/"
 private const val WORKSPACES = "workspaces/"
 private const val DICTATE = "dictate/"
+private const val SCREENS = "screens/"
 private const val TILES = "tiles"
 private const val ASK = "ask/"
 private const val PHOTO_THEME = "phototheme/"
@@ -242,15 +244,21 @@ private fun up(route: String) = when {
     route.startsWith(PLUGIN) -> PLUGINS
     route == EXCLUDED -> PLUGIN + Plugin.NOTIFICATIONS.key
     remote(route) -> PLUGIN + Plugin.INPUT.key
+    route.startsWith(SCREENS) -> PLUGIN + Plugin.SCREENS.key
     else -> HOME
 }
 
 private const val EXTRA_ROUTE = "dev.omnilink.ROUTE"
 
 /** Opens the app on [plugin]'s screen, in the existing task if there is one. */
-fun pluginIntent(context: Context, plugin: Plugin): Intent =
+fun pluginIntent(context: Context, plugin: Plugin): Intent = routeIntent(context, PLUGIN + plugin.key)
+
+/** The route of [deviceId]'s screens, with [screen] filling the phone if given. */
+fun screensRoute(deviceId: String, screen: String? = null) = SCREENS + deviceId + if (screen == null) "" else "?$screen"
+
+fun routeIntent(context: Context, route: String): Intent =
     Intent(context, MainActivity::class.java)
-        .putExtra(EXTRA_ROUTE, PLUGIN + plugin.key)
+        .putExtra(EXTRA_ROUTE, route)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
 private class Destination(val route: String, @DrawableRes val icon: Int, val label: String)
@@ -266,7 +274,7 @@ private val destinations = listOf(
 /** Which drawer entry a route belongs to. */
 private fun section(route: String) = when {
     route.startsWith(DEVICE) -> HOME
-    route.startsWith(PLUGIN) || route == EXCLUDED || remote(route) -> PLUGINS
+    route.startsWith(PLUGIN) || route == EXCLUDED || remote(route) || route.startsWith(SCREENS) -> PLUGINS
     else -> route
 }
 
@@ -306,10 +314,10 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                 // The code prompt takes the whole screen while it is up, whatever was showing.
                 Crossfade(if (pairing != null) "code" else route, label = "screen") { target ->
                     // On a tablet, a foldable or in landscape, a readable column in the middle; the remotes use it all.
-                    val remote = remote(target)
+                    val remote = remote(target) || target.startsWith(SCREENS)
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         Box(if (remote) Modifier.fillMaxSize() else Modifier.widthIn(max = 640.dp).fillMaxSize()) {
-                            val id = target.substringAfter('/')
+                            val id = target.substringAfter('/').substringBefore('?')
                             val device = paired.find { it.id == id }
                             val plugin = Plugin.entries.find { it.key == id }
                             when {
@@ -323,6 +331,7 @@ private fun App(app: OmniLinkApp, requested: MutableState<String?>) {
                                 target.startsWith(DICTATE) && device != null -> DictationScreen(app, device) { route = up(target) }
                                 target.startsWith(PRESENT) && device != null -> PresentationScreen(app, device) { route = up(target) }
                                 target.startsWith(WORKSPACES) && device != null -> WorkspacesScreen(app, device) { route = up(target) }
+                                target.startsWith(SCREENS) && device != null -> ComputerScreensScreen(app, device, target.substringAfter('?', "").ifEmpty { null }) { route = up(target) }
                                 target == TILES -> Page("Quick actions", { BackButton { route = HOME } }) { EditTiles(app) }
                                 target.startsWith(ASK) && device != null ->
                                     Page("Ask agent", { BackButton { route = HOME } }) { AgentTaskCard(app, device, focus = true) }
@@ -681,6 +690,7 @@ private fun PairingCode(request: PairingRequestUi) {
 @Composable
 private fun DeviceScreen(app: OmniLinkApp, device: PairedDevice, state: LinkState?, onBack: () -> Unit, onPlugin: (Plugin) -> Unit) {
     val access by app.notifications.access.collectAsState()
+    val screens by app.screensAllowed.collectAsState()
     val remote by app.remoteInput.states.collectAsState()
     var confirmUnpair by rememberSaveable { mutableStateOf(false) }
 
@@ -695,7 +705,7 @@ private fun DeviceScreen(app: OmniLinkApp, device: PairedDevice, state: LinkStat
 
         SectionLabel("plugins")
         Rows(Plugin.entries) { plugin ->
-            val (word, color) = plugin.forDevice(device, access, remote[device.id]?.allowed == true)
+            val (word, color) = plugin.forDevice(device, access, remote[device.id]?.allowed == true, device.id in screens)
             Row(
                 Modifier.fillMaxWidth().clickable { onPlugin(plugin) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

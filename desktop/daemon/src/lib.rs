@@ -30,6 +30,7 @@ pub mod photo_theme;
 pub mod photos;
 pub mod presence;
 pub mod registry;
+pub mod screens;
 pub mod server;
 pub mod sms;
 pub mod status;

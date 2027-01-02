@@ -13,6 +13,9 @@ pub struct Device {
     /// prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_tasks: bool,
+    /// Feature 7.7: the device may see what this computer's screens show.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen_view: bool,
     /// Feature 3.6: lock this computer when the device leaves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub presence_lock: bool,
@@ -81,6 +84,16 @@ impl Registry {
     /// Returns whether the device is paired (nothing changes if not).
     pub fn set_agent_tasks(&self, device_id: &str, on: bool) -> Result<bool> {
         self.update(device_id, |device| device.agent_tasks = on)
+    }
+
+    /// The device's screen viewing setting; `None` when it is not paired.
+    pub fn screen_view(&self, device_id: &str) -> Option<bool> {
+        Some(self.device(device_id)?.screen_view)
+    }
+
+    /// Returns whether the device is paired (nothing changes if not).
+    pub fn set_screen_view(&self, device_id: &str, on: bool) -> Result<bool> {
+        self.update(device_id, |device| device.screen_view = on)
     }
 
     /// The device's presence lock setting; `None` when it is not paired.

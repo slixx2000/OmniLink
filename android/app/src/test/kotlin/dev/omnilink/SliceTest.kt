@@ -685,6 +685,25 @@ class SliceTest {
         }
     }
 
+    @Test
+    fun screensNeedPermission() = runBlocking {
+        assumeTrue("daemon not built", daemonBinary.canExecute())
+        val link = pairedLink()
+        val screens = ComputerScreens()
+        screens.attach("computer", link)
+        val job = launch(Dispatchers.Default) { link.run() }
+        try {
+            withTimeout(20_000) { link.state.first { it is LinkState.Connected } }
+            // "Allow viewing screens" is off by default: an answer, with the reason and nothing else.
+            val answer = screens.request("computer", null, 960)
+            assertEquals("off", answer.unavailable)
+            assertEquals(0, answer.screensCount)
+            assertTrue(link.state.value is LinkState.Connected)
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
     /** Starts a private session bus for the daemon (skipping without dbus-daemon or a daemon without send-file). */
     private fun privateBus() {
         val dbus = listOf("/usr/bin/dbus-daemon", "/bin/dbus-daemon").map(::File).firstOrNull { it.canExecute() }

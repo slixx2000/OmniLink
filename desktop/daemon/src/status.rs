@@ -7,7 +7,7 @@
 //! first connected phone; the tooltip lists every paired one. `phones` (absent
 //! when stopped) lists every paired phone with its id, connection, battery,
 //! clipboard sync, remote input setting, whether it is controlling this
-//! computer now, agent task setting, whether an agent task it started
+//! computer or viewing its screens now, agent task setting, whether an agent task it started
 //! runs and presence lock, for richer clients such as the Omarchy popup.
 
 use crate::{battery::Reading, dbus};
@@ -29,6 +29,8 @@ pub struct Phone {
     /// Its camera is a camera here now (feature 5.1).
     pub camera: bool,
     pub agent_task: bool,
+    /// It is viewing this computer's screens now (feature 7.7).
+    pub viewing: bool,
 }
 
 /// Asks the daemon on `bus`; no bus or no daemon gives `class: stopped`.
@@ -67,6 +69,7 @@ async fn phones(bus: &zbus::Connection) -> zbus::Result<Vec<Phone>> {
             phone.microphone = flag("Microphone", &id).await;
             phone.camera = flag("Camera", &id).await;
             phone.agent_task = flag("AgentTaskRunning", &id).await;
+            phone.viewing = flag("Viewing", &id).await;
         }
         phones.push(Phone { id, name, ..phone });
     }
@@ -91,6 +94,7 @@ pub fn render(phones: Option<&[Phone]>) -> Value {
                     "microphone": phone.microphone,
                     "camera": phone.camera,
                     "agent_task": phone.agent_task,
+                    "viewing": phone.viewing,
                 })
             })
             .collect();
@@ -146,6 +150,7 @@ mod tests {
             microphone: connected,
             camera: !connected,
             agent_task: !connected,
+            viewing: connected,
         }
     }
 
@@ -199,10 +204,12 @@ mod tests {
             json!([
                 {"id": "id-Old", "name": "Old", "connected": false, "percentage": null,
                  "charging": false, "clipboard": false,
-                 "controlling": false, "microphone": false, "camera": true, "agent_task": true},
+                 "controlling": false, "microphone": false, "camera": true, "agent_task": true,
+                 "viewing": false},
                 {"id": "id-Pixel", "name": "Pixel", "connected": true, "percentage": 85,
                  "charging": true, "clipboard": true,
-                 "controlling": true, "microphone": true, "camera": false, "agent_task": false},
+                 "controlling": true, "microphone": true, "camera": false, "agent_task": false,
+                 "viewing": true},
             ])
         );
     }

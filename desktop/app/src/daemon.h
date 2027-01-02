@@ -107,6 +107,10 @@ public:
     // with a prompt. Each phone's entry has it as `agentTasks`, and
     // `agentTask` while one it started runs (AgentTaskActive).
     Q_INVOKABLE QString setAgentTasks(const QString &id, bool on);
+    // Viewing the screens (feature 7.7): the phone may see what this
+    // computer's monitors show. Each phone's entry has it as `screenView`,
+    // and `viewing` while the phone is looking (ScreenViewActive).
+    Q_INVOKABLE QString setScreenView(const QString &id, bool on);
     // The presence lock (feature 3.6): lock this computer when the phone
     // leaves. Each phone's entry has it as `presenceLock`.
     Q_INVOKABLE QString setPresenceLock(const QString &id, bool on);
@@ -135,6 +139,7 @@ private slots:
     void onBattery(const QString &id, bool known, uint percent, bool charging);
     void onRemoteInputActive(const QString &id, bool active);
     void onAgentTaskActive(const QString &id, bool active);
+    void onScreenViewActive(const QString &id, bool active);
     void onPairingRequested(const QString &requestId, const QString &name, const QString &code);
     void onPairingEnded(const QString &id, const QString &name, bool paired);
     void onTransferProgress(const QString &transferId, const QString &id, qulonglong done, qulonglong total);

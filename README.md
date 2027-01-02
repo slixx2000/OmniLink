@@ -33,6 +33,7 @@ The phone and the computer find each other, pair once by comparing a 6-digit cod
 | Computer status on the phone (opt-in) | battery, charging and lock state, plus a home-screen widget | any Linux computer; no battery shows as such |
 | Phone as a microphone | started on the phone, Stop in its notification | a PipeWire source "<phone> (OmniLink)"; the bar shows it is on |
 | Phone as a webcam | started on the phone, front or back camera, upright or sideways | the v4l2loopback camera "OmniLink" (set up once, below); the bar shows it is on |
+| The computer's screens (allowed per phone on the desktop) | how many monitors there are and what each one shows, live; tap one to look closer | Hyprland, with `grim`; the bar shows when a phone is looking |
 | Phone screen mirroring | started on the phone, Android asks each time; watch only | a window with the phone's screen (`ffplay`, part of ffmpeg); closing it stops sharing |
 | Presence lock (opt-in, desktop app) | | locks the computer a minute after the connection to the phone is lost (up to two and a half after it goes out of range); never unlocks |
 | Omarchy menu and launcher | | a Phone submenu in Super+Space: ring, send, pair, open the app |

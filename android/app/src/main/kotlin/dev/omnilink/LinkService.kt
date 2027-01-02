@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
@@ -61,10 +62,19 @@ class LinkService : Service() {
         }
     }
 
+    /** Sent only to receivers registered while running, hence here and not in the manifest. */
+    private val unlocked = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val widgets = (application as OmniLinkApp).screensWidgets
+            if (intent.action == Intent.ACTION_SCREEN_OFF) widgets.sleep() else widgets.wake()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_SCREEN_OFF) })
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Connection", NotificationManager.IMPORTANCE_LOW),
         )
@@ -116,6 +126,7 @@ class LinkService : Service() {
             app.find.attach(id, link)
             app.remoteInput.attach(id, link)
             app.workspaces.attach(id, link)
+            app.computerScreens.attach(id, link)
             app.agents.attach(id, link)
             app.computer.attach(id, link)
             app.wallpapers.attach(id, link)
@@ -134,6 +145,7 @@ class LinkService : Service() {
             link.on(Types.ERROR) { envelope ->
                 val error = Error.parseFrom(envelope.payload)
                 if (app.agentTasks.refused(id, envelope.requestId, error.message)) return@on
+                if (app.computerScreens.refused(envelope.requestId, error)) return@on
                 Log.w("OmniLink", "$id answered ${envelope.requestId} with ${error.code}: ${error.message}")
             }
             links[id] = link to scope.launch {
@@ -193,6 +205,7 @@ class LinkService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(unlocked)
         if (started) {
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
             battery.stop()
