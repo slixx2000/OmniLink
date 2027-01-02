@@ -179,18 +179,32 @@ pub(crate) async fn refusal(
     None
 }
 
-#[derive(Default)]
 pub struct RemoteInput {
     gate: Gate<v1::RemoteInputState>,
     /// Buttons each device holds down.
     held: Mutex<HashMap<String, HashSet<MouseButton>>>,
     /// When each device was last refused.
     refused: Mutex<HashMap<String, Instant>>,
-    /// Devices controlling the desktop → their last input.
-    shown: Mutex<HashMap<String, Instant>>,
-    /// `INDICATOR_IDLE` unless a test set another.
-    idle: Mutex<Option<Duration>>,
+    /// Devices controlling the desktop.
+    indicator: Indicator,
     polling: AtomicBool,
+}
+
+impl Default for RemoteInput {
+    fn default() -> Self {
+        Self {
+            gate: Gate::default(),
+            held: Mutex::default(),
+            refused: Mutex::default(),
+            indicator: Indicator::new(
+                "is controlling this computer",
+                INDICATOR_IDLE,
+                Event::RemoteInputActive,
+                |daemon| &daemon.input.indicator,
+            ),
+            polling: AtomicBool::default(),
+        }
+    }
 }
 
 impl RemoteInput {
@@ -207,16 +221,12 @@ impl RemoteInput {
     /// Whether the device is controlling the desktop now (D-Bus
     /// `Controlling`).
     pub fn controlling(&self, device_id: &str) -> bool {
-        self.shown.lock().unwrap().contains_key(device_id)
+        self.indicator.active(device_id)
     }
 
     /// How long without input before the device stops controlling (tests).
     pub fn set_idle(&self, idle: Duration) {
-        *self.idle.lock().unwrap() = Some(idle);
-    }
-
-    fn idle(&self) -> Duration {
-        self.idle.lock().unwrap().unwrap_or(INDICATOR_IDLE)
+        *self.indicator.idle.lock().unwrap() = idle;
     }
 }
 
@@ -406,63 +416,103 @@ pub fn forget(daemon: &Daemon, device_id: &str) {
     input.gate.forget(device_id);
     input.refused.lock().unwrap().remove(device_id);
     daemon.gestures.forget(device_id);
-    // Its indicator task sees this and withdraws the notification.
-    if input.shown.lock().unwrap().remove(device_id).is_some() {
-        daemon.emit(Event::RemoteInputActive(device_id.into(), false));
-    }
+    input.indicator.forget(daemon, device_id);
     release(daemon, device_id);
 }
 
 /// Shows that the device is in control, or keeps it shown.
 pub(crate) fn indicate(daemon: &Arc<Daemon>, device_id: &str) {
-    let shown = &daemon.input.shown;
-    if shown
-        .lock()
-        .unwrap()
-        .insert(device_id.into(), Instant::now())
-        .is_some()
-    {
-        return;
+    daemon.input.indicator.mark(daemon, device_id);
+}
+
+/// Which devices are doing something the user here should see (controlling
+/// the desktop, or viewing its screens in `screens`): from the first `mark`
+/// until `idle` after the last, as an event and a quiet notification.
+pub(crate) struct Indicator {
+    /// Devices shown → their last mark.
+    shown: Mutex<HashMap<String, Instant>>,
+    idle: Mutex<Duration>,
+    /// The notification's summary, after the device's name.
+    what: &'static str,
+    event: fn(String, bool) -> Event,
+    /// Where the daemon keeps this indicator.
+    of: fn(&Daemon) -> &Indicator,
+}
+
+impl Indicator {
+    pub(crate) fn new(
+        what: &'static str,
+        idle: Duration,
+        event: fn(String, bool) -> Event,
+        of: fn(&Daemon) -> &Indicator,
+    ) -> Self {
+        Self {
+            shown: Mutex::default(),
+            idle: Mutex::new(idle),
+            what,
+            event,
+            of,
+        }
     }
-    daemon.emit(Event::RemoteInputActive(device_id.into(), true));
-    let bus = daemon.notifications.bus().cloned();
-    let name = daemon.connected().remove(device_id).unwrap_or_default();
-    let summary = format!("{name} is controlling this computer");
-    let (desktop, id) = (daemon.desktop.clone(), device_id.to_string());
-    let daemon = Arc::downgrade(daemon);
-    tokio::spawn(async move {
-        let notification = match &bus {
-            Some(bus) => notify::indicator(bus, &summary, "")
-                .await
-                .inspect_err(|error| warn!("could not show the remote input notice: {error}"))
-                .ok(),
-            None => None,
-        };
-        while let Some(daemon) = daemon.upgrade() {
-            let input = &daemon.input;
-            let last = input.shown.lock().unwrap().get(&id).copied();
-            // Gone: `forget` said so.
-            let Some(last) = last else { break };
-            let (idle, quiet) = (input.idle(), last.elapsed());
-            if quiet < idle {
-                drop(daemon);
-                sleep(idle - quiet).await;
-                continue;
-            }
-            // Unless input came meanwhile, in which case keep going.
-            let mut shown = input.shown.lock().unwrap();
-            if shown.get(&id) == Some(&last) {
-                shown.remove(&id);
-                drop(shown);
-                daemon.emit(Event::RemoteInputActive(id.clone(), false));
-                break;
-            }
+
+    pub(crate) fn active(&self, device_id: &str) -> bool {
+        self.shown.lock().unwrap().contains_key(device_id)
+    }
+
+    /// The device stopped. Its task sees this and withdraws the notification.
+    pub(crate) fn forget(&self, daemon: &Daemon, device_id: &str) {
+        if self.shown.lock().unwrap().remove(device_id).is_some() {
+            daemon.emit((self.event)(device_id.into(), false));
         }
-        if let (Some(bus), Some(notification)) = (bus, notification) {
-            let _ = notify::close(&bus, notification).await;
-            desktop.dismiss_notification(&summary).await;
+    }
+
+    pub(crate) fn mark(&self, daemon: &Arc<Daemon>, device_id: &str) {
+        let now = Instant::now();
+        let before = self.shown.lock().unwrap().insert(device_id.into(), now);
+        if before.is_some() {
+            return;
         }
-    });
+        daemon.emit((self.event)(device_id.into(), true));
+        let bus = daemon.notifications.bus().cloned();
+        let name = daemon.connected().remove(device_id).unwrap_or_default();
+        let summary = format!("{name} {}", self.what);
+        let (desktop, id) = (daemon.desktop.clone(), device_id.to_string());
+        let (of, event) = (self.of, self.event);
+        let daemon = Arc::downgrade(daemon);
+        tokio::spawn(async move {
+            let notification = match &bus {
+                Some(bus) => notify::indicator(bus, &summary, "")
+                    .await
+                    .inspect_err(|error| warn!("could not show \"{summary}\": {error}"))
+                    .ok(),
+                None => None,
+            };
+            while let Some(daemon) = daemon.upgrade() {
+                let indicator = of(&daemon);
+                let last = indicator.shown.lock().unwrap().get(&id).copied();
+                // Gone: `forget` said so.
+                let Some(last) = last else { break };
+                let (idle, quiet) = (*indicator.idle.lock().unwrap(), last.elapsed());
+                if quiet < idle {
+                    drop(daemon);
+                    sleep(idle - quiet).await;
+                    continue;
+                }
+                // Unless it was marked meanwhile, in which case keep going.
+                let mut shown = indicator.shown.lock().unwrap();
+                if shown.get(&id) == Some(&last) {
+                    shown.remove(&id);
+                    drop(shown);
+                    daemon.emit(event(id.clone(), false));
+                    break;
+                }
+            }
+            if let (Some(bus), Some(notification)) = (bus, notification) {
+                let _ = notify::close(&bus, notification).await;
+                desktop.dismiss_notification(&summary).await;
+            }
+        });
+    }
 }
 
 /// Linux input event codes (`linux/input-event-codes.h`).

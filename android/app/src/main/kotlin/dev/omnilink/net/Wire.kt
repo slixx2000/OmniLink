@@ -82,6 +82,8 @@ object Types {
     const val WORKSPACE_MAP_WATCH = "olp.v1.WorkspaceMapWatch"
     const val WORKSPACE_MAP = "olp.v1.WorkspaceMap"
     const val WORKSPACE_COMMAND = "olp.v1.WorkspaceCommand"
+    const val SCREENS_REQUEST = "olp.v1.ScreensRequest"
+    const val SCREENS = "olp.v1.Screens"
 }
 
 /** The peer told us we are no longer (or never were) paired with it. */

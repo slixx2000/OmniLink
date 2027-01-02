@@ -66,13 +66,16 @@ Panel {
     return null
   }
   readonly property string taskText: tasker ? tasker.name + " started an agent task" : ""
+  // Phones looking at this computer's screens now (feature 7.7).
+  readonly property string viewingText: phones.filter(function(p) { return p.viewing })
+    .map(function(p) { return p.name + " is viewing this computer's screens" }).join("\n")
   // Phones whose microphone is a microphone here now (feature 5.2).
   readonly property string microphoneText: phones.filter(function(p) { return p.microphone || p.camera })
     .map(function(p) {
       var on = [p.camera ? "camera" : "", p.microphone ? "microphone" : ""].filter(function(t) { return t !== "" })
       return p.name + "'s " + on.join(" and ") + (on.length > 1 ? " are on" : " is on")
     }).join("\n")
-  readonly property string activeText: [controllingText, taskText, microphoneText].filter(function(t) { return t !== "" }).join("\n")
+  readonly property string activeText: [controllingText, viewingText, taskText, microphoneText].filter(function(t) { return t !== "" }).join("\n")
 
   // File transfers running now, and all of them as one (null for none).
   property var transfers: ({})

@@ -39,6 +39,8 @@ public:
     bool controlling = false;
     QMap<QString, bool> tasks{{"aaaa", false}, {"bbbb", true}};
     bool agentTask = false;
+    QMap<QString, bool> views{{"aaaa", false}, {"bbbb", true}};
+    bool viewing = false;
     QMap<QString, bool> presence{{"aaaa", false}, {"bbbb", true}};
     QList<qint64> fetched;
 
@@ -73,6 +75,18 @@ public slots:
             sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
         else
             tasks[id] = on;
+    }
+    bool Viewing(const QString &id) { return id == "aaaa" && viewing; }
+    bool ScreenView(const QString &id) {
+        if (!views.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        return views.value(id);
+    }
+    void SetScreenView(const QString &id, bool on) {
+        if (!views.contains(id))
+            sendErrorReply(QDBusError::InvalidArgs, "no paired device " + id);
+        else
+            views[id] = on;
     }
     bool PresenceLock(const QString &id) {
         if (!presence.contains(id))
@@ -257,6 +271,19 @@ private slots:
         QTRY_VERIFY(!daemon.phones()[0].toMap()["agentTask"].toBool());
         service->emitSignal("AgentTaskActive", {"aaaa", true});
         QTRY_VERIFY(daemon.phones()[0].toMap()["agentTask"].toBool());
+
+        // Viewing the screens: the same.
+        QVERIFY(!pixel["screenView"].toBool());
+        QVERIFY(daemon.phones()[1].toMap()["screenView"].toBool());
+        QCOMPARE(daemon.setScreenView("aaaa", true), QString());
+        QVERIFY(daemon.phones()[0].toMap()["screenView"].toBool());
+        QCOMPARE(daemon.setScreenView("zzzz", true), QString("no paired device zzzz"));
+        service->fake.viewing = true;
+        daemon.refresh();
+        QVERIFY(daemon.phones()[0].toMap()["viewing"].toBool());
+        service->fake.viewing = false;
+        service->emitSignal("ScreenViewActive", {"aaaa", false});
+        QTRY_VERIFY(!daemon.phones()[0].toMap()["viewing"].toBool());
 
         // The presence lock is read for every phone, connected or not.
         QVERIFY(!pixel["presenceLock"].toBool());

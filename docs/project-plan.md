@@ -1288,12 +1288,22 @@ widget in Phase 2 rather than waiting for Phase 4.
         desktop's cursor is
         (added by the user
         2026-12-11)
+
+  7.7   Computer screens: the     Hyprland's monitor list,      building
+        phone shows how many      pictures from `grim`
+        monitors the computer
+        has and what each one
+        shows, live; tap one to
+        look closer (added by
+        the user 2027-01-02)
   ---------------------------------------------------------------------------
 
 7.1 (when touch is sent back), 7.2, 7.3 and 7.6 control the desktop and
 need the same per-device authorization and indicator as 3.8. 7.3's
 gestures send only an action's name, never a command line: the computer's
-config decides what each one runs. 7.6 must use the on-device recognizer
+config decides what each one runs. 7.7 shows the desktop without
+controlling it, so it has a permission of its own, with an indicator like
+3.8's. 7.6 must use the on-device recognizer
 (`SpeechRecognizer.createOnDeviceSpeechRecognizer`, Android 13+), never a
 cloud one. Outside Hyprland, 7.1 needs a compositor that can create a
 virtual output (GNOME and KDE through the ScreenCast portal's virtual

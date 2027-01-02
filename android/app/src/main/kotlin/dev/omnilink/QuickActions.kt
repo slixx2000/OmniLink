@@ -107,6 +107,7 @@ enum class QuickAction(
     TOUCHPAD("touchpad", R.drawable.ic_touchpad, "Touchpad", TileGroup.CONTROL),
     PRESENT("present", R.drawable.ic_presentation, "Presentation", TileGroup.CONTROL),
     WORKSPACES("workspaces", R.drawable.ic_workspaces, "Workspaces", TileGroup.CONTROL),
+    SCREENS("screens", R.drawable.ic_screens, "Computer screens", TileGroup.CONTROL),
     DICTATE("dictate", R.drawable.ic_keyboard, "Dictate", TileGroup.CONTROL),
     AGENT("agent", R.drawable.ic_agent_tasks, "Ask agent", TileGroup.CONTROL),
     PHOTO_THEME("photo-theme", R.drawable.ic_photo_theme, "Theme from photo", TileGroup.CONTROL),
@@ -127,6 +128,7 @@ private fun QuickAction.keywords() = when (this) {
     QuickAction.TOUCHPAD -> "remote input mouse cursor trackpad"
     QuickAction.PRESENT -> "remote input slides presentation clicker"
     QuickAction.WORKSPACES -> "remote input windows desktops"
+    QuickAction.SCREENS -> "monitors displays view watch"
     QuickAction.DICTATE -> "remote input voice speech type keyboard microphone"
     QuickAction.AGENT -> "ai claude codex task"
     QuickAction.PHOTO_THEME -> "colours colors wallpaper camera"
@@ -395,6 +397,10 @@ private fun tileStates(app: OmniLinkApp, paired: List<PairedDevice>, states: Map
                 TileState(
                     when { !reachable -> "not connected"; !allowed -> "not allowed"; else -> "on ${device.name}" }, false, reachable && allowed,
                 ) { onRoute("${action.key}/$id") }
+            }
+            // Whether the computer allows it shows on the screen itself: it says so only when asked.
+            QuickAction.SCREENS -> TileState(if (reachable) "on ${device.name}" else "not connected", false, reachable) {
+                onRoute("screens/$id")
             }
             QuickAction.PHOTO_THEME -> TileState(if (reachable) "on ${device.name}" else "not connected", false, reachable) {
                 onRoute("phototheme/$id")

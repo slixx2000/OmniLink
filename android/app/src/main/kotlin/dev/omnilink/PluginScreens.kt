@@ -105,6 +105,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
     SCREEN("screen", R.drawable.ic_screen_mirror, "Screen mirroring", "This phone's screen in a window on the computer.", false),
     MICROPHONE("microphone", R.drawable.ic_microphone, "Microphone", "This phone as the computer's microphone.", false),
     INPUT("input", R.drawable.ic_touchpad, "Remote input", "This phone as the computer's touchpad, presentation remote or workspace map.", false),
+    SCREENS("screens", R.drawable.ic_screens, "Computer screens", "What each of the computer's monitors shows, on this phone.", false),
     BATTERY("battery", R.drawable.ic_battery, "Battery", "This phone's battery level on the computer.", false);
 
     fun enabled(device: PairedDevice) = when (this) {
@@ -120,7 +121,7 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         SMS -> device.sendSms
         FILES, LINKS, FIND, BATTERY, MICROPHONE, CAMERA, SCREEN -> true
         // The computer allows it, not the phone: see forDevice.
-        INPUT -> false
+        INPUT, SCREENS -> false
     }
 
     fun set(app: OmniLinkApp, device: PairedDevice, on: Boolean) = when (this) {
@@ -134,12 +135,13 @@ enum class Plugin(val key: String, @DrawableRes val icon: Int, val title: String
         WALLPAPER -> app.setWallpaper(device.id, on)
         PHOTOS -> app.setSendPhotos(device.id, on)
         SMS -> app.setSendSms(device.id, on)
-        FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA, SCREEN -> Unit
+        FILES, LINKS, FIND, BATTERY, INPUT, MICROPHONE, CAMERA, SCREEN, SCREENS -> Unit
     }
 
     /** One computer's status word and its colour, as the detail screen shows it. */
-    fun forDevice(device: PairedDevice, access: Boolean, remoteAllowed: Boolean = false) = when {
+    fun forDevice(device: PairedDevice, access: Boolean, remoteAllowed: Boolean = false, screensAllowed: Boolean = false) = when {
         this == INPUT -> if (remoteAllowed) "allowed" to Mint else "not allowed" to Dim
+        this == SCREENS -> if (screensAllowed) "allowed" to Mint else "allow it on the computer" to Dim
         this == MICROPHONE || this == CAMERA || this == SCREEN -> "starts from this phone" to Dim
         // Dim: not a choice, so it should not draw the eye like a switch the user turned on.
         !switchable -> "always on" to Dim
@@ -168,7 +170,7 @@ fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugi
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(plugin.title, style = MaterialTheme.typography.titleSmall)
                     Text(plugin.blurb, color = Dim, style = MaterialTheme.typography.bodySmall)
-                    PluginStatus(plugin, paired, access, remote)
+                    PluginStatus(app, plugin, paired, access, remote)
                 }
                 Chevron()
             }
@@ -183,12 +185,15 @@ fun PluginsScreen(app: OmniLinkApp, menu: @Composable () -> Unit, onOpen: (Plugi
 }
 
 @Composable
-private fun PluginStatus(plugin: Plugin, paired: List<PairedDevice>, access: Boolean, remote: Map<String, RemoteInputState>) {
+private fun PluginStatus(app: OmniLinkApp, plugin: Plugin, paired: List<PairedDevice>, access: Boolean, remote: Map<String, RemoteInputState>) {
+    val seen by app.screensAllowed.collectAsState()
+    val screens = paired.count { it.id in seen }
     val on = paired.count(plugin::enabled)
     val allowed = paired.count { remote[it.id]?.allowed == true }
     when {
         plugin == Plugin.INPUT && paired.isEmpty() -> Dot("no computer paired", Dim)
         plugin == Plugin.INPUT -> if (allowed == 0) Dot("allow it on the computer", Dim) else Dot("allowed by $allowed of ${paired.size}", Mint)
+        plugin == Plugin.SCREENS -> if (screens == 0) Dot("allow it on the computer", Dim) else Dot("allowed by $screens of ${paired.size}", Mint)
         plugin == Plugin.MICROPHONE || plugin == Plugin.CAMERA || plugin == Plugin.SCREEN -> Dot("starts from this phone", Dim)
         !plugin.switchable -> Dot("always on", Dim)
         plugin == Plugin.CALLS && !Calls.supported -> Dot("needs Android 12", Dim)
@@ -231,7 +236,7 @@ fun PluginScreen(
             PluginIcon(plugin.icon)
             Column {
                 Text(plugin.blurb, style = MaterialTheme.typography.bodyMedium)
-                PluginStatus(plugin, paired, access, remote)
+                PluginStatus(app, plugin, paired, access, remote)
             }
         }
 
@@ -403,6 +408,7 @@ fun PluginScreen(
                     "watches: it cannot touch the phone. The picture keeps the shape the phone had when it started.",
             )
             Plugin.INPUT -> InputSection(app, onRemote)
+            Plugin.SCREENS -> ComputerScreensSection(app, onRemote)
             Plugin.BATTERY -> Explain(
                 "always on",
                 "Every connected computer sees this phone's battery level and whether it is charging, for example in " +
@@ -796,7 +802,7 @@ fun TransferList(app: OmniLinkApp) {
 }
 
 @Composable
-private fun Explain(label: String, text: String) {
+fun Explain(label: String, text: String) {
     if (label == "how it works") HelpLabel() else SectionLabel(label)
     Text(text, color = Dim, style = MaterialTheme.typography.bodyMedium)
 }

@@ -89,6 +89,10 @@ class OmniLinkApp : Application() {
     val find = Find(this)
     val remoteInput = RemoteInput(this)
     val workspaces = Workspaces(this)
+    val computerScreens = ComputerScreens(::screensAllowed)
+    val screensWidgets = ScreensWidgets(this)
+    /** Computers that let this phone see their screens when last asked; they say so only in an answer. */
+    val screensAllowed by lazy { MutableStateFlow(appearance.getStringSet("screensAllowed", null).orEmpty().toSet()) }
     val agents = Agents(this)
     val computer = Computer(this)
     val wallpapers = Wallpapers(this)
@@ -210,6 +214,12 @@ class OmniLinkApp : Application() {
         }
     }
 
+    private fun screensAllowed(deviceId: String, allowed: Boolean) {
+        if (deviceId in screensAllowed.value == allowed) return
+        screensAllowed.update { if (allowed) it + deviceId else it - deviceId }
+        appearance.edit().putStringSet("screensAllowed", screensAllowed.value).apply()
+    }
+
     fun setTongueMeters(on: Boolean) {
         appearance.edit().putBoolean("tongueMeters", on).apply()
         tongueMeters.value = on
@@ -324,6 +334,8 @@ class OmniLinkApp : Application() {
         agentTasks.forget(deviceId)
         agentAlerts.forget(deviceId)
         computer.forget(deviceId)
+        screensWidgets.forget(deviceId)
+        screensAllowed(deviceId, false)
         wallpapers.forget(deviceId)
         media.forget(deviceId)
         find.forget(deviceId)

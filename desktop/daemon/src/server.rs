@@ -95,6 +95,9 @@ pub enum Event {
     CameraActive(String, bool),
     /// The same for its screen in a window here (feature 5.6).
     ScreenActive(String, bool),
+    /// The device started (true) or stopped viewing this computer's screens
+    /// (feature 7.7).
+    ScreenViewActive(String, bool),
     /// This device left and the screen was locked (`presence`).
     PresenceLocked(String),
     /// A file from this device was placed in the download (or photo) folder
@@ -171,6 +174,7 @@ pub struct Daemon {
     pub theme: crate::theme::Theme,
     pub wallpaper: crate::wallpaper::Wallpapers,
     pub workspaces: workspaces::Workspaces,
+    pub screens: crate::screens::ScreenView,
     /// Clipboard, lock state, browser and icon directory; a fake in tests.
     pub(crate) desktop: Arc<dyn clipboard::Desktop>,
 }
@@ -205,6 +209,7 @@ impl Daemon {
             theme: crate::theme::Theme::default(),
             wallpaper: crate::wallpaper::Wallpapers::default(),
             workspaces: workspaces::Workspaces::default(),
+            screens: crate::screens::ScreenView::default(),
             desktop: Arc::new(clipboard::Wayland::from_env()),
         }
     }
@@ -448,6 +453,7 @@ impl Daemon {
         computer::forget(self, device_id);
         tasks::forget(self, device_id);
         workspaces::forget(self, device_id);
+        crate::screens::forget(self, device_id);
         crate::wallpaper::forget(self, device_id);
         presence::forget(self, device_id);
         Ok(removed)
@@ -522,6 +528,7 @@ impl Daemon {
             computer::forget(self, device_id);
             tasks::forget(self, device_id);
             workspaces::forget(self, device_id);
+            crate::screens::forget(self, device_id);
             crate::wallpaper::forget(self, device_id);
             presence::left(self, device_id);
         }
@@ -902,6 +909,11 @@ async fn dispatch(daemon: &Arc<Daemon>, peer_id: &str, envelope: &v1::Envelope) 
     }
     if kind == v1::WorkspaceCommand::full_name() {
         workspaces::command(daemon, peer_id, wire::unpack(envelope)?).await?;
+        return Ok(true);
+    }
+    if kind == v1::ScreensRequest::full_name() {
+        let request = wire::unpack(envelope)?;
+        crate::screens::requested(daemon, peer_id, &envelope.message_id, request)?;
         return Ok(true);
     }
     if kind == v1::CallState::full_name() {

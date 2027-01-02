@@ -15,6 +15,7 @@
 use crate::{
     gestures::Action,
     input::{Injector, Input},
+    screens,
     server::{Daemon, Event},
     workspaces,
 };
@@ -226,6 +227,23 @@ pub trait Desktop: Send + Sync {
     /// as it is held. None by default.
     fn watch_workspaces(&self) -> Option<tokio::sync::mpsc::Receiver<()>> {
         None
+    }
+
+    /// The monitors now (feature 7.7). None: this desktop cannot list or
+    /// picture them (the default).
+    fn monitors(&self) -> Pending<'_, Result<Option<Vec<screens::Monitor>>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// A JPEG of what the monitor called `name` shows, with `scale` picture
+    /// pixels per logical pixel.
+    fn picture<'a>(
+        &'a self,
+        _name: &'a str,
+        _scale: f64,
+        _quality: u8,
+    ) -> Pending<'a, Result<Vec<u8>>> {
+        Box::pin(async { anyhow::bail!("there is no way to picture a screen here") })
     }
 
     /// Runs a checked workspace command.
@@ -968,6 +986,41 @@ impl Desktop for Wayland {
                 answers.push(answer.with_context(|| format!("Hyprland did not answer {request}"))?);
             }
             workspaces::hyprland_map(&answers[0], &answers[1], &answers[2], &answers[3]).map(Some)
+        })
+    }
+
+    fn monitors(&self) -> Pending<'_, Result<Option<Vec<screens::Monitor>>>> {
+        Box::pin(async {
+            let Some(socket) = hyprland_socket(".socket.sock") else {
+                return Ok(None);
+            };
+            if !on_path("grim") {
+                return Ok(None);
+            }
+            let answer = hyprctl(&socket, "j/monitors").await;
+            let answer = answer.context("Hyprland did not answer j/monitors")?;
+            screens::hyprland_monitors(&answer).map(Some)
+        })
+    }
+
+    fn picture<'a>(
+        &'a self,
+        name: &'a str,
+        scale: f64,
+        quality: u8,
+    ) -> Pending<'a, Result<Vec<u8>>> {
+        Box::pin(async move {
+            let (scale, quality) = (scale.to_string(), quality.to_string());
+            let output = self
+                .command("grim")
+                .args(["-c", "-t", "jpeg", "-q", &quality, "-s", &scale])
+                .args(["-o", name, "-"])
+                .stdout(Stdio::piped())
+                .output();
+            let output = timeout(COMMAND_TIMEOUT, output).await;
+            let output = output.context("grim timed out")?.context("grim")?;
+            ensure!(output.status.success(), "grim failed: {}", output.status);
+            Ok(output.stdout)
         })
     }
 

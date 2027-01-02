@@ -18,7 +18,7 @@ use crate::{
     input, link,
     notify::{self, Reply},
     pairing::Prompt,
-    presence,
+    presence, screens,
     server::{Approver, Daemon, Event},
     sms, tasks, wire,
 };
@@ -217,6 +217,29 @@ impl Api {
         }
     }
 
+    /// Whether the device may see what this computer's screens show
+    /// (feature 7.7). InvalidArgs for a device not paired.
+    fn screen_view(&self, id: &str) -> fdo::Result<bool> {
+        let on = self.daemon.registry.screen_view(id);
+        on.ok_or_else(|| not_paired(id))
+    }
+
+    /// Allows or forbids viewing the screens for a paired device
+    /// (InvalidArgs otherwise).
+    fn set_screen_view(&self, id: &str, on: bool) -> fdo::Result<()> {
+        paired(id, screens::set(&self.daemon, id, on))
+    }
+
+    /// Whether the device is viewing this computer's screens now: until 5 s
+    /// after its last request (false when not connected). InvalidArgs for a
+    /// device not paired.
+    fn viewing(&self, id: &str) -> fdo::Result<bool> {
+        match self.daemon.registry.is_trusted(id) {
+            true => Ok(self.daemon.screens.indicator.active(id)),
+            false => Err(not_paired(id)),
+        }
+    }
+
     /// Whether the device's microphone is a microphone here now (feature
     /// 5.2; false when not streaming).
     fn microphone(&self, id: &str) -> bool {
@@ -397,6 +420,15 @@ impl Api {
     /// ended (see `AgentTaskRunning`).
     #[zbus(signal)]
     async fn agent_task_active(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        active: bool,
+    ) -> zbus::Result<()>;
+
+    /// The device started or stopped viewing this computer's screens (see
+    /// `Viewing`).
+    #[zbus(signal)]
+    async fn screen_view_active(
         emitter: &SignalEmitter<'_>,
         id: &str,
         active: bool,
@@ -611,6 +643,9 @@ async fn forward(
             }
             Ok(Event::AgentTaskActive(id, active)) => {
                 Api::agent_task_active(&emitter, &id, active).await
+            }
+            Ok(Event::ScreenViewActive(id, active)) => {
+                Api::screen_view_active(&emitter, &id, active).await
             }
             Ok(Event::MicrophoneActive(id, active)) => {
                 Api::microphone_active(&emitter, &id, active).await

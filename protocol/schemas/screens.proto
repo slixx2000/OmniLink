@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package olp.v1;
+
+option java_package = "dev.omnilink.protocol.v1";
+option java_multiple_files = true;
+
+// Computer screens (feature 7.7): how many monitors the desktop has and what
+// each one shows, as pictures the phone asks for again and again while its
+// screen for it is open. Seeing the screens is a permission of its own on
+// the desktop ("Allow viewing screens", per phone, off by default), not part
+// of remote input.
+
+// Phone to desktop. Answered with Screens (request_id = this message's id);
+// Error{INVALID} while an earlier request of the same phone is unanswered.
+message ScreensRequest {
+  // Only this monitor's picture (ComputerScreen.name); empty: every one's.
+  string screen = 1;
+  // The longer side of each picture, in pixels; the desktop keeps it from
+  // 160 to 2560 and never enlarges. 0: 960.
+  uint32 max_size = 2;
+}
+
+// Desktop to phone.
+message Screens {
+  // Empty when the list is valid. Otherwise why there is none: "off" (not
+  // allowed for this phone), "locked" or "unsupported" (this desktop cannot
+  // list or picture its monitors; today only Hyprland with grim can).
+  string unavailable = 1;
+  // Every monitor, left to right, also when one picture was asked for.
+  repeated ComputerScreen screens = 2;
+}
+
+message ComputerScreen {
+  // The connector: "eDP-1", "HDMI-A-1".
+  string name = 1;
+  // The monitor's model, e.g. "DELL U2720Q"; may be empty.
+  string model = 2;
+  // Its resolution in pixels, as it is turned.
+  uint32 width = 3;
+  uint32 height = 4;
+  // The workspace it shows.
+  int32 workspace = 5;
+  // It has the keyboard focus.
+  bool focused = 6;
+  // It is asleep (DPMS off), so there is no picture.
+  bool asleep = 7;
+  // A JPEG of what it shows now. Empty when it was not asked for, the
+  // monitor is asleep or the picture could not be taken. All of a message's
+  // pictures together stay under 900 KiB.
+  bytes picture = 8;
+}
