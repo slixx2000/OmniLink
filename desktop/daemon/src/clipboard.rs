@@ -69,9 +69,16 @@ const FILE_TYPES: [&str; 3] = [
     "application/vnd.portal.files",
 ];
 const UTF8_TEXT: &str = "text/plain;charset=utf-8";
+/// Asks how to open a received file (`packages/bin/omnilink-open`).
+const OPEN_WITH: &str = "omnilink-open";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 /// Omarchy's: opens the default agent in a terminal with a prompt.
 const AGENT_LAUNCHER: &str = "omarchy-agent-prompt";
+/// Feature 4.14: any program by this name answers phone prompts without a
+/// window. `omnilink-reply-agent [--agent NAME] -- PROMPT` writes its answer
+/// to stdout; `omnilink-reply-agent --list-agents` prints the AI choices
+/// it offers, one per line, the default first (or nothing).
+const REPLY_AGENT: &str = "omnilink-reply-agent";
 /// Omarchy's: switches to a theme by name.
 const THEME_SET: &str = "omarchy-theme-set";
 /// Omarchy's: takes a screenshot (`fullscreen`: no selection).
@@ -113,6 +120,11 @@ pub trait Desktop: Send + Sync {
     /// Opens an absolute path (a received file, or its folder) in its
     /// default application.
     fn open_path<'a>(&'a self, path: &'a Path) -> Pending<'a, Result<()>>;
+    /// Opens a received file the way the user picks (its default app, a
+    /// coding agent), where the desktop can ask; else in its default app.
+    fn open_received<'a>(&'a self, path: &'a Path) -> Pending<'a, Result<()>> {
+        self.open_path(path)
+    }
     /// Locks the screen (feature 3.6); never unlocks.
     fn lock_screen(&self) -> Pending<'_, Result<()>>;
     /// Where received files are saved (`files::download_dir` for real).
@@ -176,6 +188,23 @@ pub trait Desktop: Send + Sync {
     /// window closes; dropping it leaves the agent running.
     fn start_agent(&self, _prompt: &str) -> Result<Child> {
         anyhow::bail!("there is no agent launcher here")
+    }
+    /// Whether `start_reply_agent` can work here (feature 4.14). No by
+    /// default.
+    fn reply_supported(&self) -> Pending<'_, bool> {
+        Box::pin(async { false })
+    }
+    /// The AI choices the reply agent offers, its default first. None by
+    /// default.
+    fn reply_agents(&self) -> Pending<'_, Vec<String>> {
+        Box::pin(async { Vec::new() })
+    }
+    /// Starts the reply agent with `prompt` (checked by `tasks::validate`)
+    /// and `agent` (empty, or one of `reply_agents`), with no window: its
+    /// stdout is piped for the phone, and it leads a process group of its
+    /// own, so what it starts can be stopped with it.
+    fn start_reply_agent(&self, _prompt: &str, _agent: &str) -> Result<Child> {
+        anyhow::bail!("there is no reply agent here")
     }
     /// Asks the user Run or Reject in a notification (`body` is markup).
     /// False when rejected, dismissed or there is no one to ask.
@@ -583,16 +612,16 @@ impl Wayland {
     /// `xdg-open arg`. `arg` is an http(s) URL or an absolute path, so never
     /// read as an option.
     async fn xdg_open(&self, arg: &OsStr) -> Result<()> {
-        // xdg-open may stay until the app it started exits; then it is
-        // left running (tokio reaps it) and the target counts as opened.
-        let mut child = self
-            .detached("xdg-open")
-            .arg(arg)
-            .spawn()
-            .context("xdg-open")?;
+        self.launch("xdg-open", arg).await
+    }
+
+    async fn launch(&self, program: &'static str, arg: &OsStr) -> Result<()> {
+        // It may stay until the app it started exits; then it is left
+        // running (tokio reaps it) and the target counts as opened.
+        let mut child = self.detached(program).arg(arg).spawn().context(program)?;
         if let Ok(status) = timeout(COMMAND_TIMEOUT, child.wait()).await {
             let status = status?;
-            ensure!(status.success(), "xdg-open failed: {status}");
+            ensure!(status.success(), "{program} failed: {status}");
         }
         Ok(())
     }
@@ -665,6 +694,17 @@ impl Desktop for Wayland {
         Box::pin(async move {
             ensure!(path.is_absolute(), "not an absolute path");
             self.xdg_open(path.as_os_str()).await
+        })
+    }
+
+    /// `omnilink-open` asks with Omarchy's menu, and stays until answered.
+    fn open_received<'a>(&'a self, path: &'a Path) -> Pending<'a, Result<()>> {
+        if !on_path(OPEN_WITH) {
+            return self.open_path(path);
+        }
+        Box::pin(async move {
+            ensure!(path.is_absolute(), "not an absolute path");
+            self.launch(OPEN_WITH, path.as_os_str()).await
         })
     }
 
@@ -853,6 +893,32 @@ impl Desktop for Wayland {
             command.current_dir(home);
         }
         command.spawn().context(AGENT_LAUNCHER)
+    }
+
+    fn reply_supported(&self) -> Pending<'_, bool> {
+        Box::pin(async { on_path(REPLY_AGENT) })
+    }
+
+    fn reply_agents(&self) -> Pending<'_, Vec<String>> {
+        Box::pin(async {
+            let listed = self.output(REPLY_AGENT, &["--list-agents"]).await;
+            crate::tasks::agent_names(&listed.unwrap_or_default())
+        })
+    }
+
+    /// Arguments, never a shell; `--` so the prompt is never read as an
+    /// option. Starts in the home directory, like `start_agent`.
+    fn start_reply_agent(&self, prompt: &str, agent: &str) -> Result<Child> {
+        let mut command = self.command(REPLY_AGENT);
+        if !agent.is_empty() {
+            command.args(["--agent", agent]);
+        }
+        command.arg("--").arg(prompt).stdout(Stdio::piped());
+        command.process_group(0);
+        if let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) {
+            command.current_dir(home);
+        }
+        command.spawn().context(REPLY_AGENT)
     }
 
     /// `notify-send --wait` prints the chosen action. Arguments, no shell;

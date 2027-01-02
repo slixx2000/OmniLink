@@ -25,7 +25,7 @@ PLUGIN="$HOME/.config/omarchy/plugins/omnilink.phone"
 # Removes our links from ~/.local and the user unit (the package has its
 # own in /usr); only symlinks, never a file the user put there.
 unlink_local() {
-    for f in "$BIN/omnilinkd" "$BIN/omnilink" "$BIN/omnilink-notify" \
+    for f in "$BIN/omnilinkd" "$BIN/omnilink" "$BIN/omnilink-notify" "$BIN/omnilink-open" \
         "$APPS/omnilink.desktop" "$APPS/omnilink-pair.desktop" \
         "$ICONS/omnilink.svg" "$ICONS/omnilink-symbolic.svg"; do
         [ -L "$f" ] && rm -f "$f"
@@ -77,6 +77,7 @@ if [ -n "$DAEMON" ]; then
     ln -sfn "$DAEMON" "$BIN/omnilinkd"
     [ -x "$APP" ] && ln -sfn "$APP" "$BIN/omnilink"
     ln -sfn "$ROOT/packages/bin/omnilink-notify" "$BIN/omnilink-notify"
+    ln -sfn "$ROOT/packages/bin/omnilink-open" "$BIN/omnilink-open"
     for f in "$ROOT"/packages/desktop-entry/*.desktop; do ln -sfn "$f" "$APPS/"; done
     for f in "$ROOT"/packages/icons/hicolor/scalable/apps/*.svg; do ln -sfn "$f" "$ICONS/"; done
     # The unit says /usr/bin/omnilinkd (the package's path); the drop-in runs ours.

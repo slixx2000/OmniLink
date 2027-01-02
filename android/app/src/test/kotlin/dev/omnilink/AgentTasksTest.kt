@@ -26,6 +26,39 @@ class AgentTasksTest {
     }
 
     @Test
+    fun replyStartRoundTrips() {
+        val message = startAgentTask { prompt = "bring me the contract"; reply = true; agent = "claude" }
+        val envelope = Envelope.parseFrom(pack("phone", Types.START_AGENT_TASK, message).toByteArray())
+        val parsed = StartAgentTask.parseFrom(envelope.payload)
+        assertTrue(parsed.reply)
+        assertEquals("claude", parsed.agent)
+        assertEquals("olp.v1.AgentTaskOutput", Types.AGENT_TASK_OUTPUT)
+    }
+
+    @Test
+    fun answersAreCollectedInOrderAndCapped() = runBlocking {
+        val book = TaskBook()
+        val requestId = book.start("desk", "what is on my calendar", 0L, reply = true, agent = "gpt") { "r1" }
+        assertEquals("r1", requestId)
+        book.started("desk", "r1", "t1")
+        book.output("desk", "t1", "You have ")
+        book.output("desk", "t1", "two meetings.")
+        book.output("desk", "other", "not mine")
+        val task = book.tasks.value.single()
+        assertTrue(task.reply)
+        assertEquals("gpt", task.agent)
+        assertEquals("You have two meetings.", task.output)
+        assertEquals("You have two meetings.", answerPreview(task))
+        book.ended("desk", "t1", true)
+        // After the end nothing more is added.
+        book.output("desk", "t1", " late")
+        assertEquals("You have two meetings.", book.tasks.value.single().output)
+        val full = appendAnswer("", "x".repeat(MAX_ANSWER_CHARS + 10))
+        assertTrue(full.endsWith("[cut on this phone]"))
+        assertEquals(full, appendAnswer(full, "more"))
+    }
+
+    @Test
     fun promptsAreCheckedLikeTheComputerDoes() {
         assertTrue(validPrompt("fix the build"))
         assertTrue(validPrompt("line one\n\tline two"))
@@ -54,6 +87,7 @@ class AgentTasksTest {
         assertEquals("desk is not connected", taskStatus(agentTaskState { allowed = true }, false, "desk"))
         assertEquals("desk's OmniLink has no agent tasks", taskStatus(null, true, "desk"))
         assertEquals("Allowed", taskStatus(agentTaskState { allowed = true }, true, "desk"))
+        assertEquals("Allowed, answers on this phone", taskStatus(agentTaskState { allowed = true; replies = true }, true, "desk"))
         assertEquals("Turn on Allow agent tasks for this phone on desk", taskStatus(agentTaskState { reason = "off" }, true, "desk"))
         assertEquals("desk is locked", taskStatus(agentTaskState { reason = "locked" }, true, "desk"))
         assertEquals("desk has no agent launcher", taskStatus(agentTaskState { reason = "unsupported" }, true, "desk"))

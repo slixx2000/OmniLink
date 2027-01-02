@@ -67,6 +67,7 @@ object Types {
     const val START_AGENT_TASK = "olp.v1.StartAgentTask"
     const val AGENT_TASK_STARTED = "olp.v1.AgentTaskStarted"
     const val AGENT_TASK_ENDED = "olp.v1.AgentTaskEnded"
+    const val AGENT_TASK_OUTPUT = "olp.v1.AgentTaskOutput"
     const val AGENT_ALERTS_SYNC = "olp.v1.AgentAlertsSync"
     const val AGENT_STATES = "olp.v1.AgentStates"
     const val STREAM_OPEN = "olp.v1.StreamOpen"

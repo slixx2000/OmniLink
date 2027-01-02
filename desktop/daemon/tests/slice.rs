@@ -67,6 +67,18 @@ struct FakeDesktop {
     agent_fails: std::sync::atomic::AtomicBool,
     /// The user at the desktop chooses Reject for agent tasks.
     rejects_tasks: std::sync::atomic::AtomicBool,
+    /// Feature 4.14: a reply agent offering "claude" and "gpt", which
+    /// prints "<agent>|<prompt>".
+    replies: std::sync::atomic::AtomicBool,
+    /// (agent, prompt) of each reply agent started, in order.
+    reply_prompts: Mutex<Vec<(String, String)>>,
+    /// How often its AI choices were asked for, and how long that takes.
+    listed: std::sync::atomic::AtomicUsize,
+    listing_takes: Mutex<Duration>,
+    /// It starts an agent app that never ends, and prints that one's pid.
+    reply_hangs: std::sync::atomic::AtomicBool,
+    /// The body of each Run or Reject question, in order.
+    questions: Mutex<Vec<String>>,
     /// The image the desktop clipboard holds (2.2 images), if any.
     image: Mutex<Option<Vec<u8>>>,
     /// Images put on the clipboard, as (type, content).
@@ -122,6 +134,12 @@ impl Default for FakeDesktop {
             agents: Mutex::default(),
             agent_fails: Default::default(),
             rejects_tasks: Default::default(),
+            replies: Default::default(),
+            reply_prompts: Default::default(),
+            listed: Default::default(),
+            listing_takes: Mutex::default(),
+            reply_hangs: Default::default(),
+            questions: Mutex::default(),
             image: Default::default(),
             images_set: Default::default(),
             no_agent: Default::default(),
@@ -241,6 +259,12 @@ impl Desktop for FakeDesktop {
         Box::pin(async { Ok(()) })
     }
 
+    fn open_received<'a>(&'a self, path: &'a std::path::Path) -> Pending<'a, anyhow::Result<()>> {
+        let path = format!("asked: {}", path.display());
+        self.opened.lock().unwrap().push(path);
+        Box::pin(async { Ok(()) })
+    }
+
     fn download_dir(&self) -> PathBuf {
         self.downloads.clone()
     }
@@ -342,7 +366,8 @@ impl Desktop for FakeDesktop {
         Box::pin(async { Ok(()) })
     }
 
-    fn confirm<'a>(&'a self, _summary: &'a str, _body: &'a str) -> Pending<'a, bool> {
+    fn confirm<'a>(&'a self, _summary: &'a str, body: &'a str) -> Pending<'a, bool> {
+        self.questions.lock().unwrap().push(body.into());
         let run = !self
             .rejects_tasks
             .load(std::sync::atomic::Ordering::Relaxed);
@@ -369,6 +394,48 @@ impl Desktop for FakeDesktop {
             .unwrap()
             .push(command.clone());
         Box::pin(async { Ok(()) })
+    }
+
+    fn reply_supported(&self) -> Pending<'_, bool> {
+        let on = self.replies.load(std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move { on })
+    }
+
+    fn reply_agents(&self) -> Pending<'_, Vec<String>> {
+        self.listed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let takes = *self.listing_takes.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(takes).await;
+            omnilinkd::tasks::agent_names("claude\ngpt\n")
+        })
+    }
+
+    fn start_reply_agent(
+        &self,
+        prompt: &str,
+        agent: &str,
+    ) -> anyhow::Result<tokio::process::Child> {
+        use std::process::Stdio;
+        let agent = if agent.is_empty() { "claude" } else { agent };
+        self.reply_prompts
+            .lock()
+            .unwrap()
+            .push((agent.into(), prompt.into()));
+        if self.reply_hangs.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(tokio::process::Command::new("sh")
+                .args(["-c", "sleep 300 & echo $!; wait"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()?);
+        }
+        Ok(tokio::process::Command::new("printf")
+            .args(["%s|%s", agent, prompt])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?)
     }
 
     fn start_agent(&self, prompt: &str) -> anyhow::Result<tokio::process::Child> {
@@ -2675,7 +2742,11 @@ async fn received_file_is_announced_with_open_and_show() {
     FakeNotifications::action_invoked(&desktop.emitter, card.id, "show")
         .await
         .unwrap();
-    let expected = [path.to_string_lossy(), fake.downloads.to_string_lossy()];
+    // Open asks how; Show goes straight to the folder.
+    let expected = [
+        format!("asked: {}", path.display()),
+        fake.downloads.display().to_string(),
+    ];
     timeout(Duration::from_secs(5), async {
         while fake.opened() != expected {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -4121,12 +4192,32 @@ fn task_state(allowed: bool, reason: &str) -> v1::AgentTaskState {
     v1::AgentTaskState {
         allowed,
         reason: reason.into(),
+        ..Default::default()
+    }
+}
+
+/// An allowed state with the fake reply agent's choices.
+fn reply_state() -> v1::AgentTaskState {
+    v1::AgentTaskState {
+        allowed: true,
+        replies: true,
+        reply_agents: vec!["claude".into(), "gpt".into()],
+        ..Default::default()
     }
 }
 
 fn start_task(prompt: &str) -> v1::StartAgentTask {
     v1::StartAgentTask {
         prompt: prompt.into(),
+        ..Default::default()
+    }
+}
+
+fn start_reply(prompt: &str, agent: &str) -> v1::StartAgentTask {
+    v1::StartAgentTask {
+        prompt: prompt.into(),
+        reply: true,
+        agent: agent.into(),
     }
 }
 
@@ -4295,6 +4386,152 @@ async fn agent_tasks_need_the_setting_an_unlocked_screen_and_a_good_prompt() {
         let error: v1::Error = phone.receive().await;
         assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
     }
+}
+
+#[tokio::test]
+async fn reply_tasks_answer_on_the_phone() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    assert!(desktop.registry.set_agent_tasks(&phone.id, true).unwrap());
+
+    // Without a reply agent a reply task is refused.
+    phone.reconnect(addr).await;
+    assert_eq!(phone.conn.agent_tasks, task_state(true, ""));
+    let request = phone.conn.send(&start_reply("Hi", "")).await.unwrap();
+    let error: v1::Error = answer(&mut phone, &request).await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+
+    // With one, the state says so and lists its AI choices.
+    fake.replies
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(5100)).await;
+    phone.reconnect(addr).await;
+    assert_eq!(phone.conn.agent_tasks, reply_state());
+
+    // A choice it does not offer is refused before anyone is asked.
+    let request = phone.conn.send(&start_reply("Hi", "nope")).await.unwrap();
+    let error: v1::Error = answer(&mut phone, &request).await;
+    assert_eq!(error.code(), v1::ErrorCode::Invalid);
+    assert!(fake.reply_prompts.lock().unwrap().is_empty());
+
+    // Started with "gpt": the answer comes back, then the end.
+    let prompt = "Bring me the signed contract\nand say when";
+    let request = phone.conn.send(&start_reply(prompt, "gpt")).await.unwrap();
+    let started: v1::AgentTaskStarted = answer(&mut phone, &request).await;
+    let mut text = String::new();
+    let ended = loop {
+        let envelope = phone.conn.receive_envelope(&phone.registry).await.unwrap();
+        if envelope.message_type == "olp.v1.AgentTaskOutput" {
+            let piece: v1::AgentTaskOutput = wire::unpack(&envelope).unwrap();
+            assert_eq!(piece.task_id, started.task_id);
+            text.push_str(&piece.text);
+        } else {
+            break wire::unpack::<v1::AgentTaskEnded>(&envelope).unwrap();
+        }
+    };
+    assert_eq!(text, format!("gpt|{prompt}"));
+    assert_eq!(
+        ended,
+        v1::AgentTaskEnded {
+            task_id: started.task_id,
+            ok: true
+        }
+    );
+    assert_eq!(
+        *fake.reply_prompts.lock().unwrap(),
+        [("gpt".to_string(), prompt.to_string())]
+    );
+    assert!(fake.prompts().is_empty(), "no window was opened");
+    // The question warns like the one for a window, and says more.
+    let question = fake.questions.lock().unwrap().last().cloned().unwrap();
+    assert!(question.contains("The agent will act without asking first."));
+    assert!(question.contains("Its answer goes to the phone."));
+    assert!(question.contains("gpt"));
+
+    // Only a reply agent here: tasks are allowed, but only reply tasks.
+    fake.no_agent
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(5100)).await;
+    phone.reconnect(addr).await;
+    assert_eq!(phone.conn.agent_tasks, reply_state());
+    task_refused(&mut phone, "Open a window").await;
+
+    // The phone may not send what only the desktop sends.
+    phone
+        .conn
+        .send(&v1::AgentTaskOutput::default())
+        .await
+        .unwrap();
+    let error: v1::Error = phone.receive().await;
+    assert_eq!(error.code(), v1::ErrorCode::UnsupportedMessage);
+}
+
+#[tokio::test]
+async fn the_handshake_does_not_wait_for_the_ai_choices() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    *fake.listing_takes.lock().unwrap() = Duration::from_secs(3);
+    fake.replies
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(desktop.registry.set_agent_tasks(&phone.id, true).unwrap());
+    let before = std::time::Instant::now();
+    phone.reconnect(addr).await;
+    assert!(before.elapsed() < Duration::from_secs(2));
+    let unlisted = v1::AgentTaskState {
+        reply_agents: Vec::new(),
+        ..reply_state()
+    };
+    assert_eq!(phone.conn.agent_tasks, unlisted);
+    // They follow once listed.
+    let state: v1::AgentTaskState = phone.receive().await;
+    assert_eq!(state, reply_state());
+}
+
+#[tokio::test]
+async fn the_reply_agent_is_not_asked_for_a_phone_with_tasks_off() {
+    let (_desktop, fake, addr) = clipboard_desktop().await;
+    fake.replies
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let phone = Phone::connect(addr).await;
+    assert_eq!(phone.conn.agent_tasks, task_state(false, "off"));
+    tokio::time::sleep(Duration::from_millis(2500)).await; // past a poll
+    assert_eq!(fake.listed.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn the_time_limit_stops_what_the_reply_agent_started() {
+    let (desktop, fake, addr) = clipboard_desktop().await;
+    let mut phone = Phone::connect(addr).await;
+    assert!(desktop.registry.set_agent_tasks(&phone.id, true).unwrap());
+    fake.replies
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    fake.reply_hangs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    desktop.tasks.set_reply_limit(Duration::from_secs(1));
+    phone.reconnect(addr).await;
+    let state: v1::AgentTaskState = phone.receive().await;
+    assert_eq!(state, reply_state());
+
+    let request = phone.conn.send(&start_reply("Hi", "")).await.unwrap();
+    let started: v1::AgentTaskStarted = answer(&mut phone, &request).await;
+    let output: v1::AgentTaskOutput = phone.receive().await;
+    let app = format!("/proc/{}/stat", output.text.trim());
+    assert!(std::path::Path::new(&app).exists());
+    let ended: v1::AgentTaskEnded = phone.receive().await;
+    assert_eq!(ended.task_id, started.task_id);
+    assert!(!ended.ok);
+    // Gone, or a zombie until init reaps it.
+    let running = || {
+        std::fs::read_to_string(&app)
+            .is_ok_and(|stat| !stat.rsplit(')').next().unwrap().starts_with(" Z"))
+    };
+    for _ in 0..50 {
+        if !running() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the agent app outlived its task");
 }
 
 #[tokio::test]

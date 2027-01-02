@@ -1,6 +1,10 @@
 package dev.omnilink
 
 import android.app.Activity
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.text.selection.SelectionContainer
+import android.content.pm.PackageManager
+import android.Manifest
 import android.content.Intent
 import android.provider.Settings
 import androidx.annotation.DrawableRes
@@ -530,6 +534,7 @@ private fun AgentTaskSection(app: OmniLinkApp) {
  * One computer's prompt, start button and the tasks this phone started there. With [focus] (the Ask agent
  * quick action's page) the prompt takes the focus, so the keyboard is up at once.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgentTaskCard(app: OmniLinkApp, device: PairedDevice, focus: Boolean = false) {
     val links by app.linkStates.collectAsState()
@@ -546,20 +551,53 @@ fun AgentTaskCard(app: OmniLinkApp, device: PairedDevice, focus: Boolean = false
                     var prompt by rememberSaveable(device.id) { mutableStateOf("") }
                     val focused = remember { FocusRequester() }
                     if (focus) LaunchedEffect(Unit) { focused.requestFocus() }
+                    // Feature 4.14: the computer's reply agent answers here, with the AI chosen below.
+                    val replies = state.replies
+                    var reply by rememberSaveable(device.id) { mutableStateOf(true) }
+                    val choices = state.replyAgentsList
+                    var agent by rememberSaveable(device.id) { mutableStateOf("") }
                     OutlinedTextField(
                         value = prompt,
                         onValueChange = { prompt = it },
                         modifier = Modifier.fillMaxWidth().focusRequester(focused),
-                        placeholder = { Text("Ask the agent…") },
+                        placeholder = { Text(if (replies && reply) "Ask, e.g. bring me the latest invoice…" else "Ask the agent…") },
                         minLines = 3,
                         maxLines = 8,
                     )
+                    AskByVoice { heard -> prompt = if (prompt.isBlank()) heard else prompt.trimEnd() + " " + heard }
+                    if (replies) {
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(value = reply, onValueChange = { reply = it }),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = reply, onCheckedChange = null)
+                            Text("Answer on this phone", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (reply && choices.size > 1) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                choices.forEachIndexed { i, name ->
+                                    val picked = agent == name || (agent.isEmpty() && i == 0)
+                                    if (picked) {
+                                        Button(onClick = { agent = name }, shape = MaterialTheme.shapes.small) { Text(name) }
+                                    } else {
+                                        OutlinedButton(onClick = { agent = name }, shape = MaterialTheme.shapes.small) { Text(name) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val asReply = replies && reply
                     Button(
-                        onClick = { app.agentTasks.start(device.id, prompt); prompt = "" },
+                        onClick = {
+                            app.agentTasks.start(device.id, prompt, asReply, if (asReply && agent in choices) agent else "")
+                            prompt = ""
+                        },
                         enabled = validPrompt(normalizePrompt(prompt)),
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.small,
-                    ) { Text("start on ${device.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    ) {
+                        Text(if (asReply) "ask ${device.name}" else "start on ${device.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 } else {
                     Text(status, color = Dim, style = MaterialTheme.typography.bodySmall)
                 }
@@ -572,6 +610,15 @@ fun AgentTaskCard(app: OmniLinkApp, device: PairedDevice, focus: Boolean = false
                             TaskStatus.FAILED, TaskStatus.REFUSED -> Coral
                         }
                         Dot(taskLine(task), color, DateUtils.formatSameDayTime(task.startedAt, System.currentTimeMillis(), DateFormat.SHORT, DateFormat.SHORT).toString())
+                        if (task.reply && task.output.isNotBlank()) {
+                            SelectionContainer {
+                                Text(
+                                    task.output.trim(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -968,4 +1015,46 @@ internal fun reflow(text: String) = text.trim().split(Regex("\n\\s*\n")).joinToS
     val lines = paragraph.lines().map(String::trim).filterNot { it.matches(Regex("-+")) }
     val heading = lines.first().takeIf { lines.size > 1 && it == it.uppercase() }
     if (heading == null) lines.joinToString(" ") else heading + "\n" + lines.drop(1).joinToString(" ")
+}
+
+
+/**
+ * A button that fills the agent prompt by voice (feature 4.14), with Android's on-device recognizer like dictation
+ * (7.6): nothing said leaves the phone but the text. Tap to listen, tap again to stop. Hidden when the phone has no
+ * on-device recognizer.
+ */
+@Composable
+private fun AskByVoice(onHeard: (String) -> Unit) {
+    val context = LocalContext.current
+    val recognizer = remember { Recognizer(context.applicationContext) { text -> sanitize(text).trim().takeIf { it.isNotEmpty() }?.let(onHeard) } }
+    DisposableEffect(recognizer) { onDispose { recognizer.destroy() } }
+    if (recognizer.problem != null) return
+    var blocked by remember { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        blocked = !granted
+        if (granted) recognizer.start()
+    }
+    val listening = recognizer.heard.phase != Phase.IDLE
+    OutlinedButton(
+        onClick = {
+            when {
+                listening -> recognizer.stop()
+                context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> recognizer.start()
+                else -> ask.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Text(
+            when {
+                listening && recognizer.heard.partial.isNotBlank() -> recognizer.heard.partial
+                listening -> "listening… tap to stop"
+                blocked -> "microphone blocked: allow it in the app settings"
+                else -> "speak instead"
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }

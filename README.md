@@ -28,6 +28,7 @@ The phone and the computer find each other, pair once by comparing a 6-digit cod
 | Remote touchpad and presentation remote (allowed per phone on the desktop) | touchpad gestures, slides with buttons or volume keys | wlroots compositors (Hyprland, Sway); the bar shows when a phone is in control |
 | AI agent usage on the phone (opt-in) | limits, reset times, pace and balances of the computer's AI agents, plus a home-screen widget | from Omarchy's agents panel; numbers only, never account details |
 | AI agent tasks from the phone (allowed per phone on the desktop) | type a prompt, or share text, and it opens in your default agent on the computer | Omarchy (`omarchy agent prompt`); the bar shows while a task from the phone runs |
+| Agent replies on the phone (4.14) | ask by typing, speaking or sharing, pick the AI, and the answer (or the file you asked for) comes back to the phone | any program named `omnilink-reply-agent` on the computer |
 | Agent alerts on the phone (opt-in) | a notification when a coding agent on the computer is blocked or has finished, and a list of the agents | from [Herdr](https://herdr.dev); name, project, state and time only, and the phone can only look |
 | The computer's wallpaper on the phone (opt-in) | moving if it moves there, behind the app and as Android's live wallpaper; changes with the computer's | Omarchy |
 | Computer status on the phone (opt-in) | battery, charging and lock state, plus a home-screen widget | any Linux computer; no battery shows as such |

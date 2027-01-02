@@ -76,6 +76,14 @@ message AgentBalance {
 message AgentTaskState {
   bool allowed = 1;
   string reason = 2;
+  // Agent replies (feature 4.14): the desktop has a reply agent
+  // (`omnilink-reply-agent` on PATH), so StartAgentTask{reply: true} is
+  // accepted. With replies and no terminal launcher, allowed can be true
+  // while only reply tasks work.
+  bool replies = 3;
+  // The AI choices the reply agent offers ("claude", "gpt", ...), the
+  // default first; empty when it offers no choice.
+  repeated string reply_agents = 4;
 }
 
 // Phone to desktop, a request: start the default agent with this prompt
@@ -85,6 +93,13 @@ message AgentTaskState {
 // started another within 5 s.
 message StartAgentTask {
   string prompt = 1;
+  // Feature 4.14: run the desktop's reply agent without a window and send
+  // what it writes back as AgentTaskOutput, instead of opening the default
+  // agent in a terminal. Refused (Error{INVALID}) when AgentTaskState.replies
+  // is false. Still confirmed on the desktop with Run or Reject.
+  bool reply = 2;
+  // With reply: one of AgentTaskState.reply_agents, or empty for its default.
+  string agent = 3;
 }
 
 message AgentTaskStarted {
@@ -99,6 +114,17 @@ message AgentTaskStarted {
 message AgentTaskEnded {
   string task_id = 1;
   bool ok = 2;
+}
+
+// Desktop to phone, unsolicited (feature 4.14): the next piece of what a
+// reply task's agent wrote, in order, each at most 8 KiB of UTF-8. At most
+// 256 KiB per task; past that the desktop sends one last piece saying the
+// rest was cut and keeps the agent running to its end. For a reply task,
+// ok in AgentTaskEnded is the agent's exit status (false also after 10
+// minutes, when the desktop stops it).
+message AgentTaskOutput {
+  string task_id = 1;
+  string text = 2;
 }
 
 // Agent alerts (feature 4.13): which coding agents are running on the

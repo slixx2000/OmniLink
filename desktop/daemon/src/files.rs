@@ -1421,7 +1421,8 @@ async fn announce(daemon: &Daemon, device: &str, path: &Path) {
     }
 }
 
-/// Open opens the file, Show its folder, in the desktop's default apps.
+/// Open opens the file the way the user picks (`Desktop::open_received`),
+/// Show its folder in the default app.
 async fn follow(daemon: Arc<Daemon>, bus: zbus::Connection) {
     let mut replies = match notify::replies(&bus).await {
         Ok(replies) => Box::pin(replies),
@@ -1438,13 +1439,16 @@ async fn follow(daemon: Arc<Daemon>, bus: zbus::Connection) {
         let Some(path) = daemon.files.cards.lock().unwrap().get(&id).cloned() else {
             continue;
         };
-        let target = match action.as_str() {
-            OPEN => path,
-            SHOW => path.parent().map(Path::to_path_buf).unwrap_or(path),
+        let opened = match action.as_str() {
+            OPEN => daemon.desktop.open_received(&path).await,
+            SHOW => {
+                let folder = path.parent().unwrap_or(&path);
+                daemon.desktop.open_path(folder).await
+            }
             _ => continue,
         };
-        if let Err(error) = daemon.desktop.open_path(&target).await {
-            warn!("could not open {}: {error:#}", target.display());
+        if let Err(error) = opened {
+            warn!("could not open {} ({action}): {error:#}", path.display());
         }
     }
 }

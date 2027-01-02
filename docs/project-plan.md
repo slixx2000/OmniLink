@@ -1167,6 +1167,14 @@ line of it, so Reply is a button that opens that prompt.
         2026-12-25
   ---------------------------------------------------------------------------
 
+  4.14  Agent replies: ask a     `omnilink-reply-agent` on     building
+        computer's agent from     PATH (any program)
+        the phone (typed, spoken
+        or shared) and get the
+        answer on the phone;
+        confirmed on the desktop
+        like 4.7
+
 4.6 sends numbers only (usage, limits, balances, model names), never
 prompts, code or account credentials; it is opt-in per desktop like the
 other sync features, and the desktop does the collecting so the phone

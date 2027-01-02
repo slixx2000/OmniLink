@@ -11,6 +11,7 @@ import dev.omnilink.net.Link
 import dev.omnilink.net.LinkState
 import dev.omnilink.net.Types
 import dev.omnilink.protocol.v1.AgentTaskEnded
+import dev.omnilink.protocol.v1.AgentTaskOutput
 import dev.omnilink.protocol.v1.AgentTaskStarted
 import dev.omnilink.protocol.v1.AgentTaskState
 import dev.omnilink.protocol.v1.startAgentTask
@@ -36,6 +37,9 @@ const val START_TIMEOUT_MS = 75_000L // the computer asks its user Run or Reject
 
 /** How many tasks started from this phone are remembered, newest first. */
 const val KEPT_TASKS = 10
+
+/** How much of one reply task's answer the phone keeps (the computer sends at most 256 KiB). */
+const val MAX_ANSWER_CHARS = 64 * 1024
 
 private const val CHANNEL_ID = "agent-tasks"
 
@@ -72,6 +76,10 @@ class AgentTasks(private val app: OmniLinkApp) {
         link.on(Types.AGENT_TASK_STARTED) { envelope ->
             book.started(deviceId, envelope.requestId, AgentTaskStarted.parseFrom(envelope.payload).taskId)
         }
+        link.on(Types.AGENT_TASK_OUTPUT) { envelope ->
+            val output = AgentTaskOutput.parseFrom(envelope.payload)
+            book.output(deviceId, output.taskId, output.text)
+        }
         link.on(Types.AGENT_TASK_ENDED) { envelope ->
             val ended = AgentTaskEnded.parseFrom(envelope.payload)
             book.ended(deviceId, ended.taskId, ended.ok)?.let { notify(name(deviceId), it) }
@@ -83,14 +91,21 @@ class AgentTasks(private val app: OmniLinkApp) {
 
     fun allowed(deviceId: String) = _states.value[deviceId]?.allowed == true
 
-    /** Sends [prompt] to [deviceId]'s agent; the outcome shows in [TaskBook.tasks]. */
-    fun start(deviceId: String, prompt: String) {
+    /** Whether [deviceId] answers on this phone (feature 4.14), and the AI choices it offers, default first. */
+    fun replies(deviceId: String) = _states.value[deviceId]?.replies == true
+    fun replyAgents(deviceId: String): List<String> = _states.value[deviceId]?.replyAgentsList.orEmpty()
+
+    /**
+     * Sends [prompt] to [deviceId]'s agent; the outcome shows in [TaskBook.tasks]. With [reply] the computer's reply
+     * agent answers here instead of opening a window there, using [agent] (one of [replyAgents], or "" for its default).
+     */
+    fun start(deviceId: String, prompt: String, reply: Boolean = false, agent: String = "") {
         val text = normalizePrompt(prompt)
         if (!validPrompt(text)) return
         val link = links[deviceId] ?: return
         scope.launch {
-            val requestId = book.start(deviceId, text, System.currentTimeMillis()) {
-                link.send(Types.START_AGENT_TASK, startAgentTask { this.prompt = text })
+            val requestId = book.start(deviceId, text, System.currentTimeMillis(), reply, agent) {
+                link.send(Types.START_AGENT_TASK, startAgentTask { this.prompt = text; this.reply = reply; this.agent = agent })
             } ?: return@launch
             delay(START_TIMEOUT_MS)
             book.timedOut(requestId)
@@ -104,8 +119,10 @@ class AgentTasks(private val app: OmniLinkApp) {
         val states = app.linkStates.value
         val target = app.paired.value.firstOrNull { states[it.id] is LinkState.Connected && allowed(it.id) }
             ?: return app.toast("No connected computer allows agent tasks")
-        start(target.id, prompt)
-        app.toast("Asking ${target.name} to start the agent")
+        // Shared from another app, the answer is most useful here: reply when the computer can.
+        val reply = replies(target.id)
+        start(target.id, prompt, reply)
+        app.toast(if (reply) "Asking ${target.name}; the answer comes here" else "Asking ${target.name} to start the agent")
     }
 
     fun forget(deviceId: String) = book.forget(deviceId)
@@ -122,8 +139,9 @@ class AgentTasks(private val app: OmniLinkApp) {
             "agent-task", id,
             Notification.Builder(app, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_agent_tasks)
-                .setContentTitle("Agent task finished on $computer")
-                .setContentText(if (task.status == TaskStatus.FAILED) "Ended with an error: ${task.excerpt}" else task.excerpt)
+                .setContentTitle(if (task.reply) "$computer answered" else "Agent task finished on $computer")
+                .setContentText(if (task.status == TaskStatus.FAILED) "Ended with an error: ${task.excerpt}" else answerPreview(task))
+                .setStyle(Notification.BigTextStyle().bigText(answerPreview(task, 600)))
                 .setContentIntent(PendingIntent.getActivity(app, id, pluginIntent(app, Plugin.AGENTS), PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
                 .build(),
@@ -150,6 +168,10 @@ data class AgentTask(
     val status: TaskStatus,
     val taskId: String = "",
     val detail: String = "",
+    /** Feature 4.14: the computer's reply agent answers here; [output] is what it has written so far. */
+    val reply: Boolean = false,
+    val agent: String = "",
+    val output: String = "",
 )
 
 /**
@@ -166,13 +188,21 @@ class TaskBook {
     val tasks: StateFlow<List<AgentTask>> = _tasks
 
     /** Sends a start with [send] (which returns the message id) and records it; null if sending failed. */
-    suspend fun start(deviceId: String, prompt: String, now: Long, send: suspend () -> String): String? = lock.withLock {
+    suspend fun start(
+        deviceId: String,
+        prompt: String,
+        now: Long,
+        reply: Boolean = false,
+        agent: String = "",
+        send: suspend () -> String,
+    ): String? = lock.withLock {
         val (requestId, status, detail) = try {
             Triple(send(), TaskStatus.STARTING, "")
         } catch (e: IOException) {
             Triple("", TaskStatus.FAILED, e.message ?: "not connected")
         }
-        _tasks.update { (listOf(AgentTask(deviceId, excerpt(prompt), now, requestId, status, detail = detail)) + it).take(KEPT_TASKS) }
+        val task = AgentTask(deviceId, excerpt(prompt), now, requestId, status, detail = detail, reply = reply, agent = agent)
+        _tasks.update { (listOf(task) + it).take(KEPT_TASKS) }
         requestId.ifEmpty { null }
     }
 
@@ -186,6 +216,15 @@ class TaskBook {
             change({ it.deviceId == deviceId && it.requestId == requestId && it.status == TaskStatus.STARTING }) {
                 it.copy(status = TaskStatus.REFUSED, detail = message)
             } != null
+    }
+
+    /** The next piece of a reply task's answer; kept up to [MAX_ANSWER_CHARS]. */
+    suspend fun output(deviceId: String, taskId: String, text: String) {
+        lock.withLock {
+            change({ it.deviceId == deviceId && it.taskId == taskId && it.status == TaskStatus.RUNNING }) {
+                it.copy(output = appendAnswer(it.output, text))
+            }
+        }
     }
 
     /** The task's window closed; returns the task if it was one of this phone's. */
@@ -216,6 +255,20 @@ class TaskBook {
     }
 }
 
+/** [answer] with [piece] added, cut at [MAX_ANSWER_CHARS] with a note once it is full. */
+fun appendAnswer(answer: String, piece: String): String {
+    if (answer.length >= MAX_ANSWER_CHARS) return answer
+    val joined = answer + piece
+    return if (joined.length <= MAX_ANSWER_CHARS) joined else joined.take(MAX_ANSWER_CHARS) + "\n[cut on this phone]"
+}
+
+/** What a finished task's notification says: the start of the answer for a reply task, else the prompt. */
+fun answerPreview(task: AgentTask, max: Int = 120): String {
+    val answer = task.output.trim()
+    if (!task.reply || answer.isEmpty()) return task.excerpt
+    return if (answer.length <= max) answer else answer.take(max - 1) + "…"
+}
+
 /** Line breaks as the computer expects them (\r is a control character), and no surrounding blanks. */
 fun normalizePrompt(text: String) = text.replace("\r\n", "\n").replace('\r', '\n').trim()
 
@@ -235,6 +288,7 @@ fun excerpt(prompt: String): String {
 fun taskStatus(state: AgentTaskState?, connected: Boolean, computer: String): String = when {
     !connected -> "$computer is not connected"
     state == null -> "$computer's OmniLink has no agent tasks"
+    state.allowed && state.replies -> "Allowed, answers on this phone"
     state.allowed -> "Allowed"
     else -> when (state.reason) {
         "", "off" -> "Turn on Allow agent tasks for this phone on $computer"

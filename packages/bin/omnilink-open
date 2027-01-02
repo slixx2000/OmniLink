@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Opens a file received from the phone: in its default app, or attached to a
+coding agent's prompt (a new Claude Code session, or one already running).
+
+    omnilink-open PATH
+    omnilink-open --list      # the sessions it would offer, as JSON
+
+The daemon runs this for the "Open" button when it is on PATH. The file is only
+placed in the prompt: Enter is never pressed, and a session that is waiting for
+an answer is not offered, since pasted text could answer it.
+
+Sessions come from Herdr, and from terminal windows on Hyprland. Without
+Omarchy's menu the file simply opens in its default app. New sessions start in
+OMNILINK_AGENT_DIR, or the home folder.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+AGENTS = {"claude": "Claude Code", "opencode": "OpenCode", "codex": "Codex"}
+TERMINALS = {"foot", "alacritty", "kitty", "ghostty"}
+IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+READY = {"idle", "busy", "working", "done"}
+HERDR_CLASS = "org.omarchy.herdr"
+NORMAL = "Default app"
+NEW = "New Claude Code session"
+
+
+def run(*args, timeout=5, **kwargs):
+    """A command's stdout, or None if it is missing, failed or hung."""
+    try:
+        done = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=timeout, check=True, **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout
+
+
+def load(*args):
+    try:
+        return json.loads(run(*args) or b"null")
+    except ValueError:
+        return None
+
+
+def tell(text):
+    run("notify-send", "-a", "OmniLink", "-i", "omnilink", "-t", "6000", text)
+
+
+def plain(text):
+    """One line for the menu, without control characters or a status glyph."""
+    text = "".join(c if c.isprintable() else " " for c in text)
+    while text and not (text[0].isalnum() or text[0] in "~/"):
+        text = text[1:]
+    return " ".join(text.split())[:70]
+
+
+def short(folder):
+    home = str(Path.home())
+    inside = folder == home or folder.startswith(home + "/")
+    return "~" + folder[len(home):] if inside else folder
+
+
+# ---------- Running sessions ----------
+
+def herdr_agents():
+    found = ((load("herdr", "agent", "list") or {}).get("result") or {}).get("agents") or []
+    return [
+        {"kind": a.get("agent"), "pane": a["pane_id"], "status": a.get("agent_status"),
+         "title": a.get("terminal_title_stripped") or "",
+         "folder": a.get("foreground_cwd") or a.get("cwd") or ""}
+        for a in found if a.get("agent") in AGENTS
+    ]
+
+
+def processes():
+    """Each process's name, and each one's children."""
+    names, children = {}, {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:
+            continue
+        name = stat[stat.index("(") + 1:stat.rindex(")")]
+        parent = int(stat[stat.rindex(")") + 2:].split()[1])
+        names[int(entry.name)] = name
+        children.setdefault(parent, []).append(int(entry.name))
+    return names, children
+
+
+def claude_status(pid):
+    """The status Claude Code records for this process; None if it has none."""
+    try:
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        return None
+    config = next((e[18:].decode() for e in env if e.startswith(b"CLAUDE_CONFIG_DIR=")), "")
+    base = Path(config) if config else Path.home() / ".claude"
+    try:
+        return json.loads((base / "sessions" / f"{pid}.json").read_text()).get("status")
+    except (OSError, ValueError):
+        return None
+
+
+def window_agents():
+    windows = load("hyprctl", "clients", "-j") or []
+    names, children = processes()
+    pids = [w["pid"] for w in windows]
+    found = []
+    for window in windows:
+        pid = window["pid"]
+        # One process with several windows: no telling which has the agent.
+        if (window["class"] == HERDR_CLASS or names.get(pid) not in TERMINALS
+                or pids.count(pid) > 1):
+            continue
+        below, queue = [], [pid]
+        while queue:
+            kids = children.get(queue.pop(0), [])
+            below += kids
+            queue += kids
+        agent = next((p for p in below if names.get(p) in AGENTS), None)
+        if agent is None:
+            continue
+        status = "idle"
+        if names[agent] == "claude":
+            # The window may show a background session of this one, so none
+            # of them may be waiting. No status at all is a start-up prompt.
+            known = [claude_status(p) for p in below if names.get(p) == "claude"]
+            known = [s for s in known if s]
+            waiting = [s for s in known if s not in READY]
+            status = waiting[0] if waiting else known[0] if known else "unknown"
+        try:
+            folder = os.readlink(f"/proc/{agent}/cwd")
+        except OSError:
+            folder = ""
+        found.append({"kind": names[agent], "window": window["address"], "status": status,
+                      "title": window["title"], "folder": folder})
+    return found
+
+
+def sessions():
+    return [s for s in window_agents() + herdr_agents() if s["status"] in READY]
+
+
+def still_ready(session):
+    key = "pane" if "pane" in session else "window"
+    return any(s.get(key) == session[key] and s["kind"] == session["kind"] for s in sessions())
+
+
+# ---------- Attaching ----------
+
+def prompt_text(path, kind):
+    """What to paste: agents turn a pasted image path into an attachment, and
+    Claude Code attaches any other file named with @."""
+    text = str(path)
+    if kind == "claude" and path.suffix.lower() not in IMAGES and '"' not in text:
+        return f'@"{text}" '
+    return text
+
+
+def focus_window(address):
+    run("hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{address}" }})')
+    for _ in range(20):
+        if (load("hyprctl", "activewindow", "-j") or {}).get("address") == address:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def copy(data, kind, sensitive):
+    # wl-copy leaves a child serving the clipboard, so its output is no pipe.
+    args = ["wl-copy", "--type", kind] + (["--sensitive"] if sensitive else [])
+    subprocess.run(args, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=5, check=True)
+
+
+def paste_in_window(address, text):
+    """Pastes with Shift+Insert, then puts the clipboard back. Marked
+    sensitive, so the path is neither kept in history nor sent to the phone."""
+    types = (run("wl-paste", "--list-types") or b"").decode().split()
+    secret = "x-kde-passwordManagerHint" in types
+    kind = next((t for t in types if t.startswith("text/plain")), None) \
+        or next((t for t in types if t.startswith("image/")), None)
+    before = run("wl-paste", "--no-newline", "--type", kind) if kind else None
+    copy(text.encode(), "text/plain;charset=utf-8", True)
+    try:
+        # Checked last: the keys go to whichever window has the focus.
+        if not focus_window(address):
+            return False
+        return run("wtype", "-M", "shift", "-k", "Insert", "-m", "shift") is not None
+    finally:
+        time.sleep(0.5)  # the terminal reads the clipboard after the key
+        if before is not None:
+            copy(before, kind, secret)
+        else:
+            run("wl-copy", "--clear")
+
+
+def raise_herdr():
+    for window in load("hyprctl", "clients", "-j") or []:
+        if window["class"] == HERDR_CLASS:
+            focus_window(window["address"])
+            return
+    if shutil.which("omarchy-launch-terminal-herdr"):
+        subprocess.Popen(["omarchy-launch-terminal-herdr"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+
+
+def attach(session, path):
+    if not still_ready(session):
+        return False
+    text = prompt_text(path, session["kind"])
+    if "window" in session:
+        return paste_in_window(session["window"], text)
+    # As a bracketed paste, which is what makes an image path an attachment.
+    sent = run("herdr", "pane", "send-text", session["pane"], f"\x1b[200~{text}\x1b[201~")
+    run("herdr", "agent", "focus", session["pane"])
+    raise_herdr()
+    return sent is not None
+
+
+def new_session(path):
+    folder = os.environ.get("OMNILINK_AGENT_DIR") or str(Path.home())
+    made = load("herdr", "tab", "create", "--cwd", folder, "--label", plain(path.name)[:24])
+    try:
+        pane = made["result"]["root_pane"]["pane_id"]
+    except (TypeError, KeyError):
+        return False
+    run("herdr", "pane", "run", pane, "claude")
+    run("herdr", "agent", "focus", pane)
+    raise_herdr()
+    # Long enough to answer "Trust this folder?".
+    for _ in range(240):
+        for agent in herdr_agents():
+            if agent["pane"] == pane and agent["status"] == "idle":
+                time.sleep(1)  # the prompt is drawn just after
+                return attach(agent, path)
+        time.sleep(0.5)
+    return False
+
+
+# ---------- The menu ----------
+
+def choose(path, running):
+    """NORMAL, NEW, a session, or None if the menu was closed."""
+    rows, answers = [], {}
+
+    def add(label, below, answer):
+        unique, n = label, 2
+        while f"{unique}\t{below}" in answers:
+            unique, n = f"{label} ({n})", n + 1
+        answers[f"{unique}\t{below}"] = answer
+        rows.append(f"\uf15b\t{unique}\t{below}" if answer == NORMAL
+                    else f"\uf067\t{unique}\t{below}" if answer == NEW
+                    else f"\uf120\t{unique}\t{below}")
+
+    add(NORMAL, "Open it as usual", NORMAL)
+    if shutil.which("herdr") and shutil.which("claude"):
+        add(NEW, "Attach it to a new chat", NEW)
+    for s in running:
+        name = AGENTS[s["kind"]]
+        state = "working" if s["status"] in ("busy", "working") else "ready"
+        add(plain(s["title"]) or name, f"{name} - {plain(short(s['folder']))} - {state}", s)
+    try:
+        done = subprocess.run(["omarchy-menu-select", f"Open {plain(path.name)[:40]}", *rows,
+                               "--", "--width", "560"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return NORMAL
+    if done.returncode == 1:
+        return None
+    return answers.get(done.stdout.decode().rstrip("\n"), NORMAL)
+
+
+def main():
+    if sys.argv[1:] == ["--list"]:
+        return print(json.dumps(sessions(), indent=2))
+    if len(sys.argv) != 2:
+        sys.exit("usage: omnilink-open PATH | --list")
+    path = Path(sys.argv[1]).absolute()
+    if not path.is_file():
+        tell("That file is no longer there.")
+        sys.exit(1)
+    # A name is the phone's to choose; control characters could be keystrokes.
+    safe = all(c.isprintable() for c in str(path))
+    choice = NORMAL
+    if safe and shutil.which("omarchy-menu-select"):
+        choice = choose(path, sessions())
+    if choice is None:
+        return
+    if choice == NORMAL:
+        os.execvp("xdg-open", ["xdg-open", str(path)])
+    attached = new_session(path) if choice == NEW else attach(choice, path)
+    if not attached:
+        tell(f"Could not attach {plain(path.name)}. The session may be waiting for an answer.")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

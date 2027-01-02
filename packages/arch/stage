@@ -8,6 +8,7 @@ pkgdir=$1 pkgname=$2 daemon=$3 app=$4
 install -Dm755 "$daemon" "$pkgdir/usr/bin/omnilinkd"
 install -Dm755 "$app" "$pkgdir/usr/bin/omnilink"
 install -Dm755 packages/bin/omnilink-notify "$pkgdir/usr/bin/omnilink-notify"
+install -Dm755 packages/bin/omnilink-open "$pkgdir/usr/bin/omnilink-open"
 install -Dm644 packages/systemd/omnilink.service "$pkgdir/usr/lib/systemd/user/omnilink.service"
 install -Dm644 -t "$pkgdir/usr/share/applications" packages/desktop-entry/*.desktop
 install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" packages/icons/hicolor/scalable/apps/*.svg
